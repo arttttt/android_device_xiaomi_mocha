@@ -291,7 +291,7 @@
     </device>
 
 	<!-- Define PCM playback and capture streams @48kHz sample rate -->
-	<stream type="pcm" dir="out" card="1" device="0" rate="48000">
+	<stream type="pcm" dir="out" card="1" device="0" rate="48000" period_size="512" period_count="4">
 
 		<!-- Custom path to apply in device entries when this
 		stream is routed to or unrouted from that device -->
