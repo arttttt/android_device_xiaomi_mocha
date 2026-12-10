@@ -48,6 +48,16 @@ curl -o .repo/local_manifests/mocha.xml \
 repo sync -c
 ```
 
+Docker on the build machine is not started at boot. It is started before
+a session and stopped after. Stopping the socket matters: while it
+listens, any `docker` call starts the daemon again.
+
+```sh
+sudo systemctl start docker
+# ... work ...
+sudo systemctl stop docker.socket docker.service containerd.service
+```
+
 Then, from the tree:
 
 ```sh
