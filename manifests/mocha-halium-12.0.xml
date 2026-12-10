@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Local manifest for the Halium 12.0 tree, which is LineageOS 19.1 plus the
+  Halium projects. It goes in as .repo/local_manifests/mocha.xml on top of
+  a repo init of https://github.com/Halium/android, branch halium-12.0, at
+  depth 1 and with git-lfs; pmos/README.md has the exact command. The tree
+  lives in its own checkout, away from the LineageOS 19.1 tree: the two
+  never share a working copy.
+
+  Halium's own manifest declares the github remote the same way Lineage's
+  does (fetch ".."), so the arttttt projects below resolve to github.com
+  exactly as in mocha-19.1.xml.
+
+  Note for anyone editing this file: XML forbids a double hyphen inside a
+  comment, and repo reports it only as "not well-formed (invalid token)"
+  with a line and column, never as the reason.
+-->
+<manifest>
+  <!-- The Linux branch of the kernel: SmokeR24.1-stable plus what a Linux
+       userspace needs from the config. Built here, with the same Linaro
+       toolchain the LineageOS builds use. -->
+  <project name="arttttt/SmokeR24.1-kernel" path="kernel/xiaomi/mocha" remote="github" revision="SmokeR24.1-linux" />
+
+  <!-- This branch: lineage-19.1 plus the manifest and pmos/. -->
+  <project name="arttttt/android_device_xiaomi_mocha" path="device/xiaomi/mocha" remote="github" revision="halium-12.0" />
+
+  <!-- Everything below is the LineageOS 19.1 set, on the same branches as
+       in mocha-19.1.xml. Each entry there explains why it is needed. -->
+  <project name="arttttt/proprietary_vendor_nvidia" path="vendor/nvidia" remote="github" revision="lineage-19.1" />
+  <project name="arttttt/android_hardware_nvidia_hwcomposer" path="hardware/nvidia/hwcomposer" remote="github" revision="lineage-19.1" />
+  <project name="arttttt/android-camera-hal" path="hardware/camera" remote="github" revision="lineage-19.1" />
+  <project name="arttttt/android_hardware_broadcom_fm" path="hardware/broadcom/fm" remote="github" revision="lineage-19.1" />
+
+  <remove-project name="platform/hardware/broadcom/wlan" />
+  <project name="arttttt/android_hardware_broadcom_wlan" path="hardware/broadcom/wlan" remote="github" revision="lineage-19.1" groups="pdk,broadcom_wlan" />
+
+  <remove-project name="LineageOS/android_packages_apps_FMRadio" />
+  <project name="arttttt/android_packages_apps_FMRadio" path="packages/apps/FMRadio" remote="github" revision="lineage-19.1" />
+
+  <project name="arttttt/android_hardware_nvidia_libstagefrighthw" path="hardware/nvidia/libstagefrighthw" remote="github" revision="lineage-19.1" />
+  <project name="arttttt/android_hardware_nvidia_thermal" path="hardware/nvidia/thermal" remote="github" revision="lineage-19.1" />
+
+  <!-- postmarketOS. Upstream pmaports and pmbootstrap, each pinned to one
+       commit so a sync never moves them by itself. pmos/build.sh never
+       writes into these checkouts. It assembles a working pmaports
+       elsewhere, from this commit plus pmos/patches and pmos/aports.
+       Moving the pin means checking those patches still apply. -->
+  <remote name="nura" fetch="https://gitlab.nura.eco/postmarketOS" />
+  <project name="pmaports" path="pmos/pmaports" remote="nura" revision="f7752d81e1c36f70f3b5b7e88365bb0b83169591" upstream="main" clone-depth="1" />
+  <project name="pmbootstrap" path="pmos/pmbootstrap" remote="nura" revision="50ced16d4766c4c5c4f7bfdd48076ad36d67bbfd" upstream="main" clone-depth="1" />
+</manifest>
