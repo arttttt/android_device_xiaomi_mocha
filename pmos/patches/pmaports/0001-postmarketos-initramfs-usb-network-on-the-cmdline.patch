@@ -1,0 +1,148 @@
+From 50ba8def782a6c1550fcb890cc670da5e91a936c Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Thu, 10 Dec 2026 18:33:15 +0200
+Subject: [PATCH] main/postmarketos-initramfs: choose the USB network function
+ on the cmdline
+
+pmos.usb-network= names the gadget network function: "ncm", "rndis" or
+a full instance such as "rndis.usb0". Without it, the value still comes
+from deviceinfo_usb_network_function, and the default is still NCM.
+
+This lets one image serve both kinds of host. macOS needs NCM, because
+it has no RNDIS driver, and some Linux setups expect RNDIS. Switching
+between them now means editing the boot image's cmdline instead of
+rebuilding the initramfs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ main/postmarketos-initramfs/APKBUILD          |  6 ++---
+ main/postmarketos-initramfs/init_functions.sh | 18 ++++++++++++--
+ .../tests/01-parse-cmdline-testlib.sh         | 24 +++++++++++++++++++
+ 3 files changed, 43 insertions(+), 5 deletions(-)
+
+diff --git a/main/postmarketos-initramfs/APKBUILD b/main/postmarketos-initramfs/APKBUILD
+index 53f8303..b574940 100644
+--- a/main/postmarketos-initramfs/APKBUILD
++++ b/main/postmarketos-initramfs/APKBUILD
+@@ -1,7 +1,7 @@
+ maintainer="Ferass El Hafidi <funderscore@postmarketos.org>"
+ pkgname=postmarketos-initramfs
+ pkgver=3.12.9
+-pkgrel=0
++pkgrel=1
+ pkgdesc="Base files for the postmarketOS initramfs / initramfs-extra"
+ url="https://postmarketos.org"
+ provides="postmarketos-ramdisk=$pkgver-r$pkgrel"
+@@ -117,10 +117,10 @@ ace852ba267b3408998970df6042603c8bec1d033066d1c30ed65f1be955fee8644b57882898f102
+ 69852928464f01757e2f473bd2c2e7ecb4132ecf3e26bdec95932e928dfe9042f59316e0a509fd38bcda88e24dd94bf33e8a88118b5adbec7023d1c13da12f59  00-initramfs-base.files
+ 669240c0c6b84ff68ea7696b3ffd39c209c7c6d52233f67a2515ac423e16c3daa7841d8451946b14dc95e1d18ff31cc35c4a22efb8a36caceb48aada5d4ee5ea  00-initramfs-extra-base.files
+ b74fb087792165ac32bb2b5c6cdd8456891260de44000e08c7c4d25fe13ad017041ca14094c33392d1140ba32a9eed6cbc7eb6697e297df3575c33554f3f3eb3  init.sh
+-255d914b6e25cb71ca2e6f887d00f2763ac460fd041547772457c609c336e12468e539281854d23eccfde88fd08d70ea4d16c4bb2be0e5903fe62a26852706fa  init_functions.sh
++92e82c780da0ad211d04480125c12b0f9c5a7950cf04901c8388d91a735f60acc9653518518cd0870834327e5848fb13f0d5f0b389dd2915fa6035fe866090ef  init_functions.sh
+ 7aa82d5e2907470d667612643d98371dff27b2650051f8c568ab43d1b97677362c3e6fbd442474086d681ea7c0cfbcaf269d3eef2d2dc3ff4ebf17c786b82148  init_2nd.sh
+ 0c817341047df07c2b74d5f992b09d449365e0f7ed3d06d67dd470fde2c7429de8900ccc12895d133873f0d1e226d9fd3aae8127df802e882e1ddc5baa240711  init_functions_2nd.sh
+ 675e7d5bee39b2df7d322117f8dcaccc274d61beaf4d50ead19bbf2109446d64b1c0aa0c5b4f9846eb6c1c403418f28f6364eff4537ba41120fbfcbc484b7da7  mdev.conf
+-776ac842df70a5ac7b20b942abf2afecfed83b59bd5bf775b77c1e8e071e1d9b9120c502410cd2643551589e9523221be0ca7a2734b2c5302fca7d631aa91916  01-parse-cmdline-testlib.sh
++5218b33dd3c16e987ec856d51f5ee8a0ff55c9cbbc904fb3f4b012e2c10491e063629a9f29993adabff548b6b90c9903c929d0cbc1e50276c8707c217c9320fc  01-parse-cmdline-testlib.sh
+ a60b8affe7431d477f7480ca094721930f65a31f920c7eb937384ad708f98a4a4ab2ad68688bf92ff741d3083ce4f14c238ee2e1beae5cefc30b5fd9bfd6aa66  02-find-partition-testlib.sh
+ "
+diff --git a/main/postmarketos-initramfs/init_functions.sh b/main/postmarketos-initramfs/init_functions.sh
+index 1516d61..4ca4eb7 100644
+--- a/main/postmarketos-initramfs/init_functions.sh
++++ b/main/postmarketos-initramfs/init_functions.sh
+@@ -99,6 +99,9 @@ parse_cmdline_item() {
+ 		pmos.usb-storage)
+ 			usb_storage="$value"
+ 			;;
++		pmos.usb-network)
++			usb_network="$value"
++			;;
+ 		rd.info)
+ 			# used by init_functions_2nd.sh which is sourced
+ 			# after this script.
+@@ -827,6 +830,17 @@ setup_usb_configfs_udc() {
+ 	echo "$_udc_dev" > "$CONFIGFS"/g1/UDC || echo "  Couldn't write new UDC"
+ }
+ 
++# The USB network function to create: pmos.usb-network= from the cmdline,
++# else deviceinfo_usb_network_function, else NCM. A bare function name such
++# as "rndis" stands for its usb0 instance.
++usb_network_function_name() {
++	local fn="${usb_network:-${deviceinfo_usb_network_function:-ncm.usb0}}"
++	case "$fn" in
++		*.*) echo "$fn" ;;
++		*) echo "$fn.usb0" ;;
++	esac
++}
++
+ # $1: if set, skip writing to the UDC
+ setup_usb_network_configfs() {
+ 	# See: https://www.kernel.org/doc/Documentation/usb/gadget_configfs.txt
+@@ -846,7 +860,7 @@ setup_usb_network_configfs() {
+ 	usb_idVendor="${deviceinfo_usb_idVendor:-0x18D1}"   # default: Google Inc.
+ 	usb_idProduct="${deviceinfo_usb_idProduct:-0xD001}" # default: Nexus 4 (fastboot)
+ 	usb_serialnumber="${deviceinfo_usb_serialnumber:-postmarketOS}"
+-	usb_network_function="${deviceinfo_usb_network_function:-ncm.usb0}"
++	usb_network_function="$(usb_network_function_name)"
+ 	usb_network_function_fallback="rndis.usb0"
+ 	usb_network_host_addr="${deviceinfo_usb_network_host_addr:-}"
+ 
+@@ -929,7 +943,7 @@ start_unudhcpd() {
+ 	info "Starting unudhcpd with server ip $HOST_IP, client ip: $client_ip"
+ 
+ 	# Get usb interface
+-	usb_network_function="${deviceinfo_usb_network_function:-ncm.usb0}"
++	usb_network_function="$(usb_network_function_name)"
+ 	usb_network_function_fallback="rndis.usb0"
+ 	if [ -n "$(cat $CONFIGFS/g1/UDC)" ]; then
+ 		usb_iface="$(
+diff --git a/main/postmarketos-initramfs/tests/01-parse-cmdline-testlib.sh b/main/postmarketos-initramfs/tests/01-parse-cmdline-testlib.sh
+index 5ae5b8a..536abe7 100755
+--- a/main/postmarketos-initramfs/tests/01-parse-cmdline-testlib.sh
++++ b/main/postmarketos-initramfs/tests/01-parse-cmdline-testlib.sh
+@@ -42,6 +42,7 @@ start_test "Ensure non-boolean variables can be set"
+ parse_cmdline < <(echo \
+ pmos.boot_uuid=xyz-789 pmos.root_uuid=abc-123 \
+ pmos.usb-storage=/dev/sdc \
++pmos.usb-network=rndis \
+ pmos.boot=/dev/mapper/userdata1 \
+ pmos.root=/dev/disk/by-partlabel/userdata \
+ pmos.rootfsopts=default
+@@ -50,6 +51,7 @@ pmos.rootfsopts=default
+ assert_equal "boot_uuid" "xyz-789"
+ assert_equal "root_uuid" "abc-123"
+ assert_equal "usb_storage" "/dev/sdc"
++assert_equal "usb_network" "rndis"
+ assert_equal "boot_path" "/dev/mapper/userdata1"
+ assert_equal "root_path" "/dev/disk/by-partlabel/userdata"
+ assert_equal "rootfsopts" ",default"
+@@ -71,4 +73,26 @@ logeval parse_cmdline_item "rd.info"
+ assert_equal "(info hello world)" "hello world"
+ end_test
+ 
++### Test 4 ###
++
++start_test "USB network function: cmdline over deviceinfo over NCM"
++. $srcdir/init_functions.sh
++unset usb_network deviceinfo_usb_network_function
++
++fn="$(usb_network_function_name)"
++assert_equal "fn" "ncm.usb0"
++
++deviceinfo_usb_network_function="rndis.usb0"
++fn="$(usb_network_function_name)"
++assert_equal "fn" "rndis.usb0"
++
++parse_cmdline_item "pmos.usb-network" "ncm"
++fn="$(usb_network_function_name)"
++assert_equal "fn" "ncm.usb0"
++
++parse_cmdline_item "pmos.usb-network" "rndis.usb0"
++fn="$(usb_network_function_name)"
++assert_equal "fn" "rndis.usb0"
++end_test
++
+ end_testsuite
+-- 
+2.56.1
+
