@@ -1,7 +1,7 @@
 # The SmokeR24.1 kernel, branch SmokeR24.1-linux, as the Halium 12.0 tree
 # builds it: Linaro GCC 4.9.4 and tegra12_android_defconfig, the only
 # toolchain this kernel is known to boot from. Nothing is compiled here.
-# pmos/build.sh copies the build's output next to this file and refreshes
+# tools/builds/pmos/build.sh copies the output next to this file and refreshes
 # sha512sums below before pmbootstrap packs it.
 pkgname=linux-xiaomi-mocha-downstream
 pkgver=3.10.108
@@ -29,5 +29,5 @@ package() {
 		"$pkgdir/usr/share/kernel/$_flavor/kernel.release"
 }
 
-# Filled in by pmos/build.sh with pmbootstrap checksum.
+# Filled in by tools/builds/pmos/build.sh with pmbootstrap checksum.
 sha512sums=""

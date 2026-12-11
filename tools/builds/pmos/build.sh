@@ -1,0 +1,181 @@
+# postmarketOS on mocha: the SmokeR24.1 kernel the halium-12.0 tree builds,
+# packed by pmbootstrap into a boot.img and a rootfs image for userdata.
+# README.md next to this file covers the packages, flashing and reaching the
+# tablet. Sourced by tools/build_os.sh.
+#
+# Everything comes through the halium-12.0 tree: pmaports and pmbootstrap,
+# pinned by its manifest, in pmos/; the kernel in its out/. pmbootstrap runs
+# in a container built from docker/, which brings the root access, the
+# binfmt_misc and the loop devices it needs, so the host needs only Docker.
+
+SYSTEM_DESC="postmarketOS, with the kernel from the halium-12.0 tree"
+REQUIRED_VARS="PMOS_PASSWORD"
+REQUIRED_CMDS="docker git"
+ACTIONS=(
+    "kernel|build the kernel in the halium-12.0 tree"
+    "docker|build the image pmbootstrap runs in"
+    "init|(re)write pmbootstrap's config: this device, console UI, OpenRC"
+    "aports|assemble the working pmaports"
+    "image|aports, kernel package, install: boot.img and the rootfs image"
+    "full|kernel, docker, init, image"
+    "pmbootstrap|<args>: run pmbootstrap in the container"
+)
+
+PMOS_CODENAME="xiaomi-mocha-downstream"
+PMOS_KERNEL_PKG="linux-$PMOS_CODENAME"
+PMOS_IMAGE_TAG="mocha-pmbootstrap"
+
+pmos_work() {
+    echo "${PMOS_WORK:-$TOP/out/pmos}"
+}
+
+need_docker() {
+    if ! docker info >/dev/null 2>&1; then
+        echo "==> ERROR: Docker is not running (sudo systemctl start docker)" >&2
+        return 1
+    fi
+    if ! docker image inspect "$PMOS_IMAGE_TAG" >/dev/null 2>&1; then
+        echo "==> ERROR: no $PMOS_IMAGE_TAG image: build_os.sh pmos docker" >&2
+        return 1
+    fi
+}
+
+# A command in the container. --privileged: pmbootstrap registers qemu-arm
+# in the host's binfmt_misc and mounts inside its chroots. /dev from the
+# host: the loop partitions of the image appear there after the container
+# has started. HOME in the work directory: pmbootstrap's config and its work
+# directory default to it, so all of its state stays in one place.
+in_container() {
+    local tty=(-i) work
+    work="$(pmos_work)"
+    [ -t 0 ] && tty+=(-t)
+    mkdir -p "$work/home" || return 1
+    docker run --rm "${tty[@]}" --privileged \
+        -v /dev:/dev \
+        -v "$TOP/pmos/pmbootstrap:/pmbootstrap:ro" \
+        -v "$work:/work" \
+        -e HOME=/work/home \
+        -e PYTHONDONTWRITEBYTECODE=1 \
+        -w /work \
+        "$PMOS_IMAGE_TAG" "$@"
+}
+
+# Questions are answered only where it is asked for: act_image passes -y,
+# the pmbootstrap action passes on whatever it is given.
+pmb() {
+    in_container /pmbootstrap/pmbootstrap.py --aports /work/pmaports "$@"
+}
+
+act_kernel() {
+    "$TOOLS_DIR/build_os.sh" halium-12.0 kernel
+}
+
+# The user inside has the host user's ids, so what pmbootstrap writes into
+# the work directory outside its chroots belongs to that user on the host.
+act_docker() {
+    docker build \
+        --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" \
+        -t "$PMOS_IMAGE_TAG" "$SYSTEM_DIR/docker"
+}
+
+# What pmbootstrap init would write for the answers this system always
+# gives, without asking them: the same Config object, saved the same way,
+# and a work directory set up as init sets one up (a version file and
+# cache_git). Anything not set here stays at pmbootstrap's default.
+act_init() {
+    need_tree && need_docker || return 1
+    in_container python3 - "$PMOS_CODENAME" <<'EOF'
+import sys
+sys.path.insert(0, "/pmbootstrap")
+import pmb.config
+from pmb.core.config import Config, ServiceManagerConfig
+
+config = Config()
+config.device = sys.argv[1]
+config.ui = "console"
+config.service_manager = ServiceManagerConfig.OPENRC
+
+config.work.mkdir(mode=0o700, parents=True, exist_ok=True)
+version = config.work / "version"
+if not version.exists():
+    version.write_text(f"{pmb.config.work_version}\n")
+(config.work / "cache_git").mkdir(mode=0o700, exist_ok=True)
+
+path = pmb.config.defaults["config"]
+pmb.config.save(path, config)
+print(f"==> {path}:")
+print(path.read_text().strip())
+EOF
+}
+
+# The pmaports pmbootstrap works on, made anew each time:
+#   1. the commit the manifest pins, from the checkout repo keeps in
+#      pmos/pmaports, which nothing here writes to;
+#   2. patches/pmaports as commits on top;
+#   3. aports/ copied over it;
+#   4. the kernel build's output in the kernel package.
+act_aports() {
+    need_tree || return 1
+    local src="$TOP/pmos/pmaports" dst p
+    dst="$(pmos_work)/pmaports"
+    local pkg="$dst/device/downstream/$PMOS_KERNEL_PKG" obj="$TOP/$KERNEL_OBJ"
+
+    for p in arch/arm/boot/zImage arch/arm/boot/dts/tegra124-mocha.dtb \
+             include/config/kernel.release .config; do
+        if [ ! -f "$obj/$p" ]; then
+            echo "==> ERROR: no $obj/$p: build_os.sh pmos kernel" >&2
+            return 1
+        fi
+    done
+
+    echo "==> pmaports"
+    rm -rf "$dst"
+    mkdir -p "$(dirname "$dst")" || return 1
+    git clone -q --shared --no-checkout "$src" "$dst" || return 1
+    git -C "$dst" checkout -q -b mocha "$(git -C "$src" rev-parse HEAD)" || return 1
+    for p in "$SYSTEM_DIR"/patches/pmaports/*.patch; do
+        git -C "$dst" -c user.name=build_os.sh -c user.email=build_os.sh@localhost \
+            am -q "$p" || return 1
+        echo "  applied $(basename "$p")"
+    done
+    cp -R "$SYSTEM_DIR/aports/." "$dst/" || return 1
+
+    install -m644 "$obj/arch/arm/boot/zImage" "$pkg/zImage"
+    install -m644 "$obj/arch/arm/boot/dts/tegra124-mocha.dtb" "$pkg/"
+    install -m644 "$obj/include/config/kernel.release" "$pkg/"
+    install -m644 "$obj/.config" "$pkg/config-$PMOS_CODENAME.armv7"
+    echo "  $dst, kernel $(cat "$pkg/kernel.release")"
+}
+
+# boot.img and the rootfs image land in <work>/out as plain files.
+# pmbootstrap export only makes symlinks into its chroots, which mean
+# nothing outside the container, so they are copied out in the same one.
+act_image() {
+    need_tree && need_docker || return 1
+    act_aports || return 1
+    local out
+    out="$(pmos_work)/out"
+    pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
+    pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
+    pmb -y install --password "$PMOS_PASSWORD" || return 1
+    rm -rf "$out"
+    mkdir -p "$out" || return 1
+    # shellcheck disable=SC2016 # expanded by the container's shell
+    in_container sh -euc '
+        /pmbootstrap/pmbootstrap.py --aports /work/pmaports export /tmp/export
+        sudo cp -L /tmp/export/boot.img "/tmp/export/$1.img" /work/out/
+        sudo chown "$(id -u):$(id -g)" /work/out/*
+    ' sh "$PMOS_CODENAME" || return 1
+    echo "==> images"
+    # shellcheck disable=SC2012 # a listing for a person to read
+    ls -l "$out" | sed 's/^/    /'
+}
+
+act_full() {
+    act_kernel && act_docker && act_init && act_image
+}
+
+act_pmbootstrap() {
+    need_tree && need_docker || return 1
+    pmb "$@"
+}

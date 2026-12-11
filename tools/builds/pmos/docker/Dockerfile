@@ -1,5 +1,5 @@
 # pmbootstrap and what it runs on the host side. pmbootstrap itself is not
-# in the image: build.sh mounts the pinned checkout from the tree, so the
+# in the image: ../build.sh mounts the pinned checkout from the tree, so the
 # image never has to change when the pin moves.
 FROM alpine:3.22
 
