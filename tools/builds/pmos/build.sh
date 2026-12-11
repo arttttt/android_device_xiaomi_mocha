@@ -31,6 +31,10 @@ ACTIONS=(
 PMOS_CODENAME="xiaomi-mocha-downstream"
 PMOS_KERNEL_PKG="linux-$PMOS_CODENAME"
 PMOS_IMAGE_TAG="mocha-pmbootstrap"
+# The pmaports URL pmbootstrap looks for among the remotes of its pmaports
+# (git_repos in pmb/config): without a remote of that URL it runs no
+# command that reads pmaports.
+PMOS_PMAPORTS_URL="https://gitlab.nura.eco/nura/pmaports.git"
 
 pmos_work() {
     echo "${PMOS_WORK:-$TOP/out/pmos}"
@@ -135,6 +139,9 @@ EOF
 #   2. patches/pmaports as commits on top;
 #   3. aports/ copied over it;
 #   4. the kernel build's output in the kernel package.
+# Its origin is upstream's URL, with origin/main at the pin: pmbootstrap
+# finds its remote by that URL and reads channels.cfg from <remote>/main,
+# so the channels are the pin's, and nothing is fetched.
 act_aports() {
     need_tree || return 1
     local src="$TOP/pmos/pmaports" dst p
@@ -152,8 +159,12 @@ act_aports() {
     echo "==> pmaports"
     rm -rf "$dst" || return 1
     mkdir -p "$(dirname "$dst")" || return 1
+    local pin
+    pin="$(git -C "$src" rev-parse HEAD)" || return 1
     git clone -q --shared --no-checkout "$src" "$dst" || return 1
-    git -C "$dst" checkout -q -b mocha "$(git -C "$src" rev-parse HEAD)" || return 1
+    git -C "$dst" checkout -q -b mocha "$pin" || return 1
+    git -C "$dst" remote set-url origin "$PMOS_PMAPORTS_URL" || return 1
+    git -C "$dst" update-ref refs/remotes/origin/main "$pin" || return 1
     for p in "$SYSTEM_DIR"/patches/pmaports/*.patch; do
         # no patches at all is a state like any other
         [ -e "$p" ] || continue

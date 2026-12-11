@@ -353,6 +353,10 @@ check "aports: our packages in" [ -f "$W/device/downstream/device-xiaomi-mocha-d
 check "aports: the kernel in its package" [ "$(cat "$KP/zImage")" = zimage ]
 check "aports: the DTB as well" [ "$(cat "$KP/tegra124-mocha.dtb")" = dtb ]
 check "aports: the config, named for the package" [ -f "$KP/config-xiaomi-mocha-downstream.armv7" ]
+check "aports: origin is upstream's URL, for pmbootstrap" \
+    [ "$(git -C "$W" remote get-url origin)" = "https://gitlab.nura.eco/nura/pmaports.git" ]
+check "aports: origin/main at the pin, for channels.cfg" \
+    [ "$(git -C "$W" rev-parse refs/remotes/origin/main)" = "$pin" ]
 check "aports: the pinned checkout untouched" [ "$(git -C "$PMA" rev-parse HEAD)" = "$pin" ]
 check "aports: ...and clean" [ -z "$(git -C "$PMA" status --porcelain)" ]
 
