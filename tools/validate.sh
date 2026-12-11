@@ -20,15 +20,57 @@ config_vars() {
     sed -nE 's/^#?([A-Z_][A-Z0-9_]*)=.*/\1/p' "$CONF_EXAMPLE"
 }
 
+is_setting() {
+    config_vars | grep -qx "$1"
+}
+
+# build.conf is read, never run. A line is a comment, a blank line or
+# NAME=value, and the value is taken as written: no $ expansion, no command
+# substitution, spaces kept. A password reaches the image exactly as typed,
+# and nothing in the file executes. One pair of quotes around the whole
+# value is dropped, for whoever writes them out of habit.
+#
+# parse_conf <callback> calls "<callback> <line> <name> <value>" for each
+# setting, and "<callback> <line> '' <text>" for a line that is none of the
+# three.
+parse_conf() {
+    local cb="$1" n=0 line
+    local re_blank='^[[:space:]]*$' re_comment='^[[:space:]]*#'
+    local re_set='^([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+    local re_dq='^"(.*)"$' re_sq="^'(.*)'\$"
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        line="${line%$'\r'}"
+        if [[ "$line" =~ $re_blank ]] || [[ "$line" =~ $re_comment ]]; then
+            continue
+        fi
+        if [[ "$line" =~ $re_set ]]; then
+            local name="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"
+            if [[ "$value" =~ $re_dq ]] || [[ "$value" =~ $re_sq ]]; then
+                value="${BASH_REMATCH[1]}"
+            fi
+            "$cb" "$n" "$name" "$value"
+        else
+            "$cb" "$n" "" "$line"
+        fi
+    done < "$CONF"
+}
+
 # build.conf and nothing else: whatever the shell exported under the same
-# names goes first.
+# names goes first. Names the example does not list are not set; validate
+# reports them.
 load_config() {
     local v
     for v in $(config_vars); do
         unset "$v"
     done
-    # shellcheck source=/dev/null
-    source "$CONF"
+    parse_conf load_setting
+}
+
+load_setting() {
+    if [ -n "$2" ] && is_setting "$2"; then
+        printf -v "$2" '%s' "$3"
+    fi
 }
 
 # A setting that names something on this machine has to point at it.
@@ -42,6 +84,17 @@ check_value() {
             fi
             ;;
     esac
+}
+
+# For validate, which it runs in: sets bad there.
+check_line() {
+    if [ -z "$2" ]; then
+        echo "  build.conf:$1: not a NAME=value line: $3" >&2
+        bad=1
+    elif ! is_setting "$2"; then
+        echo "  $2: build.conf sets it, build.conf.example does not list it" >&2
+        bad=1
+    fi
 }
 
 validate() {
@@ -67,13 +120,9 @@ validate() {
     load_config
 
     # A name the example does not list is a typo or a leftover, and either
-    # way not what the build reads.
-    while read -r v; do
-        if ! config_vars | grep -qx "$v"; then
-            echo "  $v: build.conf sets it, build.conf.example does not list it" >&2
-            bad=1
-        fi
-    done < <(sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$CONF")
+    # way not what the build reads; a line that is not NAME=value is not
+    # read at all.
+    parse_conf check_line
     for v in $REQUIRED_VARS; do
         if [ -z "${!v:-}" ]; then
             echo "  $v: not set in build.conf, $system needs it" >&2

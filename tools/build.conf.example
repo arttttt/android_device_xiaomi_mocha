@@ -2,6 +2,10 @@
 # tools/build.conf, which git ignores, and fill it in. tools/validate.sh
 # checks it before every action. Every setting the scripts read is listed
 # here; nothing is taken from the shell's environment.
+#
+# The file is read, not run: NAME=value per line, the value exactly as
+# written, $ and spaces included. No quotes are needed; one pair around the
+# whole value is dropped.
 
 # halium-12.0: the kernel toolchain, Linaro GCC 4.9.4 for
 # arm-linux-gnueabihf (the bin/ directory). The tree's own androideabi-4.9

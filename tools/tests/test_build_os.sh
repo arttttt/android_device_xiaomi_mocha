@@ -97,6 +97,48 @@ expect "pmos with one: accepted" 0 validate pmos
 
 expect "an unknown system: refused" 1 validate nosuch
 
+echo "== build.conf is read, not run"
+
+# What load_config leaves in a setting, from a fresh shell.
+loaded() {
+    (
+        # shellcheck source=/dev/null
+        source "$TOOLS/validate.sh"
+        load_config
+        printf '%s' "${!1}"
+    )
+}
+with_password() {
+    sed -i.orig '/^PMOS_PASSWORD=/d' "$CONF"
+    printf 'PMOS_PASSWORD=%s\n' "$1" >> "$CONF"
+}
+
+# shellcheck disable=SC2016 # the literal $ is the point
+with_password 'pa$$w0rd'
+# shellcheck disable=SC2016
+check "\$ in a value stays a \$" [ "$(loaded PMOS_PASSWORD)" = 'pa$$w0rd' ]
+with_password 'my pass word'
+check "spaces in a value stay" [ "$(loaded PMOS_PASSWORD)" = 'my pass word' ]
+with_password "\$(touch $SCRATCH/ran)"
+loaded PMOS_PASSWORD >/dev/null
+check "a command substitution is not run" [ ! -e "$SCRATCH/ran" ]
+with_password '"quoted"'
+check "one pair of double quotes is dropped" [ "$(loaded PMOS_PASSWORD)" = 'quoted' ]
+with_password "'it''s'"
+check "one pair of single quotes is dropped, the rest kept" [ "$(loaded PMOS_PASSWORD)" = "it''s" ]
+with_password 147147
+
+echo "PATH=/nowhere" >> "$CONF"
+check "a name the example does not list is not set" [ "$(loaded PATH)" != /nowhere ]
+expect "...and is refused" 1 validate pmos
+sed -i.orig '/^PATH=/d' "$CONF"
+
+echo "export PMOS_WORK=/x" >> "$CONF"
+expect "a line that is not NAME=value: refused" 1 validate pmos
+contains "a line that is not NAME=value: named by line" "not a NAME=value line: export PMOS_WORK=/x"
+sed -i.orig '/^export /d' "$CONF"
+expect "back to a clean build.conf" 0 validate pmos
+
 echo "== build_os.sh"
 
 expect "an unknown system: refused" 1 "$TOOLS/build_os.sh" nosuch sync
