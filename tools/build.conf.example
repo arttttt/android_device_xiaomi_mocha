@@ -1,0 +1,21 @@
+# Settings for this machine, for tools/build_os.sh. Copy this file to
+# tools/build.conf, which git ignores, and fill it in. tools/validate.sh
+# checks it before every action. Every setting the scripts read is listed
+# here; nothing is taken from the shell's environment.
+
+# halium-12.0: the kernel toolchain, Linaro GCC 4.9.4 for
+# arm-linux-gnueabihf (the bin/ directory). The tree's own androideabi-4.9
+# miscompiles this kernel on current hosts.
+KERNEL_TOOLCHAIN=
+TARGET_KERNEL_CROSS_COMPILE_PREFIX=arm-linux-gnueabihf-
+
+# pmos: the password of the user the image creates, for logging in on the
+# UART and over ssh. pmbootstrap handles it in plain text and may write it
+# to its log, so use one that matters nowhere else.
+PMOS_PASSWORD=
+
+# pmos, optional: where pmbootstrap keeps its chroots, packages and images.
+# Default: out/pmos in the tree. The chroots belong to root, so a plain
+# rm -rf of the directory stops at them; build_os.sh pmos pmbootstrap zap -a
+# removes them first.
+#PMOS_WORK=

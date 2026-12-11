@@ -6,5 +6,7 @@ __pycache__/
 # macOS leaves one of these in every directory it has been looked at
 .DS_Store
 
-# build_lineage.sh drops the last failing run here when run in-tree
+# tools/build_os.sh: this machine's settings (see build.conf.example), and
+# the output of the last failing run
+tools/build.conf
 tools/error.txt
