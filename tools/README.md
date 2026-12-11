@@ -5,7 +5,7 @@ under `builds/`, and adding a system means adding a directory:
 
 | System | What |
 |---|---|
-| `halium-12.0` | the Halium 12.0 tree: sync, patches, the kernel |
+| `halium-12.0` | the Halium 12.0 tree: sync, patches, the kernel, the system image |
 | `pmos` | postmarketOS, with the kernel from the `halium-12.0` tree |
 
 ```sh
@@ -58,6 +58,10 @@ The patches are hybris-patches and then this branch's `patches/`, one
 series per project, applied as commits. A sync that brings new patches
 into the device tree has `patches` apply just those; commits that are not
 the series stop it.
+
+`system` builds the image the Android container runs from: on this branch
+`lineage_mocha` is a Halium product, halium.mk's set of Android pieces,
+and `system.img` is left in `out/target/product/mocha`.
 
 ## Adding a system
 

@@ -2,19 +2,22 @@
 # is the tree the kernel is built in for the Linux systems; manifest.xml next
 # to this file is its local manifest. Sourced by tools/build_os.sh.
 
-SYSTEM_DESC="the Halium 12.0 tree: sync, patches, kernel"
+SYSTEM_DESC="the Halium 12.0 tree: sync, patches, kernel, system image"
 REQUIRED_CMDS="git"
 # --git-lfs at init leaves repo calling git-lfs on every sync
 REQUIRED_CMDS_init="repo git-lfs python3"
 REQUIRED_CMDS_manifest="python3"
 REQUIRED_CMDS_sync="repo git-lfs python3"
 REQUIRED_VARS_kernel="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
+# halium_env names the kernel toolchain for every build in the tree
+REQUIRED_VARS_system="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
 ACTIONS=(
     "init|<dir>: start a new tree in <dir>: repo init, manifest, sync, patches"
     "manifest|install manifest.xml as the tree's local manifest"
     "sync|<[project...]>: manifest, repo sync (the whole tree, or the projects named), then the patches"
     "patches|apply hybris-patches, then the device tree's patches/ (sync does it after syncing)"
     "kernel|build the kernel (m kernel)"
+    "system|build the system image the Android container runs from (m systemimage)"
 )
 
 HALIUM_URL="https://github.com/Halium/android"
@@ -194,4 +197,18 @@ act_kernel() {
     # shellcheck disable=SC2012 # a listing for a person to read
     ls -l "$obj/arch/arm/boot/zImage" "$obj/arch/arm/boot/dts/tegra124-mocha.dtb" \
         | sed 's/^/    /'
+}
+
+# The image the Android container runs from. lineage_mocha is a Halium
+# product on this branch (lineage_mocha.mk), so this is halium.mk's set of
+# Android pieces, not LineageOS. The patches go first, as for the kernel.
+act_system() {
+    need_tree || return 1
+    halium_patches || return 1
+    echo "==> m systemimage"
+    halium_env
+    lunch_device || return 1
+    m systemimage || return 1
+    # shellcheck disable=SC2012 # a listing for a person to read
+    ls -l "$TOP/out/target/product/$DEVICE/system.img" | sed 's/^/    /'
 }

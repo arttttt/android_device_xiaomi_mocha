@@ -95,6 +95,8 @@ contains "empty settings: names the one missing" "KERNEL_TOOLCHAIN: not set in b
 expect "halium-12.0 patches needs no toolchain" 0 validate halium-12.0 patches
 expect "halium-12.0 kernel does" 1 validate halium-12.0 kernel
 contains "halium-12.0 kernel: says which action" "halium-12.0 kernel needs it"
+expect "halium-12.0 system needs the toolchain too" 1 validate halium-12.0 system
+contains "halium-12.0 system: says which action" "halium-12.0 system needs it"
 expect "pmos kernel needs no password" 0 validate pmos kernel
 expect "pmos aports needs no password" 0 validate pmos aports
 expect "pmos image does" 1 validate pmos image
@@ -239,6 +241,7 @@ mkdir -p "$LONE"
 cp -R "$TOOLS/." "$LONE/"
 expect "outside a tree: patches refused" 1 "$LONE/build_os.sh" halium-12.0 patches
 contains "outside a tree: says why" "is not checked out in a repo tree"
+expect "outside a tree: system refused" 1 "$LONE/build_os.sh" halium-12.0 system
 
 echo "== halium-12.0 patches"
 
