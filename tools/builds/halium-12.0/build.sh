@@ -41,8 +41,10 @@ halium_env() {
 # as soon as upstream changes the same file.
 #
 # Unlike apply-patches.sh it can run again. A project whose commits above the
-# manifest's revision are its series, subject for subject, is left alone; one
-# with none gets the series. Anything else is someone's work, and stops it.
+# manifest's revision are its series, change for change (git patch-id, so an
+# edited patch under the same subject does not pass), is left alone; one
+# with none gets the series. Anything else is someone's work, or a series
+# that changed since, and stops it.
 halium_patches() {
     local root="$TOP/hybris-patches" proj dir have want p n
     if [ ! -d "$root" ]; then
@@ -56,9 +58,10 @@ halium_patches() {
             echo "  $proj: FAILED, no $HALIUM_BASE (not synced by repo?)" >&2
             return 1
         fi
-        have=$(git -C "$dir" log --reverse --format=%s "$HALIUM_BASE..HEAD")
+        have=$(git -C "$dir" log --reverse -p "$HALIUM_BASE..HEAD" \
+                   | git patch-id --stable | cut -d' ' -f1)
         want=$(for p in "$root/$proj"/*.patch; do
-                   git mailinfo /dev/null /dev/null < "$p" | sed -n 's/^Subject: //p'
+                   git patch-id --stable < "$p" | cut -d' ' -f1
                done)
         n=$(printf '%s\n' "$want" | wc -l | tr -d ' ')
         if [ "$have" = "$want" ]; then
@@ -73,7 +76,7 @@ halium_patches() {
                 return 1
             fi
         else
-            echo "  $proj: FAILED, commits above the manifest's revision that are not its series" >&2
+            echo "  $proj: FAILED, commits above the manifest's revision that are not its series as it is now" >&2
             return 1
         fi
     done

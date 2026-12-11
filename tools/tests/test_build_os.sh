@@ -246,6 +246,20 @@ expect "someone's commit on top: refused" 1 "$TOOLS/build_os.sh" halium-12.0 pat
 contains "someone's commit on top: says why" "not its series"
 check "someone's commit on top: left as it is" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
 
+# The series edited under the same subjects, as a sync of hybris-patches
+# alone would leave it: what is in the project is not the series any more.
+git -C "$PROJ" checkout -q --detach "$base"
+expect "an edited series: patched first" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+second=$(find "$TREE/hybris-patches/external/foo" -name '0002-*.patch')
+sed -i.orig 's/^+two$/+two, edited/' "$second" && rm -f "$second.orig"
+head=$(git -C "$PROJ" rev-parse HEAD)
+expect "an edited series under the same subjects: refused" 1 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "an edited series under the same subjects: says why" "not its series as it is now"
+check "an edited series: left as it is" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
+git -C "$PROJ" checkout -q --detach "$base"
+expect "an edited series, after a sync: the new one goes in" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+check "an edited series, after a sync: with the edit" grep -qx "two, edited" "$PROJ/f"
+
 # A series that does not apply leaves the project as it was.
 git -C "$PROJ" checkout -q --detach "$base"
 echo conflict > "$PROJ/f"
