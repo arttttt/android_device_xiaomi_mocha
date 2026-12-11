@@ -347,6 +347,41 @@ $sums
 EOF
 done
 
+# The watchdog: armed by the kernel for 120 seconds and fed by nothing but
+# these, in the initramfs and then in the root filesystem.
+DP="$AP/device-xiaomi-mocha-downstream"
+WD="$SCRATCH/wd"
+mkdir -p "$WD/bin"
+for c in watchdog killall pidof sleep; do
+    cat > "$WD/bin/$c" <<EOF
+#!/bin/sh
+echo "$c \$*" >> "$WD/calls"
+[ "$c" != pidof ] || [ -e "$WD/running" ]
+EOF
+    chmod +x "$WD/bin/$c"
+done
+wd_run() { : > "$WD/calls"; PATH="$WD/bin:$PATH" sh "$DP/$1"; }
+wd_called() { grep -qxF -- "$1" "$WD/calls"; }
+
+expect "initfs hook: runs" 0 wd_run initfs-hook.sh
+check "initfs hook: feeds /dev/watchdog every 10 s, 120 s to reset" \
+    wd_called "watchdog -t 10 -T 120 /dev/watchdog"
+expect "cleanup hook: runs" 0 wd_run initfs-cleanup-hook.sh
+check "cleanup hook: stops the feeder" wd_called "killall watchdog"
+wd_not_called() { ! grep -q -- "^$1" "$WD/calls"; }
+check "cleanup hook: gone at once, no wait" wd_not_called sleep
+touch "$WD/running"
+expect "cleanup hook, feeder slow to exit: still returns" 0 wd_run initfs-cleanup-hook.sh
+check "cleanup hook, feeder slow to exit: waits, five seconds at most" \
+    [ "$(grep -c '^sleep 0.1$' "$WD/calls")" = 50 ]
+
+confd_timeout=$(sed -n 's/^WATCHDOG_OPTS=".*-T \([0-9]*\).*"/\1/p' "$DP/watchdog.tegra.confd")
+check "rootfs service: the same 120 s as the initramfs" [ "$confd_timeout" = 120 ]
+check "rootfs service: on /dev/watchdog" grep -qx 'WATCHDOG_DEV="/dev/watchdog"' "$DP/watchdog.tegra.confd"
+check "rootfs service: its install script is there" [ -f "$DP/device-xiaomi-mocha-downstream-openrc.post-install" ]
+check "rootfs service: enabled in sysinit" grep -qx 'rc-update -q add watchdog.tegra sysinit' \
+    "$DP/device-xiaomi-mocha-downstream-openrc.post-install"
+
 echo "== pmos"
 
 WORK="$TREE/out/pmos"

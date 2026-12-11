@@ -1,0 +1,5 @@
+# Feeds the Tegra K1 watchdog, which the kernel arms at boot and nothing
+# else feeds (see initfs-hook.sh in device-xiaomi-mocha-downstream). The
+# timings are Android's: a feed every 10 seconds, a reset after 120.
+WATCHDOG_OPTS="-t 10 -T 120"
+WATCHDOG_DEV="/dev/watchdog"

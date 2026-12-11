@@ -1,0 +1,5 @@
+#!/bin/sh
+# sysinit: the earliest runlevel, so the feed resumes within seconds of
+# switch_root.
+rc-update -q add watchdog.tegra sysinit
+exit 0

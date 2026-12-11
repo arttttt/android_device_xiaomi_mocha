@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=1
+pkgrel=2
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -15,7 +15,13 @@ depends="
 	postmarketos-base
 	"
 makedepends="devicepkg-dev"
-source="deviceinfo"
+subpackages="$pkgname-openrc"
+source="
+	deviceinfo
+	initfs-hook.sh
+	initfs-cleanup-hook.sh
+	watchdog.tegra.confd
+	"
 
 build() {
 	devicepkg_build $startdir $pkgname
@@ -23,8 +29,27 @@ build() {
 
 package() {
 	devicepkg_package $startdir $pkgname
+	install -Dm644 "$srcdir"/initfs-cleanup-hook.sh \
+		"$pkgdir"/usr/share/mkinitfs/hooks-cleanup/00-$pkgname.sh
+}
+
+# The watchdog feeder for the root filesystem: busybox-openrc's watchdog
+# service under a name of its own, so that its settings are this package's
+# file and not an edit of busybox-openrc's.
+openrc() {
+	install_if="$pkgname=$pkgver-r$pkgrel openrc"
+	install="$subpkgname.post-install"
+	depends="busybox-openrc"
+
+	mkdir -p "$subpkgdir"/etc/init.d
+	ln -s watchdog "$subpkgdir"/etc/init.d/watchdog.tegra
+	install -Dm644 "$srcdir"/watchdog.tegra.confd \
+		"$subpkgdir"/etc/conf.d/watchdog.tegra
 }
 
 sha512sums="
 7dc4a71848bfd0369d0b5fe798bbac0e8f7237b3c93552cb5912bca586afec1284ce9dc33669032f98268d6073f65a6fb156b1c26f75c8ca9c46895576771657  deviceinfo
+880f1c3fc26670e3dc8b243facdac4c9002799fd6f75a2099c28485204077a78a5ff282a85a77f7d5af845f04b0f6c1fc3dab12d90af80d6a6f866a3f4601959  initfs-hook.sh
+2b934ef3c6e566005129115afe05f8f5187cc2ac0fc173b473904d591c8c936f2a042141cd50f3460a97263649a1dfa8a9883c3e7abcd84b950bc49c53a5063f  initfs-cleanup-hook.sh
+930a2c96c8fddf39bc11106778951af9ba257d3c2481996c9e5eb860ff1f4870ea303dda3dca62ac604c37a41149c330aed0ebc5388cd23f899070a198b11a47  watchdog.tegra.confd
 "
