@@ -382,6 +382,64 @@ check "rootfs service: its install script is there" [ -f "$DP/device-xiaomi-moch
 check "rootfs service: enabled in sysinit" grep -qx 'rc-update -q add watchdog.tegra sysinit' \
     "$DP/device-xiaomi-mocha-downstream-openrc.post-install"
 
+# The debug package: where its files land, as its APKBUILD function puts
+# them. abuild's install -D, which BSD install lacks, as a function.
+DBG="$SCRATCH/dbg"
+DBG_PKG=device-xiaomi-mocha-downstream-debug
+# shellcheck disable=SC2034,SC2329 # install and the variables are the APKBUILD's to use
+pkg_files() (
+    install() {
+        local mode="${1#-Dm}"
+        mkdir -p "$(dirname "$3")" && cp "$2" "$3" && chmod "$mode" "$3"
+    }
+    srcdir="$DP"
+    subpkgdir="$DBG"
+    subpkgname="$DBG_PKG"
+    # shellcheck source=/dev/null
+    . "$DP/APKBUILD"
+    "$1"
+)
+expect "debug package: builds" 0 pkg_files debug
+check "debug package: initfs hook in the initramfs hooks" \
+    [ -f "$DBG/usr/share/mkinitfs/hooks/50-$DBG_PKG.sh" ]
+check "debug package: its cleanup among the hooks run before switch_root" \
+    [ -f "$DBG/usr/share/mkinitfs/hooks-cleanup/50-$DBG_PKG.sh" ]
+check "debug package: the service, executable" [ -x "$DBG/etc/init.d/debug-telnetd" ]
+check "debug package: OpenRC's settings where OpenRC reads them" \
+    [ -f "$DBG/etc/rc.conf.d/$DBG_PKG.conf" ]
+check "debug package: the service it enables is the one it installs" \
+    grep -qx 'rc-update -q add debug-telnetd sysinit' "$DP/$DBG_PKG.post-install"
+check "debug package: ...and disables it when removed" \
+    grep -qx 'rc-update -q del debug-telnetd sysinit' "$DP/$DBG_PKG.pre-deinstall"
+
+# The initramfs shell: telnetd on the initramfs's USB address, then gone
+# before switch_root.
+for c in telnetd killall; do
+    cat > "$WD/bin/$c" <<EOF
+#!/bin/sh
+echo "$c \$*" >> "$WD/calls"
+[ "$c" != killall ] || [ -e "$WD/running" ]
+EOF
+    chmod +x "$WD/bin/$c"
+done
+rm -f "$WD/running"
+expect "debug initfs hook: runs" 0 wd_run debug-initfs-hook.sh
+check "debug initfs hook: a shell on the USB address, by default 172.16.42.1" \
+    wd_called "telnetd -b 172.16.42.1:23 -l /bin/sh"
+HOST_IP=10.15.19.82 expect "debug initfs hook: with HOST_IP" 0 wd_run debug-initfs-hook.sh
+check "debug initfs hook: ...the initramfs's own address" \
+    wd_called "telnetd -b 10.15.19.82:23 -l /bin/sh"
+expect "debug cleanup hook, no telnetd to stop: fine" 0 wd_run debug-initfs-cleanup-hook.sh
+touch "$WD/running"
+expect "debug cleanup hook: runs" 0 wd_run debug-initfs-cleanup-hook.sh
+check "debug cleanup hook: stops telnetd" wd_called "killall telnetd"
+
+# The root filesystem's telnetd: logins with a password, from sysinit on.
+check "debug service: telnet asks for a login, not a shell" \
+    grep -qx 'command_args="-F -l /bin/login"' "$DP/debug-telnetd.initd"
+check "debug service: after /dev/pts is there" grep -qx $'\tneed devfs' "$DP/debug-telnetd.initd"
+check "debug OpenRC: the boot logged" grep -qx 'rc_logger="YES"' "$DP/debug-rc.conf"
+
 echo "== pmos"
 
 WORK="$TREE/out/pmos"

@@ -1,0 +1,3 @@
+#!/bin/sh
+rc-update -q del debug-telnetd sysinit
+exit 0

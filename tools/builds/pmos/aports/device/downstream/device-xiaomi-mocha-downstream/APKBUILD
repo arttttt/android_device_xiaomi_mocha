@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=2
+pkgrel=3
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -15,12 +15,16 @@ depends="
 	postmarketos-base
 	"
 makedepends="devicepkg-dev"
-subpackages="$pkgname-openrc"
+subpackages="$pkgname-openrc $pkgname-debug:debug"
 source="
 	deviceinfo
 	initfs-hook.sh
 	initfs-cleanup-hook.sh
 	watchdog.tegra.confd
+	debug-initfs-hook.sh
+	debug-initfs-cleanup-hook.sh
+	debug-telnetd.initd
+	debug-rc.conf
 	"
 
 build() {
@@ -47,9 +51,33 @@ openrc() {
 		"$subpkgdir"/etc/conf.d/watchdog.tegra
 }
 
+# For as long as the boot is being debugged (build_os.sh pmos image with
+# PMOS_DEBUG=yes): a root shell over telnet on the USB network for the
+# whole initramfs, telnet logins from early in sysinit, and OpenRC's log of
+# the boot in /var/log/rc.log. Nothing depends on it: an image has it only
+# when build_os.sh adds it.
+debug() {
+	pkgdesc="$pkgdesc: boot debugging"
+	depends="busybox-extras openrc"
+	install="$subpkgname.post-install $subpkgname.pre-deinstall"
+
+	install -Dm644 "$srcdir"/debug-initfs-hook.sh \
+		"$subpkgdir"/usr/share/mkinitfs/hooks/50-$subpkgname.sh
+	install -Dm644 "$srcdir"/debug-initfs-cleanup-hook.sh \
+		"$subpkgdir"/usr/share/mkinitfs/hooks-cleanup/50-$subpkgname.sh
+	install -Dm755 "$srcdir"/debug-telnetd.initd \
+		"$subpkgdir"/etc/init.d/debug-telnetd
+	install -Dm644 "$srcdir"/debug-rc.conf \
+		"$subpkgdir"/etc/rc.conf.d/$subpkgname.conf
+}
+
 sha512sums="
 7dc4a71848bfd0369d0b5fe798bbac0e8f7237b3c93552cb5912bca586afec1284ce9dc33669032f98268d6073f65a6fb156b1c26f75c8ca9c46895576771657  deviceinfo
 880f1c3fc26670e3dc8b243facdac4c9002799fd6f75a2099c28485204077a78a5ff282a85a77f7d5af845f04b0f6c1fc3dab12d90af80d6a6f866a3f4601959  initfs-hook.sh
 2b934ef3c6e566005129115afe05f8f5187cc2ac0fc173b473904d591c8c936f2a042141cd50f3460a97263649a1dfa8a9883c3e7abcd84b950bc49c53a5063f  initfs-cleanup-hook.sh
 930a2c96c8fddf39bc11106778951af9ba257d3c2481996c9e5eb860ff1f4870ea303dda3dca62ac604c37a41149c330aed0ebc5388cd23f899070a198b11a47  watchdog.tegra.confd
+a7951688116eb4dba9d293aaaec9be6e8b96cea375f662286a6b67279b5bdec9e552bf99690034ffedc98b547c5a4cbfc455ca03d4db430a5905d97b8db9f3c5  debug-initfs-hook.sh
+94dc189918ebb09703243ef7caf45ed1b338c2105e44726a8da667eb7b54045b0fcc8a8fd5caae648f450cf1019735acadee2fe6084a62f822cf33e7fd95c763  debug-initfs-cleanup-hook.sh
+66a152ee55787fc5f04f31966c2cbf443488b03aa74b4d7b3c6acff5740c322faec3aa0d98ec3a5b2bc17f7b25c7d70476514175e29ae64531fbabad27b6d470  debug-telnetd.initd
+07bfe12299f8e82ccfbe4cf20ba66494c78ec40e5304f14f6c14f095e4a667bcde26d1164c76c47c948c7e3826810a77dd979bf7fcaa9303bfc221717a051b69  debug-rc.conf
 "

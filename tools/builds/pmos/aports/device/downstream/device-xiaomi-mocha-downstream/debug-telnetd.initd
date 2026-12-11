@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# Debug builds: telnet logins from early in sysinit, long before sshd, which
+# starts with the default runlevel. A boot that stops in OpenRC can then
+# still be looked into. login asks for the user's password, as sshd would.
+#
+# Every interface: until nftables starts, the USB one is the only one up,
+# and after that nftables lets port 23 in from usb* only.
+
+description="Telnet logins, for debugging the boot"
+command=/usr/sbin/telnetd
+command_args="-F -l /bin/login"
+command_background=true
+pidfile="/run/$RC_SVCNAME.pid"
+
+depend() {
+	need devfs
+	before udev
+}
