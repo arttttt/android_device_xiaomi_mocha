@@ -339,6 +339,14 @@ initfs=$(sed -n 's/^deviceinfo_initfs_compression="\([^":]*\).*"$/\1/p' \
 kernel_reads() { case "$1" in gzip|lzma) return 0 ;; esac; return 1; }
 check "the initramfs is compressed the way the kernel reads ($initfs)" kernel_reads "$initfs"
 
+# zram in 3.10 compresses with lzo or lz4 and nothing else; zramstart
+# defaults to zstd, and zramctl then fails and leaves the tablet without
+# swap.
+zram=$(sed -n 's/^deviceinfo_zram_swap_algo="\([^"]*\)"$/\1/p' \
+    "$AP/device-xiaomi-mocha-downstream/deviceinfo")
+zram_knows() { case "$1" in lzo|lz4) return 0 ;; esac; return 1; }
+check "zram swap compresses the way the kernel's zram can ($zram)" zram_knows "$zram"
+
 # A package's sources that live in aports/ are checked against its
 # sha512sums by abuild; one stale sum and image stops in pmbootstrap.
 # The kernel package's sources come from the build, and image sums them.

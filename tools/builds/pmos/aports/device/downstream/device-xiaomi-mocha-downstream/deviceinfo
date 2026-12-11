@@ -15,6 +15,9 @@ deviceinfo_screen_width="1536"
 deviceinfo_screen_height="2048"
 # UARTD, the debug UART. The kernel console is on it as well.
 deviceinfo_getty="ttyS0;115200"
+# zramstart compresses with zstd unless told otherwise, and zram in 3.10
+# knows lzo and lz4 only. lz4, as Android on this tablet has it.
+deviceinfo_zram_swap_algo="lz4"
 
 # Bootloader related. nvtboot drops the bootargs in the device tree and
 # keeps only the boot image's cmdline, so the console has to be named here.

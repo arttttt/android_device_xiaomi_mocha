@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=3
+pkgrel=4
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -72,7 +72,7 @@ debug() {
 }
 
 sha512sums="
-7dc4a71848bfd0369d0b5fe798bbac0e8f7237b3c93552cb5912bca586afec1284ce9dc33669032f98268d6073f65a6fb156b1c26f75c8ca9c46895576771657  deviceinfo
+6ff42bd212dbcc64b027f78adb77ec5eb35659a0cb13cd260282de6e31ae8faa1068ba853a60d96f9a17c17f0fda36397bcc5ec4d97f25c990e6b6118faa7e7b  deviceinfo
 880f1c3fc26670e3dc8b243facdac4c9002799fd6f75a2099c28485204077a78a5ff282a85a77f7d5af845f04b0f6c1fc3dab12d90af80d6a6f866a3f4601959  initfs-hook.sh
 2b934ef3c6e566005129115afe05f8f5187cc2ac0fc173b473904d591c8c936f2a042141cd50f3460a97263649a1dfa8a9883c3e7abcd84b950bc49c53a5063f  initfs-cleanup-hook.sh
 930a2c96c8fddf39bc11106778951af9ba257d3c2481996c9e5eb860ff1f4870ea303dda3dca62ac604c37a41149c330aed0ebc5388cd23f899070a198b11a47  watchdog.tegra.confd
