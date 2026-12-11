@@ -128,29 +128,22 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.proximity.xml:system/etc/permissions/android.hardware.sensor.proximity.xml
     
-# Custom tiles. Each hands the user's choice to the mochamanager service,
-# which records it as a vendor property; init applies it: the profile in
-# power.mocha.rc, the charger switch in init.tegra.rc.
+# The mochamanager service: the tablet's information and its two switches
+# (mochamanager/), recorded as vendor properties that init applies. Its app
+# and the Quick Settings tiles are not on this branch: they are Android UI,
+# and nothing of that runs in the Halium container.
 PRODUCT_PACKAGES += \
-    ChargerTile \
-    PerformanceTile
-
-# MiPad Manager, and its service, which the tiles use as well: the tablet's
-# information and its two switches (mochamanager/).
-PRODUCT_PACKAGES += \
-    MochaManager \
     vendor.arttttt.mochamanager-service
     
 # Filesystem management tools
 PRODUCT_PACKAGES += \
     fsck.f2fs mkfs.f2fs
 
-# FM radio (BCM4354 V4L2 path through hardware/broadcom/fmradio)
+# FM radio (BCM4354 V4L2 path through hardware/broadcom/fmradio), without
+# the FMRadio app and its JNI library, which are Android UI
 PRODUCT_PACKAGES += \
-    FMRadio \
     brcm-uim-sysfs \
-    libfmradio.v4l2-fm \
-    libfmjni
+    libfmradio.v4l2-fm
 
 # Hardware composer, ours, from hardware/nvidia/hwcomposer. The HIDL pair
 # that carries it to SurfaceFlinger is declared with the other interfaces in
@@ -256,11 +249,6 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.stepdetector.xml:system/etc/permissions/android.hardware.sensor.stepdetector.xml \
     frameworks/native/data/etc/android.software.freeform_window_management.xml:system/etc/permissions/android.software.freeform_window_management.xml
 
-# Packages the inherited product lists and the board does without; see
-# RemovePackages/Android.mk for which and why.
-PRODUCT_PACKAGES += \
-    RemovePackages
-
 # Ramdisk and the board's init files. Only the fstab rides in the ramdisk; the
 # rc files live in /vendor/etc/init/hw, where the second stage looks for
 # init.<hardware>.rc, and ueventd's board file is installed as ueventd.rc in
@@ -302,13 +290,12 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/wifi/dhcpcd.conf:system/etc/dhcpcd/dhcpcd.conf \
     $(LOCAL_PATH)/wifi/wpa_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant_overlay.conf
 
-# Wifi
+# Wifi. Without the framework's resource overlays, which have no framework
+# to overlay in the Halium container.
 PRODUCT_PACKAGES += \
     hostapd \
     wpa_supplicant \
-    wpa_supplicant.conf \
-    WifiOverlay \
-    TetheringOverlay
+    wpa_supplicant.conf
 
 # wifi and bt macs settter
 PRODUCT_PACKAGES += \
