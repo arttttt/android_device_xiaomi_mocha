@@ -12,6 +12,16 @@ $(call inherit-product, device/xiaomi/mocha/device.mk)
 $(call inherit-product, vendor/halium/config/halium.mk)
 $(call inherit-product-if-exists, frameworks/base/data/fonts/fonts.mk)
 
+# The vendor half of the SELinux policy. halium.mk has the system half
+# (selinux_policy_system); AOSP products get this one from base_vendor.mk,
+# with recovery and the rest of a vendor image, and Halium's generic device
+# from the device's own vendor partition. mocha's vendor is in system, so
+# it goes here. Without it init aborts in PropertyInit: system has
+# plat_sepolicy.cil, so the policy is a split one, and
+# /vendor/etc/selinux/plat_sepolicy_vers.txt is missing.
+PRODUCT_PACKAGES += \
+    selinux_policy_nonsystem
+
 PRODUCT_NAME := lineage_mocha
 PRODUCT_DEVICE := mocha
 PRODUCT_BRAND := Xiaomi
