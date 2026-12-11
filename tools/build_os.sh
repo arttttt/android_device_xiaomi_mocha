@@ -253,7 +253,11 @@ fi
 # Menus
 #==============================================================================
 
-mapfile -t systems < <(list_systems)
+# A loop rather than mapfile, which bash 3.2 (macOS) does not have.
+systems=()
+while IFS= read -r s; do
+    systems+=("$s")
+done < <(list_systems)
 echo
 echo "==================  mocha: systems  =================="
 for i in "${!systems[@]}"; do

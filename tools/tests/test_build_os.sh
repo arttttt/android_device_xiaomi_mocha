@@ -193,6 +193,32 @@ expect "--help lists every system" 0 "$TOOLS/build_os.sh" --help
 contains "--help lists halium-12.0" "halium-12.0: the Halium 12.0 tree"
 contains "--help lists pmos" "pmos: postmarketOS"
 
+printf '1\nq\n' > "$SCRATCH/answers"
+menus() { "$TOOLS/build_os.sh" < "$SCRATCH/answers"; }
+expect "menus: a system, then quit" 0 menus
+contains "menus: the systems listed" "1) halium-12.0"
+contains "menus: the chosen one's actions listed" "kernel"
+
+# The run log: a failing run leaves its output in error.txt, a successful
+# one removes the file. Only where script(1) is the util-linux one; the
+# wrapper steps aside everywhere else.
+if script --version 2>/dev/null | grep -q util-linux; then
+    mkdir -p "$TOOLS/builds/zz-log"
+    cat > "$TOOLS/builds/zz-log/build.sh" <<'EOF'
+SYSTEM_DESC="for the tests"
+ACTIONS=("good|succeeds" "bad|fails")
+act_good() { echo "all fine"; }
+act_bad() { echo "it broke here"; return 3; }
+EOF
+    expect "a failing run: fails" 1 env -u BUILD_OS_LOGGED "$TOOLS/build_os.sh" zz-log bad
+    check "a failing run: leaves error.txt" grep -q "it broke here" "$TOOLS/error.txt"
+    expect "a successful run: succeeds" 0 env -u BUILD_OS_LOGGED "$TOOLS/build_os.sh" zz-log good
+    check "a successful run: removes error.txt" [ ! -e "$TOOLS/error.txt" ]
+    rm -rf "$TOOLS/builds/zz-log"
+else
+    echo "skip the run log: script(1) here is not util-linux's"
+fi
+
 # A clone of its own is not a tree: actions that need one say so.
 LONE="$SCRATCH/lone/tools"
 mkdir -p "$LONE"
