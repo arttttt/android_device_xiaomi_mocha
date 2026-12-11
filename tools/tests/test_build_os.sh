@@ -1,0 +1,179 @@
+#!/bin/bash
+# Tests for tools/build_os.sh, tools/validate.sh and the halium-12.0
+# patches step. They run without a real tree, Docker or a toolchain: a copy
+# of tools/ goes into a scratch repo tree with stub commands and a project
+# made up for the purpose.
+#
+#   tools/tests/test_build_os.sh
+
+set -u
+
+SRC_TOOLS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+
+fails=0
+ok()   { echo "ok   $*"; }
+fail() { echo "FAIL $*"; fails=$((fails + 1)); }
+
+# expect <description> <0|1: should it succeed> <command...>
+# Leaves the command's output in $out.
+expect() {
+    local what="$1" want="$2" rc
+    shift 2
+    out="$("$@" 2>&1)"
+    rc=$?
+    if { [ "$want" -eq 0 ] && [ "$rc" -eq 0 ]; } || { [ "$want" -ne 0 ] && [ "$rc" -ne 0 ]; }; then
+        ok "$what"
+    else
+        fail "$what (exit $rc)"
+        printf '%s\n' "$out" | sed 's/^/     | /'
+    fi
+}
+
+# check <description> <test command...>
+check() {
+    local what="$1"
+    shift
+    if "$@"; then ok "$what"; else fail "$what"; fi
+}
+
+contains() {
+    if printf '%s\n' "$out" | grep -qF -- "$2"; then ok "$1"; else
+        fail "$1: no \"$2\" in"
+        printf '%s\n' "$out" | sed 's/^/     | /'
+    fi
+}
+
+# A repo tree: .repo, the device tree in its place, and a copy of the scripts.
+TREE="$SCRATCH/tree"
+TOOLS="$TREE/device/xiaomi/mocha/tools"
+mkdir -p "$TREE/.repo" "$TOOLS"
+cp "$SRC_TOOLS/build_os.sh" "$SRC_TOOLS/validate.sh" "$SRC_TOOLS/build.conf.example" "$TOOLS/"
+cp -R "$SRC_TOOLS/builds" "$TOOLS/"
+
+# Stubs for the host commands the systems need, and a "toolchain".
+mkdir -p "$SCRATCH/bin" "$SCRATCH/gcc/bin"
+for c in repo docker; do
+    printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/bin/$c"
+    chmod +x "$SCRATCH/bin/$c"
+done
+printf '#!/bin/sh\necho "fake gcc 4.9.4"\n' > "$SCRATCH/gcc/bin/arm-linux-gnueabihf-gcc"
+chmod +x "$SCRATCH/gcc/bin/arm-linux-gnueabihf-gcc"
+export PATH="$SCRATCH/bin:$PATH"
+# Skip the script(1) wrapper: the tests read the output themselves.
+export BUILD_OS_LOGGED=1
+
+CONF="$TOOLS/build.conf"
+validate() { "$TOOLS/validate.sh" "$@"; }
+
+echo "== validate.sh"
+
+expect "no build.conf: refused" 1 validate halium-12.0
+contains "no build.conf: says where to start" "copy build.conf.example"
+
+cp "$TOOLS/build.conf.example" "$CONF"
+expect "empty settings: refused" 1 validate halium-12.0
+contains "empty settings: names the one missing" "KERNEL_TOOLCHAIN: not set in build.conf"
+
+KERNEL_TOOLCHAIN="$SCRATCH/gcc/bin" \
+    expect "a setting exported in the shell does not count" 1 validate halium-12.0
+
+sed -i.orig "s|^KERNEL_TOOLCHAIN=.*|KERNEL_TOOLCHAIN=$SCRATCH|" "$CONF"
+expect "a toolchain without gcc: refused" 1 validate halium-12.0
+contains "a toolchain without gcc: names the file" "there is no $SCRATCH/arm-linux-gnueabihf-gcc"
+
+sed -i.orig "s|^KERNEL_TOOLCHAIN=.*|KERNEL_TOOLCHAIN=$SCRATCH/gcc/bin|" "$CONF"
+expect "a complete setting: accepted" 0 validate halium-12.0
+
+echo "KERNEL_TOOLCHIAN=/somewhere" >> "$CONF"
+expect "a setting the example does not list: refused" 1 validate halium-12.0
+contains "a setting the example does not list: named" "KERNEL_TOOLCHIAN: build.conf sets it"
+sed -i.orig '/^KERNEL_TOOLCHIAN=/d' "$CONF"
+
+expect "pmos without a password: refused" 1 validate pmos
+sed -i.orig 's|^PMOS_PASSWORD=.*|PMOS_PASSWORD=147147|' "$CONF"
+expect "pmos with one: accepted" 0 validate pmos
+
+expect "an unknown system: refused" 1 validate nosuch
+
+echo "== build_os.sh"
+
+expect "an unknown system: refused" 1 "$TOOLS/build_os.sh" nosuch sync
+contains "an unknown system: lists the real ones" "halium-12.0 pmos"
+expect "an unknown action: refused" 1 "$TOOLS/build_os.sh" halium-12.0 nosuch
+contains "an unknown action: lists the real ones" "kernel"
+expect "--help lists every system" 0 "$TOOLS/build_os.sh" --help
+contains "--help lists halium-12.0" "halium-12.0: the Halium 12.0 tree"
+contains "--help lists pmos" "pmos: postmarketOS"
+
+# A clone of its own is not a tree: actions that need one say so.
+LONE="$SCRATCH/lone/tools"
+mkdir -p "$LONE"
+cp -R "$TOOLS/." "$LONE/"
+expect "outside a tree: patches refused" 1 "$LONE/build_os.sh" halium-12.0 patches
+contains "outside a tree: says why" "is not checked out in a repo tree"
+
+echo "== halium-12.0 patches"
+
+git_q() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
+
+# Upstream with two changes on top of a base; the changes become the series.
+UP="$SCRATCH/upstream"
+git_q init -q "$UP"
+echo base > "$UP/f"
+git_q -C "$UP" add f && git_q -C "$UP" commit -q -m base
+base=$(git -C "$UP" rev-parse HEAD)
+echo one >> "$UP/f" && git_q -C "$UP" commit -q -am "(halium) first change"
+echo two >> "$UP/f" && git_q -C "$UP" commit -q -am "(halium) second change, with a subject long enough to be folded in the mail header"
+mkdir -p "$TREE/hybris-patches/external/foo"
+git -C "$UP" format-patch -q -o "$TREE/hybris-patches/external/foo" "$base"
+
+# The tree's project, at the manifest's revision, as repo leaves it.
+PROJ="$TREE/external/foo"
+git_q clone -q "$UP" "$PROJ"
+git -C "$PROJ" checkout -q --detach "$base"
+git -C "$PROJ" update-ref refs/remotes/m/halium-12.0 "$base"
+
+subjects() { git -C "$PROJ" log --reverse --format=%s refs/remotes/m/halium-12.0..HEAD; }
+want=$(git -C "$UP" log --reverse --format=%s "$base..HEAD")
+
+expect "a synced project: patched" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "a synced project: reported" "external/foo: applied 2"
+check "the series is in as commits, in order" [ "$(subjects)" = "$want" ]
+check "the working copy is clean" [ -z "$(git -C "$PROJ" status --porcelain)" ]
+
+head=$(git -C "$PROJ" rev-parse HEAD)
+expect "run again: nothing to do" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "run again: reported" "external/foo: already applied (2)"
+check "run again: HEAD untouched" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
+
+# What repo sync does to it: back to the manifest's revision.
+git -C "$PROJ" checkout -q --detach "$base"
+expect "after a sync: patched again" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+check "after a sync: the series is back" [ "$(subjects)" = "$want" ]
+
+echo local >> "$PROJ/f"
+git_q -C "$PROJ" commit -q -am "someone's own change"
+head=$(git -C "$PROJ" rev-parse HEAD)
+expect "someone's commit on top: refused" 1 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "someone's commit on top: says why" "not its series"
+check "someone's commit on top: left as it is" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
+
+# A series that does not apply leaves the project as it was.
+git -C "$PROJ" checkout -q --detach "$base"
+echo conflict > "$PROJ/f"
+git_q -C "$PROJ" commit -q -am "conflicting base"
+git -C "$PROJ" update-ref refs/remotes/m/halium-12.0 HEAD
+head=$(git -C "$PROJ" rev-parse HEAD)
+expect "a series that does not apply: refused" 1 "$TOOLS/build_os.sh" halium-12.0 patches
+check "a series that does not apply: HEAD as it was" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
+check "a series that does not apply: no half-done am left" [ ! -d "$PROJ/.git/rebase-apply" ]
+
+echo
+if [ "$fails" -eq 0 ]; then
+    echo "all passed"
+else
+    echo "$fails failed"
+    exit 1
+fi
