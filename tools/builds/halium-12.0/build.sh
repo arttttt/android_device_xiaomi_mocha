@@ -87,10 +87,15 @@ halium_sync() {
     cd "$TOP" || return 1
     echo "==> repo sync"
     # Google's mirror answers a burst of fetches with RESOURCE_EXHAUSTED;
-    # --retry-fetches has repo try again after a growing pause. The exit
-    # status is what tells a finished sync from one that gave up halfway, so
-    # a failed one stops here rather than patching whatever was left.
-    if ! repo sync -c -j8 --no-tags --no-clone-bundle --optimized-fetch --retry-fetches=5; then
+    # --retry-fetches has repo try again after a growing pause.
+    # --force-sync: when the manifest moves a path to another repository, as
+    # the remove-project and project pairs in manifest.xml do, the checkout
+    # already there belongs to the old one, and repo replaces it only when
+    # told to. The exit status is what tells a finished sync from one that
+    # gave up halfway, so a failed one stops here rather than patching
+    # whatever was left.
+    if ! repo sync -c -j8 --no-tags --no-clone-bundle --optimized-fetch \
+            --retry-fetches=5 --force-sync; then
         echo "==> repo sync did not complete: the tree is not at the manifest's revisions" >&2
         return 1
     fi
