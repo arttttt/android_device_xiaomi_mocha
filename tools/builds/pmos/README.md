@@ -20,7 +20,9 @@ manifest pins pmaports and pmbootstrap.
 `aports` makes the working pmaports anew each time. It starts from the
 pinned commit, applies the patches as commits, copies our packages over the
 result and puts the kernel build's output into
-`linux-xiaomi-mocha-downstream`.
+`linux-xiaomi-mocha-downstream`. Its `origin` is upstream's URL with
+`origin/main` at the pin: pmbootstrap finds its pmaports remote by URL and
+reads `channels.cfg` from that branch. Nothing is fetched.
 
 ## Packages
 
@@ -39,8 +41,8 @@ result and puts the kernel build's output into
 
 ## Building
 
-`tools/build.conf` needs `PMOS_PASSWORD`, and `KERNEL_TOOLCHAIN` for the
-kernel. Docker has to be running; `build_os.sh` does not start it. On a
+`tools/build.conf` needs `KERNEL_TOOLCHAIN` for `kernel`, and
+`PMOS_PASSWORD` for `image`; each action asks only for what it uses. Docker has to be running; `build_os.sh` does not start it. On a
 systemd host where it is not started at boot:
 
 ```sh
@@ -59,8 +61,10 @@ $T/build_os.sh pmos full         # kernel, docker, init, image
 ```
 
 or step by step: `kernel`, `docker` (after the Dockerfile changes), `init`
-(writes pmbootstrap's config: this device, console UI, OpenRC), `image`.
-`pmbootstrap <args>` runs anything else in the container.
+(writes pmbootstrap's config: this device, console UI, OpenRC, the working
+pmaports), `image`. `pmbootstrap <args>` runs anything else in the
+container, once `init` has been run; `pmbootstrap zap -a` works before
+`aports` as well.
 
 The console UI is on purpose for now: it shows whether the kernel, the
 initramfs and the root filesystem work before any desktop is involved.

@@ -24,10 +24,17 @@ ignores. `build.conf.example` lists every setting and what it is for: copy
 it to `build.conf` and fill it in. Nothing is read from the shell's
 environment.
 
-`validate.sh <system>` checks the settings that system needs, and
-`build_os.sh` runs the same check before every action. Unset settings,
-names the example does not list and a toolchain without its gcc all stop
-the run before it starts.
+`build.conf` is read, not run: each line is a literal `NAME=value`, with
+one pair of quotes around the value dropped; `$`, spaces and backquotes
+are kept as they are.
+
+`build_os.sh` checks, before every action, the settings and host commands
+that action needs, and only those: `pmos kernel` asks for no password and
+no Docker. Unset settings, names the example does not list, missing
+commands and a toolchain without its gcc all stop the run before it
+starts. `validate.sh <system> <action>` runs the same check on its own;
+`validate.sh <system>` checks everything the system's actions need,
+as a readiness report.
 
 ## A new Halium tree
 
@@ -47,9 +54,11 @@ on: `sync` installs its manifest and syncs again.
 ## Adding a system
 
 `builds/<name>/build.sh` is sourced by `build_os.sh` and only defines
-things; the header of `build_os.sh` lists what. Settings the system needs
-go into `build.conf.example`, and checks on their values into
-`check_value` in `validate.sh`.
+things; the header of `build_os.sh` lists what. What every action needs
+goes into `REQUIRED_VARS` and `REQUIRED_CMDS`, what one action needs into
+`REQUIRED_VARS_<action>` and `REQUIRED_CMDS_<action>`. A new setting goes
+into `build.conf.example`, and a check on its value into `check_value` in
+`validate.sh`.
 
 ## Tests
 
