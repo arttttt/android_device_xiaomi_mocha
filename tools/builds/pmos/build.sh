@@ -71,6 +71,21 @@ in_container() {
         "$PMOS_IMAGE_TAG" "$@"
 }
 
+# pmbootstrap install builds the image on a loop device, which is the host
+# kernel's: a container has none of its own. Where loop is a module not yet
+# loaded, pmbootstrap runs modprobe loop, and that fails in the container,
+# which has no /lib/modules of the host. Opening /dev/loop-control, as
+# losetup -f does, has the host kernel load the module on demand, as it
+# would for any program; nothing on the host is configured.
+need_loop() {
+    [ -d /sys/module/loop ] && return 0
+    in_container sudo losetup -f >/dev/null 2>&1
+    if [ ! -d /sys/module/loop ]; then
+        echo "==> ERROR: the host kernel has no loop driver: sudo modprobe loop" >&2
+        return 1
+    fi
+}
+
 # pmbootstrap's config, which init writes. It names /work/pmaports as the
 # pmaports: given as --aports instead, the path would be checked before
 # every command, and zap, log and shutdown would refuse to run until aports
@@ -186,7 +201,7 @@ act_aports() {
 # pmbootstrap export only makes symlinks into its chroots, which mean
 # nothing outside the container, so they are copied out in the same one.
 act_image() {
-    need_tree && need_docker || return 1
+    need_tree && need_docker && need_loop || return 1
     act_aports || return 1
     local out
     out="$(pmos_work)/out"
