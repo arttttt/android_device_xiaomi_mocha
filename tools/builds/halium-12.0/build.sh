@@ -2,7 +2,7 @@
 # is the tree the kernel is built in for the Linux systems; manifest.xml next
 # to this file is its local manifest. Sourced by tools/build_os.sh.
 
-SYSTEM_DESC="the Halium 12.0 tree: sync, hybris-patches, kernel"
+SYSTEM_DESC="the Halium 12.0 tree: sync, patches, kernel"
 REQUIRED_CMDS="git"
 # --git-lfs at init leaves repo calling git-lfs on every sync
 REQUIRED_CMDS_init="repo git-lfs python3"
@@ -12,8 +12,8 @@ REQUIRED_VARS_kernel="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
 ACTIONS=(
     "init|<dir>: start a new tree in <dir>: repo init, manifest, sync, patches"
     "manifest|install manifest.xml as the tree's local manifest"
-    "sync|<[project...]>: manifest, repo sync (the whole tree, or the projects named), then hybris-patches"
-    "patches|apply hybris-patches (sync does it after syncing)"
+    "sync|<[project...]>: manifest, repo sync (the whole tree, or the projects named), then the patches"
+    "patches|apply hybris-patches, then the device tree's patches/ (sync does it after syncing)"
     "kernel|build the kernel (m kernel)"
 )
 
@@ -40,36 +40,76 @@ halium_env() {
 # ("discarding N commits"), while a modified file makes its checkout fail
 # as soon as upstream changes the same file.
 #
+# The device tree's own patches/ go on after them, the same way: a project's
+# series is its hybris-patches followed by its patches/ from this branch,
+# each in file name order. They are this system's, as every device tree
+# branch carries the patches of its own system: here only those for what
+# runs in the Android container.
+#
 # Unlike apply-patches.sh it can run again. A project whose commits above the
 # manifest's revision are its series, change for change (git patch-id, so an
 # edited patch under the same subject does not pass), is left alone; one
-# with none gets the series. Anything else is someone's work, or a series
-# that changed since, and stops it.
+# whose commits are the start of its series gets the rest, which is what a
+# sync that brings new patches into the device tree leaves, or nothing yet
+# at all. Anything else is someone's work, or a series that changed since,
+# and stops it.
+patch_roots() {
+    echo "$TOP/hybris-patches"
+    echo "$TOP/$DEVICE_TREE_PATH/patches"
+}
+
+# Every project with a patch under any root, one per line.
+patched_projects() {
+    local r
+    patch_roots | while IFS= read -r r; do
+        [ -d "$r" ] || continue
+        (cd "$r" && find . -name '*.patch' -exec dirname {} \; | sed 's|^\./||')
+    done | sort -u
+}
+
+# One project's series, one file per line, root after root.
+project_series() {
+    local r
+    patch_roots | while IFS= read -r r; do
+        if [ -d "$r/$1" ]; then
+            find "$r/$1" -maxdepth 1 -name '*.patch' | sort
+        fi
+    done
+}
+
 halium_patches() {
-    local root="$TOP/hybris-patches" proj dir have want p n
-    if [ ! -d "$root" ]; then
-        echo "==> ERROR: no $root: is the tree synced?" >&2
+    local proj dir series have want n k
+    if [ ! -d "$TOP/hybris-patches" ]; then
+        echo "==> ERROR: no $TOP/hybris-patches: is the tree synced?" >&2
         return 1
     fi
-    echo "==> hybris-patches"
-    for proj in $(cd "$root" && find . -name '*.patch' -exec dirname {} \; | sed 's|^\./||' | sort -u); do
+    echo "==> hybris-patches, then the device tree's patches/"
+    for proj in $(patched_projects); do
         dir="$TOP/$proj"
         if ! git -C "$dir" rev-parse -q --verify "$HALIUM_BASE" >/dev/null; then
             echo "  $proj: FAILED, no $HALIUM_BASE (not synced by repo?)" >&2
             return 1
         fi
+        series=$(project_series "$proj")
         have=$(git -C "$dir" log --reverse -p "$HALIUM_BASE..HEAD" \
                    | git patch-id --stable | cut -d' ' -f1)
-        want=$(for p in "$root/$proj"/*.patch; do
+        want=$(while IFS= read -r p; do
                    git patch-id --stable < "$p" | cut -d' ' -f1
-               done)
+               done <<< "$series")
         n=$(printf '%s\n' "$want" | wc -l | tr -d ' ')
+        k=0
+        [ -n "$have" ] && k=$(printf '%s\n' "$have" | wc -l | tr -d ' ')
         if [ "$have" = "$want" ]; then
             echo "  $proj: already applied ($n)"
-        elif [ -z "$have" ]; then
+        elif [ "$k" -lt "$n" ] && [ "$have" = "$(printf '%s\n' "$want" | head -n "$k")" ]; then
+            # shellcheck disable=SC2046 # file names without spaces, one per line
             if git -C "$dir" -c user.name=build_os.sh -c user.email=build_os.sh@localhost \
-                    am -q "$root/$proj"/*.patch; then
-                echo "  $proj: applied $n"
+                    am -q $(printf '%s\n' "$series" | tail -n +"$((k + 1))"); then
+                if [ "$k" -eq 0 ]; then
+                    echo "  $proj: applied $n"
+                else
+                    echo "  $proj: applied $((n - k)), on top of the $k already in"
+                fi
             else
                 git -C "$dir" am --abort 2>/dev/null
                 echo "  $proj: FAILED to apply its series" >&2

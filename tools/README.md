@@ -5,7 +5,7 @@ under `builds/`, and adding a system means adding a directory:
 
 | System | What |
 |---|---|
-| `halium-12.0` | the Halium 12.0 tree: sync, hybris-patches, the kernel |
+| `halium-12.0` | the Halium 12.0 tree: sync, patches, the kernel |
 | `pmos` | postmarketOS, with the kernel from the `halium-12.0` tree |
 
 ```sh
@@ -46,13 +46,18 @@ tools/build_os.sh halium-12.0 init <dir>
 ```
 
 `init` runs repo init, installs `builds/halium-12.0/manifest.xml` as the
-local manifest, syncs and applies hybris-patches. The tree then has its own
+local manifest, syncs and applies the patches. The tree then has its own
 copy of this repository in `device/xiaomi/mocha`, with its own
 `tools/build.conf` to fill in, and that copy is the one to use from then
 on: `sync` installs its manifest and syncs again. Changes pushed to this
 repository or to the kernel come in with
 `sync device/xiaomi/mocha kernel/xiaomi/mocha`, which syncs those two
 projects only.
+
+The patches are hybris-patches and then this branch's `patches/`, one
+series per project, applied as commits. A sync that brings new patches
+into the device tree has `patches` apply just those; commits that are not
+the series stop it.
 
 ## Adding a system
 

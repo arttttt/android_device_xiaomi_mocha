@@ -325,6 +325,83 @@ expect "a series that does not apply: refused" 1 "$TOOLS/build_os.sh" halium-12.
 check "a series that does not apply: HEAD as it was" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
 check "a series that does not apply: no half-done am left" [ ! -d "$PROJ/.git/rebase-apply" ]
 
+echo "== halium-12.0 device patches"
+
+# The project above, back at the manifest's revision, so it patches cleanly.
+git -C "$PROJ" update-ref refs/remotes/m/halium-12.0 "$base"
+git -C "$PROJ" checkout -q --detach "$base"
+
+# A second project: two hybris-patches, and one more from the device tree.
+UP2="$SCRATCH/upstream2"
+git_q init -q "$UP2"
+echo base > "$UP2/g"
+git_q -C "$UP2" add g && git_q -C "$UP2" commit -q -m base
+base2=$(git -C "$UP2" rev-parse HEAD)
+echo one >> "$UP2/g" && git_q -C "$UP2" commit -q -am "(halium) bar one"
+echo two >> "$UP2/g" && git_q -C "$UP2" commit -q -am "(halium) bar two"
+echo three >> "$UP2/g" && git_q -C "$UP2" commit -q -am "bar: the device's own"
+want2=$(git -C "$UP2" log --reverse --format=%s "$base2..HEAD")
+mkdir -p "$TREE/hybris-patches/external/bar" "$SCRATCH/dev2"
+git -C "$UP2" format-patch -q -o "$TREE/hybris-patches/external/bar" "$base2..HEAD~1"
+git -C "$UP2" format-patch -q -o "$SCRATCH/dev2" -1 HEAD
+DEV2="$TREE/device/xiaomi/mocha/patches/external/bar"
+
+PROJ2="$TREE/external/bar"
+git_q clone -q "$UP2" "$PROJ2"
+git -C "$PROJ2" checkout -q --detach "$base2"
+git -C "$PROJ2" update-ref refs/remotes/m/halium-12.0 "$base2"
+subjects2() { git -C "$PROJ2" log --reverse --format=%s refs/remotes/m/halium-12.0..HEAD; }
+
+expect "hybris-patches alone: patched" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "hybris-patches alone: reported" "external/bar: applied 2"
+
+# A sync of the device tree brings a patch for a project already patched.
+mkdir -p "$DEV2" && cp "$SCRATCH/dev2"/*.patch "$DEV2/"
+expect "a new device patch: applied" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "a new device patch: only it" "external/bar: applied 1, on top of the 2 already in"
+check "a new device patch: after hybris-patches" [ "$(subjects2)" = "$want2" ]
+head=$(git -C "$PROJ2" rev-parse HEAD)
+expect "both series in, run again: nothing to do" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "both series in, run again: reported" "external/bar: already applied (3)"
+check "both series in, run again: HEAD untouched" [ "$(git -C "$PROJ2" rev-parse HEAD)" = "$head" ]
+
+# After a sync of the project both go in at once, hybris-patches first.
+git -C "$PROJ2" checkout -q --detach "$base2"
+expect "after a sync: both series" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "after a sync: reported" "external/bar: applied 3"
+check "after a sync: in order" [ "$(subjects2)" = "$want2" ]
+
+# A project that only the device tree patches.
+UP3="$SCRATCH/upstream3"
+git_q init -q "$UP3"
+echo base > "$UP3/h"
+git_q -C "$UP3" add h && git_q -C "$UP3" commit -q -m base
+base3=$(git -C "$UP3" rev-parse HEAD)
+echo mine >> "$UP3/h" && git_q -C "$UP3" commit -q -am "baz: the device's own"
+mkdir -p "$TREE/device/xiaomi/mocha/patches/external/baz"
+git -C "$UP3" format-patch -q -o "$TREE/device/xiaomi/mocha/patches/external/baz" -1 HEAD
+PROJ3="$TREE/external/baz"
+git_q clone -q "$UP3" "$PROJ3"
+git -C "$PROJ3" checkout -q --detach "$base3"
+git -C "$PROJ3" update-ref refs/remotes/m/halium-12.0 "$base3"
+expect "device patches only: patched" 0 "$TOOLS/build_os.sh" halium-12.0 patches
+contains "device patches only: reported" "external/baz: applied 1"
+check "device patches only: as a commit" \
+    [ "$(git -C "$PROJ3" log --format=%s -1)" = "baz: the device's own" ]
+
+# A device patch that does not apply on top of hybris-patches: refused, and
+# what was in stays in.
+git_q clone -q "$UP2" "$SCRATCH/other2"
+git -C "$SCRATCH/other2" checkout -q --detach "$base2"
+echo elsewhere > "$SCRATCH/other2/g"
+git_q -C "$SCRATCH/other2" commit -q -am "bar: written for another base"
+git -C "$SCRATCH/other2" format-patch -q --start-number 2 -o "$DEV2" -1 HEAD
+head=$(git -C "$PROJ2" rev-parse HEAD)
+expect "a device patch that does not apply: refused" 1 "$TOOLS/build_os.sh" halium-12.0 patches
+check "a device patch that does not apply: HEAD as it was" [ "$(git -C "$PROJ2" rev-parse HEAD)" = "$head" ]
+check "a device patch that does not apply: no half-done am left" [ ! -d "$PROJ2/.git/rebase-apply" ]
+rm -f "$DEV2"/0002-*.patch
+
 echo "== pmos packages"
 
 AP="$TOOLS/builds/pmos/aports/device/downstream"
