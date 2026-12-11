@@ -1,9 +1,10 @@
 #!/bin/bash
-# Checks this machine's settings for a system before tools/build_os.sh runs
-# any of its actions. build_os.sh sources this file and calls validate
-# first, every time; run on its own, it only reports:
+# Checks this machine's settings before tools/build_os.sh runs an action.
+# build_os.sh sources this file and calls validate first, every time; run
+# on its own, it only reports:
 #
-#   validate.sh <system>
+#   validate.sh <system> <action>   what that action needs
+#   validate.sh <system>            what any of the system's actions needs
 #
 # The settings live in tools/build.conf, which git ignores, and every name
 # it may set is listed in tools/build.conf.example. A value has to come from
@@ -97,13 +98,45 @@ check_line() {
     fi
 }
 
+# What a system needs for one action, or for any of its actions when none
+# is named: REQUIRED_VARS and REQUIRED_CMDS for all of them, plus
+# REQUIRED_VARS_<action> and REQUIRED_CMDS_<action>, as "var NAME" and
+# "cmd NAME" lines. In a subshell, so nothing build.sh defines stays
+# behind. Fails for an action the system does not have.
+requirements() (
+    local build="$1" action="$2" names a n x
+    local REQUIRED_VARS="" REQUIRED_CMDS="" ACTIONS=()
+    # shellcheck source=/dev/null
+    source "$build"
+    names=$(for a in "${ACTIONS[@]}"; do echo "${a%%|*}"; done)
+    if [ -n "$action" ]; then
+        printf '%s\n' "$names" | grep -qxF -- "$action" || return 1
+        names="$action"
+    fi
+    {
+        for x in $REQUIRED_VARS; do echo "var $x"; done
+        for x in $REQUIRED_CMDS; do echo "cmd $x"; done
+        for a in $names; do
+            n="REQUIRED_VARS_${a//-/_}"
+            for x in ${!n:-}; do echo "var $x"; done
+            n="REQUIRED_CMDS_${a//-/_}"
+            for x in ${!n:-}; do echo "cmd $x"; done
+        done
+    } | sort -u
+)
+
 validate() {
-    local system="$1"
+    local system="$1" action="${2:-}"
     local build="$VALIDATE_DIR/builds/$system/build.sh"
-    local bad=0 v c
+    local what="$system${action:+ $action}"
+    local bad=0 reqs v c
 
     if [ ! -f "$build" ]; then
         echo "==> unknown system: $system" >&2
+        return 1
+    fi
+    if ! reqs=$(requirements "$build" "$action"); then
+        echo "==> $system has no action $action" >&2
         return 1
     fi
     if [ ! -f "$CONF" ]; then
@@ -111,43 +144,37 @@ validate() {
         echo "    copy build.conf.example next to it as build.conf and fill it in" >&2
         return 1
     fi
-
-    # What the system asks for. Its build.sh only defines things, so
-    # sourcing it runs nothing; the two lists stay local to this function.
-    local REQUIRED_VARS="" REQUIRED_CMDS=""
-    # shellcheck source=/dev/null
-    source "$build"
     load_config
 
     # A name the example does not list is a typo or a leftover, and either
     # way not what the build reads; a line that is not NAME=value is not
-    # read at all.
+    # read at all. Both are wrong whatever the action.
     parse_conf check_line
-    for v in $REQUIRED_VARS; do
+    for v in $(printf '%s\n' "$reqs" | sed -n 's/^var //p'); do
         if [ -z "${!v:-}" ]; then
-            echo "  $v: not set in build.conf, $system needs it" >&2
+            echo "  $v: not set in build.conf, $what needs it" >&2
             bad=1
         else
             check_value "$v" || bad=1
         fi
     done
-    for c in $REQUIRED_CMDS; do
+    for c in $(printf '%s\n' "$reqs" | sed -n 's/^cmd //p'); do
         if ! command -v "$c" >/dev/null 2>&1; then
-            echo "  $c: not installed, $system needs it" >&2
+            echo "  $c: not installed, $what needs it" >&2
             bad=1
         fi
     done
 
     if [ "$bad" -ne 0 ]; then
-        echo "==> $system: $CONF is not ready" >&2
+        echo "==> $what: $CONF is not ready" >&2
         return 1
     fi
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-    if [ $# -ne 1 ]; then
-        echo "usage: $(basename "$0") <system>" >&2
+    if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+        echo "usage: $(basename "$0") <system> [<action>]" >&2
         exit 1
     fi
-    validate "$1" && echo "==> $1: build.conf is ready"
+    validate "$@" && echo "==> $*: build.conf is ready"
 fi

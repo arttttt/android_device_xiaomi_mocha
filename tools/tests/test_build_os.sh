@@ -54,7 +54,7 @@ cp -R "$SRC_TOOLS/builds" "$TOOLS/"
 
 # Stubs for the host commands the systems need, and a "toolchain".
 mkdir -p "$SCRATCH/bin" "$SCRATCH/gcc/bin"
-for c in repo docker; do
+for c in repo git-lfs docker; do
     printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/bin/$c"
     chmod +x "$SCRATCH/bin/$c"
 done
@@ -76,6 +76,17 @@ cp "$TOOLS/build.conf.example" "$CONF"
 expect "empty settings: refused" 1 validate halium-12.0
 contains "empty settings: names the one missing" "KERNEL_TOOLCHAIN: not set in build.conf"
 
+# An action is held only to what it uses.
+expect "halium-12.0 patches needs no toolchain" 0 validate halium-12.0 patches
+expect "halium-12.0 kernel does" 1 validate halium-12.0 kernel
+contains "halium-12.0 kernel: says which action" "halium-12.0 kernel needs it"
+expect "pmos kernel needs no password" 0 validate pmos kernel
+expect "pmos aports needs no password" 0 validate pmos aports
+expect "pmos image does" 1 validate pmos image
+contains "pmos image: names it" "PMOS_PASSWORD: not set in build.conf, pmos image needs it"
+expect "an action the system does not have: refused" 1 validate pmos nosuch
+contains "an action the system does not have: named" "pmos has no action nosuch"
+
 KERNEL_TOOLCHAIN="$SCRATCH/gcc/bin" \
     expect "a setting exported in the shell does not count" 1 validate halium-12.0
 
@@ -96,6 +107,29 @@ sed -i.orig 's|^PMOS_PASSWORD=.*|PMOS_PASSWORD=147147|' "$CONF"
 expect "pmos with one: accepted" 0 validate pmos
 
 expect "an unknown system: refused" 1 validate nosuch
+
+# A host command an action needs and this machine lacks stops that action
+# before it starts, and only that one. A system made up for the purpose,
+# since any real command may well be installed wherever the tests run.
+mkdir -p "$TOOLS/builds/zz-test"
+cat > "$TOOLS/builds/zz-test/build.sh" <<'EOF'
+SYSTEM_DESC="for the tests"
+ACTIONS=("plain|needs git only" "odd|needs a command no machine has")
+REQUIRED_CMDS="git"
+REQUIRED_CMDS_odd="no-such-command-anywhere"
+act_plain() { echo plain ran; }
+act_odd() { echo odd ran; }
+EOF
+expect "an action whose command is missing: refused" 1 validate zz-test odd
+contains "an action whose command is missing: named" \
+    "no-such-command-anywhere: not installed, zz-test odd needs it"
+expect "another action of the same system: fine" 0 validate zz-test plain
+expect "...and runs" 0 "$TOOLS/build_os.sh" zz-test plain
+contains "...and runs: its own output" "plain ran"
+expect "the refused one does not run" 1 "$TOOLS/build_os.sh" zz-test odd
+lacks() { ! printf '%s\n' "$out" | grep -qF -- "$1"; }
+check "the refused one does not run: no output of its own" lacks "odd ran"
+rm -rf "$TOOLS/builds/zz-test"
 
 echo "== build.conf is read, not run"
 

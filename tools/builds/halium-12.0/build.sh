@@ -3,8 +3,12 @@
 # to this file is its local manifest. Sourced by tools/build_os.sh.
 
 SYSTEM_DESC="the Halium 12.0 tree: sync, hybris-patches, kernel"
-REQUIRED_VARS="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
-REQUIRED_CMDS="repo git python3"
+REQUIRED_CMDS="git"
+# --git-lfs at init leaves repo calling git-lfs on every sync
+REQUIRED_CMDS_init="repo git-lfs python3"
+REQUIRED_CMDS_manifest="python3"
+REQUIRED_CMDS_sync="repo git-lfs python3"
+REQUIRED_VARS_kernel="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
 ACTIONS=(
     "init|<dir>: start a new tree in <dir>: repo init, manifest, sync, patches"
     "manifest|install manifest.xml as the tree's local manifest"

@@ -9,8 +9,15 @@
 # binfmt_misc and the loop devices it needs, so the host needs only Docker.
 
 SYSTEM_DESC="postmarketOS, with the kernel from the halium-12.0 tree"
-REQUIRED_VARS="PMOS_PASSWORD"
-REQUIRED_CMDS="docker git"
+# kernel needs nothing here: build_os.sh halium-12.0 kernel checks its own.
+REQUIRED_CMDS_docker="docker"
+REQUIRED_CMDS_init="docker"
+REQUIRED_CMDS_aports="git"
+REQUIRED_VARS_image="PMOS_PASSWORD"
+REQUIRED_CMDS_image="docker git"
+REQUIRED_VARS_full="PMOS_PASSWORD"
+REQUIRED_CMDS_full="docker git"
+REQUIRED_CMDS_pmbootstrap="docker"
 ACTIONS=(
     "kernel|build the kernel in the halium-12.0 tree"
     "docker|build the image pmbootstrap runs in"

@@ -17,15 +17,22 @@
 #
 # A system's build.sh is sourced and only defines things:
 #   SYSTEM_DESC    one line for the menu
-#   REQUIRED_VARS  the build.conf settings it needs (checked by validate.sh)
-#   REQUIRED_CMDS  the host commands it needs (checked by validate.sh)
 #   ACTIONS        "name|description" per action, in menu order; a
 #                  description starting with "<" names the arguments
 #   act_<name>     one function per action, dashes as underscores
+#   REQUIRED_VARS, REQUIRED_CMDS
+#                  the build.conf settings and the host commands every
+#                  action needs, and
+#   REQUIRED_VARS_<name>, REQUIRED_CMDS_<name>
+#                  what one action needs besides; validate.sh checks both
+#                  before the action runs, and nothing it does not need
 # Its actions run with TOOLS_DIR, SYSTEM, SYSTEM_DIR, TOP (the repo tree this
 # device tree is checked out in, empty when it is not in one) and the
 # settings from build.conf.
 
+# requirements() in validate.sh sources a build.sh in a subshell on purpose,
+# to read its lists without keeping them; the ACTIONS used here are not those.
+# shellcheck disable=SC2031
 export LC_ALL=C
 
 # This checkout of the device tree, through any symlink to the script.
@@ -157,20 +164,32 @@ list_systems() {
     done
 }
 
-# Checks build.conf for the system first: an action never starts on settings
-# it would trip over halfway.
-load_system() {
+# The system's build.sh: its actions and their functions.
+source_system() {
     SYSTEM="$1"
     SYSTEM_DIR="$BUILDS_DIR/$SYSTEM"
     if [ ! -f "$SYSTEM_DIR/build.sh" ]; then
         echo "unknown system: $SYSTEM (there are: $(list_systems | tr '\n' ' '))" >&2
         return 1
     fi
-    validate "$SYSTEM" || return 1
-    load_config
-    TOP="$(find_tree)"
     # shellcheck source=/dev/null
     source "$SYSTEM_DIR/build.sh"
+}
+
+# build.conf checked for what the action needs, then read: an action never
+# starts on settings it would trip over halfway.
+prepare_action() {
+    validate "$SYSTEM" "$1" || return 1
+    load_config
+    TOP="$(find_tree)"
+}
+
+has_action() {
+    local a
+    for a in "${ACTIONS[@]}"; do
+        [ "${a%%|*}" = "$1" ] && return 0
+    done
+    return 1
 }
 
 run_action() {
@@ -204,17 +223,9 @@ by tools/validate.sh before every action.
 
 EOF
     for s in $(list_systems); do
-        (load_system_quiet "$s" && system_usage)
+        (source_system "$s" && system_usage)
         echo
     done
-}
-
-# For usage: the actions of a system without checking its settings.
-load_system_quiet() {
-    SYSTEM="$1"
-    SYSTEM_DIR="$BUILDS_DIR/$SYSTEM"
-    # shellcheck source=/dev/null
-    source "$SYSTEM_DIR/build.sh"
 }
 
 case "${1:-}" in
@@ -226,7 +237,13 @@ if [ $# -gt 0 ]; then
         usage >&2
         exit 1
     fi
-    load_system "$1" || exit 1
+    source_system "$1" || exit 1
+    if ! has_action "$2"; then
+        echo "$SYSTEM has no action $2" >&2
+        system_usage >&2
+        exit 1
+    fi
+    prepare_action "$2" || exit 1
     shift
     run_action "$@"
     exit $?
@@ -251,7 +268,7 @@ if ! [[ "$ans" =~ ^[0-9]+$ ]] || [ "$ans" -lt 1 ] || [ "$ans" -gt "${#systems[@]
     echo "unknown: $ans"
     exit 1
 fi
-load_system "${systems[$((ans - 1))]}" || exit 1
+source_system "${systems[$((ans - 1))]}" || exit 1
 
 echo
 echo "==================  mocha: $SYSTEM  =================="
@@ -268,6 +285,7 @@ if ! [[ "$ans" =~ ^[0-9]+$ ]] || [ "$ans" -lt 1 ] || [ "$ans" -gt "${#ACTIONS[@]
     exit 1
 fi
 entry="${ACTIONS[$((ans - 1))]}"
+prepare_action "${entry%%|*}" || exit 1
 args=()
 case "${entry#*|}" in
     "<"*) read -r -a args -p "${entry#*|}"$'\n'"arguments: " ;;
