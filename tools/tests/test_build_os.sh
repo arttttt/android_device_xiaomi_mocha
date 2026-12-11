@@ -65,11 +65,11 @@ printf '%s\n' "\$@" > "$SCRATCH/repo.log"
 exit 0
 EOF
 chmod +x "$SCRATCH/bin/repo"
-# docker: every call answers yes, and a "docker run" leaves its arguments
-# in docker.log, one per line.
+# docker: every call answers yes, and each "docker run" adds its arguments
+# to docker.log, one per line, after a line "=== run".
 cat > "$SCRATCH/bin/docker" <<EOF
 #!/bin/sh
-[ "\$1" = run ] && printf '%s\n' "\$@" > "$SCRATCH/docker.log"
+[ "\$1" = run ] && { echo "=== run"; printf '%s\n' "\$@"; } >> "$SCRATCH/docker.log"
 exit 0
 EOF
 chmod +x "$SCRATCH/bin/docker"
@@ -462,6 +462,27 @@ mv "$SCRATCH/patches.off" "$TOOLS/builds/pmos/patches/pmaports"
 mv "$TOOLS/builds/pmos/aports/device/downstream/linux-xiaomi-mocha-downstream" "$SCRATCH/kpkg.off"
 expect "aports when the kernel cannot be put in: refused" 1 "$TOOLS/build_os.sh" pmos aports
 mv "$SCRATCH/kpkg.off" "$TOOLS/builds/pmos/aports/device/downstream/linux-xiaomi-mocha-downstream"
+
+# The arguments of the docker run in which pmbootstrap ran <command>.
+pmb_run() {
+    awk -v cmd="$1" '
+        /^=== run$/ { if (hit) { printf "%s", run; done = 1; exit } run = ""; next }
+        { run = run $0 "\n"; if ($0 == cmd) hit = 1 }
+        END { if (hit && !done) printf "%s", run }
+    ' "$SCRATCH/docker.log"
+}
+
+# image checks the host's loop driver itself, in /sys: only where it is
+# loaded can image run here.
+if [ -d /sys/module/loop ]; then
+    rm -f "$SCRATCH/docker.log"
+    expect "image: runs" 0 "$TOOLS/build_os.sh" pmos image
+    out="$(pmb_run install)"
+    contains "image: installs with the password from build.conf" "147147"
+    contains "image: into fresh chroots, nothing left from the last image" "--zap"
+else
+    echo "skip image: no loop driver loaded on this host"
+fi
 
 echo
 if [ "$fails" -eq 0 ]; then

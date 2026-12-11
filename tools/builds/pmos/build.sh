@@ -200,6 +200,11 @@ act_aports() {
 # boot.img and the rootfs image land in <work>/out as plain files.
 # pmbootstrap export only makes symlinks into its chroots, which mean
 # nothing outside the container, so they are copied out in the same one.
+#
+# install --zap: pmbootstrap keeps its device rootfs from one install to
+# the next and only adds to it, so a package an earlier image had, or a file
+# changed in it, would stay. Without the chroots (the packages stay), the
+# image holds what this build asks for and nothing else.
 act_image() {
     need_tree && need_docker && need_loop || return 1
     act_aports || return 1
@@ -207,7 +212,7 @@ act_image() {
     out="$(pmos_work)/out"
     pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
     pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
-    pmb -y install --password "$PMOS_PASSWORD" || return 1
+    pmb -y install --zap --password "$PMOS_PASSWORD" || return 1
     rm -rf "$out" || return 1
     mkdir -p "$out" || return 1
     # shellcheck disable=SC2016 # expanded by the container's shell
