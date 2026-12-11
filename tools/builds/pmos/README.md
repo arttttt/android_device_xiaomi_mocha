@@ -36,6 +36,12 @@ reads `channels.cfg` from that branch. Nothing is fetched.
 - `device-xiaomi-mocha-downstream-debug`, in an image built with
   `PMOS_DEBUG=yes`, is for seeing into a boot that stops: see
   [Debugging the boot](#debugging-the-boot).
+- `temp/lxc` is Alpine v3.23's LXC 6.0.5, for the Android container.
+  Alpine edge has 7.0, which needs clone3 and the new mount API; the
+  `9999.` version keeps apk on this one. Its patch clones the container's
+  init without `CLONE_PIDFD`, as LXC does on arm64: the kernel carries
+  `CLONE_PIDFD` as Linux 5.2 added it, and its legacy clone refuses
+  LXC's pidfd argument. The patch goes once the kernel has clone3.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's

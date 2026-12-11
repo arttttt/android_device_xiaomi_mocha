@@ -1,0 +1,33 @@
+From: build_os.sh <build_os.sh@localhost>
+Subject: [PATCH] start: take the arm64 legacy-clone path on 32-bit arm too
+
+abd80bded6f3 ("start: handle CLONE_PIDFD on arm64") clones the
+container's init without CLONE_PIDFD on arm64, where the kernel wants
+the pidfd argument of a legacy clone to be 0 and LXC sets it to -EBADF.
+
+The SmokeR24.1 kernel (3.10, 32-bit arm) carries CLONE_PIDFD as Linux
+5.2 added it (b3e583825266, "clone: add CLONE_PIDFD"): copy_process()
+checks the argument for 0 on every architecture, and lxc-start fails
+with "Failed to clone a new set of namespaces: Invalid argument".
+Linux 5.3 dropped the check (7f192e3cd316, "fork: add clone3"), and a
+kernel with clone3 never reaches this path. Until this one has it,
+32-bit arm goes the arm64 way: no pidfd for the container's init, which
+LXC handles by its pid, as on a kernel without pidfds.
+
+--- a/src/lxc/start.c
++++ b/src/lxc/start.c
+@@ -1731,8 +1731,13 @@
+ 		 * unknown flags we are left without any way to detect support
+ 		 * for pidfds. So let's special-case arm64 to not fail starting
+ 		 * containers.
++		 *
++		 * 32-bit arm takes the same path: a kernel that carries
++		 * CLONE_PIDFD as Linux 5.2 added it checks the argument for 0
++		 * on every architecture, and the legacy clone of such a kernel
++		 * fails with EINVAL here.
+ 		 */
+-		#if defined(__aarch64__)
++		#if defined(__aarch64__) || defined(__arm__)
+ 			handler->pid = lxc_raw_legacy_clone(handler->clone_flags & ~CLONE_PIDFD, NULL);
+ 		#else
+ 			handler->pid = lxc_raw_legacy_clone(handler->clone_flags, &handler->pidfd);

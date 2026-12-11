@@ -1,0 +1,191 @@
+# Forked from Alpine v3.23 (main/lxc, 6.0.5-r1) for the SmokeR24.1 kernel:
+# - LXC 7.0, which Alpine edge has, needs clone3 and the new mount API,
+#   and this 3.10 kernel has neither. The 9999. prefix puts 6.0.5 above
+#   7.0 for apk, as temp/eudev does;
+# - start-clone-pidfd-arm.patch clones the container's init without
+#   CLONE_PIDFD, as LXC does on arm64. It goes once the kernel has clone3.
+# Contributor: Łukasz Jendrysik <scadu@yandex.com>
+# Contributor: Jakub Jirutka <jakub@jirutka.cz>
+# Maintainer: Natanael Copa <ncopa@alpinelinux.org>
+pkgname=lxc
+_pkgver=6.0.5
+pkgver=9999.$_pkgver
+pkgrel=0
+pkgdesc="Userspace interface for the Linux kernel containment features"
+url="https://linuxcontainers.org/lxc/"
+arch="all"
+license="LGPL-2.1-or-later"
+makedepends="
+	dbus-dev
+	docbook2x
+	libapparmor-dev
+	libcap-dev
+	libcap-static
+	libseccomp-dev
+	linux-headers
+	linux-pam-dev
+	meson
+	"
+subpackages="
+	$pkgname-dbg
+	$pkgname-static
+	$pkgname-dev
+	$pkgname-doc
+	$pkgname-openrc
+	$pkgname-lvm::noarch
+	$pkgname-test-utils:_test_utils
+	$pkgname-libs
+	$pkgname-bridge::noarch
+	$pkgname-bash-completion
+	$pkgname-pam
+	$pkgname-download:_download:noarch
+	$pkgname-templates-oci:templates_oci:noarch
+	$pkgname-templates::noarch
+	$pkgname-user-nic:_user_nic
+	$pkgname-systemd
+	"
+source="https://linuxcontainers.org/downloads/lxc/lxc-$_pkgver.tar.gz
+	lxc-top-cgroupv2.patch
+	lxc-info-cgroups-v2.patch
+	lxc.initd
+	lxc.confd
+	start-clone-pidfd-arm.patch
+	"
+builddir="$srcdir/lxc-$_pkgver"
+# no buildtime tests
+options="!check suid"
+
+# secfixes:
+#   5.0.1-r2:
+#     - CVE-2022-47952
+#   3.1.0-r1:
+#     - CVE-2019-5736
+#   2.1.1-r9:
+#     - CVE-2018-6556
+
+_tmpldir="usr/share/lxc/templates"
+
+build() {
+	case "$CARCH" in
+	riscv64)
+		local lto=false
+		;;
+	*)
+		local lto=true
+		;;
+	esac
+	abuild-meson \
+		-Db_lto=$lto \
+		-Ddistrosysconfdir=/etc/default \
+		-Dpam-cgroup=true \
+		-Dtests=true \
+		-Dinit-script="['systemd']" \
+		-Dsystemd-unitdir="/usr/lib/systemd/system" \
+		. output
+
+	meson compile -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+
+	install -Dm755 "$srcdir"/lxc.initd "$pkgdir"/etc/init.d/lxc
+	install -Dm644 "$srcdir"/lxc.confd "$pkgdir"/etc/conf.d/lxc
+	install -d "$pkgdir"/var/lib/lxc
+
+	# Remove useless config for SysVinit.
+	rm -r "$pkgdir"/etc/default
+}
+
+lvm() {
+	pkgdesc="LVM support for LXC"
+	depends="$pkgname=$pkgver-r$pkgrel lvm2 util-linux"
+	install_if="$pkgname=$pkgver-r$pkgrel lvm2"
+	mkdir "$subpkgdir"
+}
+
+_test_utils() {
+	pkgdesc="Runtime testing utilities for LXC"
+
+	amove usr/bin/lxc-test-*
+}
+
+_py3() {
+	pkgdesc="Python3 module for LXC"
+	depends="python3"
+
+	amove usr/lib/python3*
+}
+
+_download() {
+	pkgdesc="LXC container image downloader template"
+	depends="$pkgname gpg gnupg-dirmngr tar xz"
+
+	amove $_tmpldir/lxc-download
+}
+
+templates() {
+	pkgdesc="Templates for LXC (except alpine and download)"
+	depends="tar"
+
+	amove $_tmpldir/*
+}
+
+templates_oci() {
+	pkgdesc="OCI Template for LXC"
+	depends="bash jq"
+
+	amove $_tmpldir/lxc-oci
+}
+
+pam() {
+	pkgdesc="PAM module for LXC"
+
+	amove usr/lib/security
+}
+
+dev() {
+	default_dev
+	# fix abuild smartness
+	mv "$subpkgdir"/usr/bin/lxc-config "$pkgdir"/usr/bin/
+	mv "$subpkgdir"/usr/bin/lxc-update-config "$pkgdir"/usr/bin/
+}
+
+bridge() {
+	depends="dnsmasq"
+	pkgdesc="Bridge interface for LXC with dhcp"
+	mkdir -p "$subpkgdir"/etc/conf.d \
+		"$subpkgdir"/etc/init.d \
+		"$subpkgdir"/etc/lxc
+
+	ln -s dnsmasq "$subpkgdir"/etc/init.d/dnsmasq.lxcbr0
+	cat >>"$subpkgdir"/etc/conf.d/dnsmasq.lxcbr0 <<- EOF
+		rc_before="lxc"
+		BRIDGE_ADDR="10.0.3.1"
+		BRIDGE_NETMASK="255.255.255.0"
+		BRIDGE_NETWORK="10.0.3.0/24"
+		BRIDGE_DHCP_RANGE="10.0.3.2,10.0.3.254"
+		BRIDGE_DHCP_MAX="253"
+		BRIDGE_MAC="00:16:3e:00:00:00"
+		DNSMASQ_CONFFILE="/etc/lxc/dnsmasq.conf"
+	EOF
+	cat >>"$subpkgdir"/etc/lxc/dnsmasq.conf <<- EOF
+		#dhcp-host=somehost,10.0.3.3
+		#dhcp-host=otherhost,10.0.3.4
+	EOF
+}
+
+_user_nic() {
+	pkgdesc="suid helper to manage LXC network interfaces as unprivileged user"
+
+	amove usr/libexec/lxc/lxc-user-nic
+}
+
+sha512sums="
+3674397e789ed9eda7e37d4e22c42ab02687c0ab6a12f6c234a3393bdfb3f048aa0ded419c5c2f435d653d3dd70f47ae19d28b7a46838f12004d00b05c54a26d  lxc-6.0.5.tar.gz
+d24a1226f37f575de5d85a850d74fa5a59623e1ec9fc8be30bacf1c874426213be3b6c4aa70a35d7df93fb2a95a573290768b92d0256c09d91fc629c8dc930e8  lxc-top-cgroupv2.patch
+43299891779b0c8737b811e16d356e211d797d003af85d97ab969b3d47212e6c33ff5fbd36579534be9e84a2caa3cca8fd39f11a37cc54ec3e2344423e348499  lxc-info-cgroups-v2.patch
+db71783366277a68a5c8116604cf845da4780fe4aebdb5820ae2c4fe028cfe52a9c94246db362476f2f195be6a9c2b835edbe521423f116fc66eb50023d6daab  lxc.initd
+91de43db5369a9e10102933514d674e9c875218a1ff2910dd882e5b9c308f9e430deacb13d1d7e0b2ed1ef682d0bb035aa6f8a6738f54fa2ca3a05acce04e467  lxc.confd
+84e9d8dc0ff2abb92ad42fba2be2c106964ea3f067a5cfcddff03ea5bb224904ed9a82df23a978c91edcc7370c5ee77417e07eba5c63eaacc36323a3d68643ee  start-clone-pidfd-arm.patch
+"
