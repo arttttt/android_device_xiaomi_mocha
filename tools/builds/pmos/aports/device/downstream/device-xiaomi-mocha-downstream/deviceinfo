@@ -32,3 +32,9 @@ deviceinfo_flash_offset_ramdisk="0x02000000"
 deviceinfo_flash_offset_second="0x00f00000"
 deviceinfo_flash_offset_tags="0x00000100"
 deviceinfo_flash_pagesize="2048"
+# The kernel unpacks the initramfs itself, by the decompressors built into
+# it, and 3.10 has none for zstd, mkinitfs's default: it finds "junk in
+# compressed archive", has no root and panics. "lzma" here makes mkinitfs
+# write the .xz container (LZMA2, CRC32), which the kernel reads with
+# RD_XZ, not RD_LZMA. It is the smallest of the choices.
+deviceinfo_initfs_compression="lzma"

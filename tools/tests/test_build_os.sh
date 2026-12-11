@@ -296,6 +296,37 @@ expect "a series that does not apply: refused" 1 "$TOOLS/build_os.sh" halium-12.
 check "a series that does not apply: HEAD as it was" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
 check "a series that does not apply: no half-done am left" [ ! -d "$PROJ/.git/rebase-apply" ]
 
+echo "== pmos packages"
+
+AP="$TOOLS/builds/pmos/aports/device/downstream"
+
+# The kernel unpacks the initramfs before anything else runs, with the
+# decompressors built into it: SmokeR24.1 has gzip and XZ (RD_GZIP,
+# RD_XZ; mkinitfs's "lzma" is the .xz container). mkinitfs defaults to
+# zstd, which 3.10 does not know; the tablet then panics with "junk in
+# compressed archive".
+initfs=$(sed -n 's/^deviceinfo_initfs_compression="\([^":]*\).*"$/\1/p' \
+    "$AP/device-xiaomi-mocha-downstream/deviceinfo")
+kernel_reads() { case "$1" in gzip|lzma) return 0 ;; esac; return 1; }
+check "the initramfs is compressed the way the kernel reads ($initfs)" kernel_reads "$initfs"
+
+# A package's sources that live in aports/ are checked against its
+# sha512sums by abuild; one stale sum and image stops in pmbootstrap.
+# The kernel package's sources come from the build, and image sums them.
+sha512() {
+    if command -v sha512sum >/dev/null; then sha512sum "$1"; else shasum -a 512 "$1"; fi | cut -d' ' -f1
+}
+for pkg in "$AP"/*/; do
+    name=$(basename "$pkg")
+    sums=$(sed -n '/^sha512sums="/,/^"/p' "$pkg/APKBUILD" | grep -E '^[0-9a-f]{128}  ')
+    [ -n "$sums" ] || continue
+    while read -r sum file; do
+        check "$name: sha512 of $file" [ "$(sha512 "$pkg/$file")" = "$sum" ]
+    done <<EOF
+$sums
+EOF
+done
+
 echo "== pmos"
 
 WORK="$TREE/out/pmos"

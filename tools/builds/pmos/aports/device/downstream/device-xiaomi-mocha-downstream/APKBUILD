@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=0
+pkgrel=1
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -26,5 +26,5 @@ package() {
 }
 
 sha512sums="
-c9131cc4bc6ad326ed1cdaff183450eaee03900d102d31c6cfec5011055f36e8388b11a241890a32a1830ffe783dda95b0ad4200fbbbb57b3fdaea26680da5ed  deviceinfo
+7dc4a71848bfd0369d0b5fe798bbac0e8f7237b3c93552cb5912bca586afec1284ce9dc33669032f98268d6073f65a6fb156b1c26f75c8ca9c46895576771657  deviceinfo
 "
