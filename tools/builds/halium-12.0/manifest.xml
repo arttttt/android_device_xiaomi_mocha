@@ -46,7 +46,7 @@
        tools/builds never writes into these checkouts. It assembles a
        working pmaports elsewhere, from this commit plus its patches/ and
        aports/. Moving the pin means checking those patches still apply. -->
-  <remote name="nura" fetch="https://gitlab.nura.eco/postmarketOS" />
+  <remote name="nura" fetch="https://gitlab.nura.eco/nura" />
   <project name="pmaports" path="pmos/pmaports" remote="nura" revision="f7752d81e1c36f70f3b5b7e88365bb0b83169591" upstream="main" clone-depth="1" />
   <project name="pmbootstrap" path="pmos/pmbootstrap" remote="nura" revision="50ced16d4766c4c5c4f7bfdd48076ad36d67bbfd" upstream="main" clone-depth="1" />
 </manifest>
