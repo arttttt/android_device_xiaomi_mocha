@@ -67,10 +67,22 @@ in_container() {
         "$PMOS_IMAGE_TAG" "$@"
 }
 
+# pmbootstrap's config, which init writes. It names /work/pmaports as the
+# pmaports: given as --aports instead, the path would be checked before
+# every command, and zap, log and shutdown would refuse to run until aports
+# had assembled it.
+pmos_config() {
+    echo "$(pmos_work)/home/.config/pmbootstrap_v3.cfg"
+}
+
 # Questions are answered only where it is asked for: act_image passes -y,
 # the pmbootstrap action passes on whatever it is given.
 pmb() {
-    in_container /pmbootstrap/pmbootstrap.py --aports /work/pmaports "$@"
+    if [ ! -f "$(pmos_config)" ]; then
+        echo "==> ERROR: pmbootstrap is not configured: build_os.sh pmos init" >&2
+        return 1
+    fi
+    in_container /pmbootstrap/pmbootstrap.py "$@"
 }
 
 act_kernel() {
@@ -93,11 +105,13 @@ act_init() {
     need_tree && need_docker || return 1
     in_container python3 - "$PMOS_CODENAME" <<'EOF'
 import sys
+from pathlib import Path
 sys.path.insert(0, "/pmbootstrap")
 import pmb.config
 from pmb.core.config import Config, ServiceManagerConfig
 
 config = Config()
+config.aports = Path("/work/pmaports")
 config.device = sys.argv[1]
 config.ui = "console"
 config.service_manager = ServiceManagerConfig.OPENRC
@@ -136,21 +150,24 @@ act_aports() {
     done
 
     echo "==> pmaports"
-    rm -rf "$dst"
+    rm -rf "$dst" || return 1
     mkdir -p "$(dirname "$dst")" || return 1
     git clone -q --shared --no-checkout "$src" "$dst" || return 1
     git -C "$dst" checkout -q -b mocha "$(git -C "$src" rev-parse HEAD)" || return 1
     for p in "$SYSTEM_DIR"/patches/pmaports/*.patch; do
+        # no patches at all is a state like any other
+        [ -e "$p" ] || continue
         git -C "$dst" -c user.name=build_os.sh -c user.email=build_os.sh@localhost \
             am -q "$p" || return 1
         echo "  applied $(basename "$p")"
     done
     cp -R "$SYSTEM_DIR/aports/." "$dst/" || return 1
 
-    install -m644 "$obj/arch/arm/boot/zImage" "$pkg/zImage"
-    install -m644 "$obj/arch/arm/boot/dts/tegra124-mocha.dtb" "$pkg/"
-    install -m644 "$obj/include/config/kernel.release" "$pkg/"
-    install -m644 "$obj/.config" "$pkg/config-$PMOS_CODENAME.armv7"
+    install -m644 "$obj/arch/arm/boot/zImage" "$pkg/zImage" \
+        && install -m644 "$obj/arch/arm/boot/dts/tegra124-mocha.dtb" "$pkg/" \
+        && install -m644 "$obj/include/config/kernel.release" "$pkg/" \
+        && install -m644 "$obj/.config" "$pkg/config-$PMOS_CODENAME.armv7" \
+        || return 1
     echo "  $dst, kernel $(cat "$pkg/kernel.release")"
 }
 
@@ -165,11 +182,11 @@ act_image() {
     pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
     pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
     pmb -y install --password "$PMOS_PASSWORD" || return 1
-    rm -rf "$out"
+    rm -rf "$out" || return 1
     mkdir -p "$out" || return 1
     # shellcheck disable=SC2016 # expanded by the container's shell
     in_container sh -euc '
-        /pmbootstrap/pmbootstrap.py --aports /work/pmaports export /tmp/export
+        /pmbootstrap/pmbootstrap.py export /tmp/export
         sudo cp -L /tmp/export/boot.img "/tmp/export/$1.img" /work/out/
         sudo chown "$(id -u):$(id -g)" /work/out/*
     ' sh "$PMOS_CODENAME" || return 1

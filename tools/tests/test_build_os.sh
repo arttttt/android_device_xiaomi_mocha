@@ -9,7 +9,9 @@
 set -u
 
 SRC_TOOLS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-SCRATCH="$(mktemp -d)"
+# The physical path: the scripts resolve theirs (readlink -f), and on macOS
+# the temporary directory is reached through the /var symlink.
+SCRATCH="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$SCRATCH"' EXIT
 
 fails=0
@@ -54,10 +56,18 @@ cp -R "$SRC_TOOLS/builds" "$TOOLS/"
 
 # Stubs for the host commands the systems need, and a "toolchain".
 mkdir -p "$SCRATCH/bin" "$SCRATCH/gcc/bin"
-for c in repo git-lfs docker; do
+for c in repo git-lfs; do
     printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/bin/$c"
     chmod +x "$SCRATCH/bin/$c"
 done
+# docker: every call answers yes, and a "docker run" leaves its arguments
+# in docker.log, one per line.
+cat > "$SCRATCH/bin/docker" <<EOF
+#!/bin/sh
+[ "\$1" = run ] && printf '%s\n' "\$@" > "$SCRATCH/docker.log"
+exit 0
+EOF
+chmod +x "$SCRATCH/bin/docker"
 printf '#!/bin/sh\necho "fake gcc 4.9.4"\n' > "$SCRATCH/gcc/bin/arm-linux-gnueabihf-gcc"
 chmod +x "$SCRATCH/gcc/bin/arm-linux-gnueabihf-gcc"
 export PATH="$SCRATCH/bin:$PATH"
@@ -245,6 +255,83 @@ head=$(git -C "$PROJ" rev-parse HEAD)
 expect "a series that does not apply: refused" 1 "$TOOLS/build_os.sh" halium-12.0 patches
 check "a series that does not apply: HEAD as it was" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
 check "a series that does not apply: no half-done am left" [ ! -d "$PROJ/.git/rebase-apply" ]
+
+echo "== pmos"
+
+WORK="$TREE/out/pmos"
+KOBJ="$TREE/out/target/product/mocha/obj/KERNEL_OBJ"
+PMB_CFG="$WORK/home/.config/pmbootstrap_v3.cfg"
+
+expect "pmbootstrap before init: refused" 1 "$TOOLS/build_os.sh" pmos pmbootstrap status
+contains "pmbootstrap before init: says what to run" "build_os.sh pmos init"
+
+mkdir -p "$(dirname "$PMB_CFG")"
+touch "$PMB_CFG"
+rm -f "$SCRATCH/docker.log"
+expect "pmbootstrap after init: runs" 0 "$TOOLS/build_os.sh" pmos pmbootstrap zap -a
+logged() { grep -qxF -- "$1" "$SCRATCH/docker.log"; }
+check "container: privileged" logged --privileged
+check "container: the host's /dev" logged /dev:/dev
+check "container: the pinned pmbootstrap, read-only" logged "$TREE/pmos/pmbootstrap:/pmbootstrap:ro"
+check "container: the work directory" logged "$WORK:/work"
+check "container: HOME in it" logged HOME=/work/home
+check "container: the arguments as given" logged zap
+not_logged() { ! logged "$1"; }
+check "container: no --aports, so zap works before aports" not_logged --aports
+
+# A pmaports of its own: one package and the device directory.
+PMA="$TREE/pmos/pmaports"
+git_q init -q "$PMA"
+mkdir -p "$PMA/main/foo" "$PMA/device/downstream"
+echo 'pkgrel=0' > "$PMA/main/foo/APKBUILD"
+touch "$PMA/device/downstream/.keep"
+git_q -C "$PMA" add -A && git_q -C "$PMA" commit -q -m "pmaports at the pin"
+pin=$(git -C "$PMA" rev-parse HEAD)
+
+# Its patch, in place of the real ones.
+rm -f "$TOOLS/builds/pmos/patches/pmaports/"*.patch
+git_q clone -q "$PMA" "$SCRATCH/pma-edit"
+echo 'pkgrel=1' > "$SCRATCH/pma-edit/main/foo/APKBUILD"
+git_q -C "$SCRATCH/pma-edit" commit -q -am "main/foo: a change of ours"
+git -C "$SCRATCH/pma-edit" format-patch -q -o "$TOOLS/builds/pmos/patches/pmaports" HEAD~1
+
+expect "aports without a kernel build: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports without a kernel build: says what to run" "build_os.sh pmos kernel"
+
+mkdir -p "$KOBJ/arch/arm/boot/dts" "$KOBJ/include/config"
+echo zimage > "$KOBJ/arch/arm/boot/zImage"
+echo dtb > "$KOBJ/arch/arm/boot/dts/tegra124-mocha.dtb"
+echo 3.10.108-test > "$KOBJ/include/config/kernel.release"
+echo CONFIG_TEST=y > "$KOBJ/.config"
+
+expect "aports: assembled" 0 "$TOOLS/build_os.sh" pmos aports
+W="$WORK/pmaports"
+KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
+check "aports: starts at the pin" [ "$(git -C "$W" rev-parse HEAD~1)" = "$pin" ]
+check "aports: our patch as a commit" [ "$(git -C "$W" log -1 --format=%s)" = "main/foo: a change of ours" ]
+check "aports: our packages in" [ -f "$W/device/downstream/device-xiaomi-mocha-downstream/deviceinfo" ]
+check "aports: the kernel in its package" [ "$(cat "$KP/zImage")" = zimage ]
+check "aports: the DTB as well" [ "$(cat "$KP/tegra124-mocha.dtb")" = dtb ]
+check "aports: the config, named for the package" [ -f "$KP/config-xiaomi-mocha-downstream.armv7" ]
+check "aports: the pinned checkout untouched" [ "$(git -C "$PMA" rev-parse HEAD)" = "$pin" ]
+check "aports: ...and clean" [ -z "$(git -C "$PMA" status --porcelain)" ]
+
+echo stale > "$W/stale"
+expect "aports again: made anew" 0 "$TOOLS/build_os.sh" pmos aports
+check "aports again: nothing left from before" [ ! -e "$W/stale" ]
+
+mv "$TOOLS/builds/pmos/patches/pmaports" "$SCRATCH/patches.off"
+mkdir "$TOOLS/builds/pmos/patches/pmaports"
+expect "aports with no patches: fine" 0 "$TOOLS/build_os.sh" pmos aports
+check "aports with no patches: at the pin" [ "$(git -C "$W" rev-parse HEAD)" = "$pin" ]
+rmdir "$TOOLS/builds/pmos/patches/pmaports"
+mv "$SCRATCH/patches.off" "$TOOLS/builds/pmos/patches/pmaports"
+
+# The kernel package missing from aports/: the kernel cannot be put in,
+# and that has to stop the run here, not three steps later.
+mv "$TOOLS/builds/pmos/aports/device/downstream/linux-xiaomi-mocha-downstream" "$SCRATCH/kpkg.off"
+expect "aports when the kernel cannot be put in: refused" 1 "$TOOLS/build_os.sh" pmos aports
+mv "$SCRATCH/kpkg.off" "$TOOLS/builds/pmos/aports/device/downstream/linux-xiaomi-mocha-downstream"
 
 echo
 if [ "$fails" -eq 0 ]; then
