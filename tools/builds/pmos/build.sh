@@ -220,6 +220,15 @@ act_aports() {
 # the next and only adds to it, so a package an earlier image had, or a file
 # changed in it, would stay. Without the chroots (the packages stay), the
 # image holds what this build asks for and nothing else.
+#
+# install --single-partition: the userdata image is the root filesystem
+# itself, with /boot a directory in it; the bootloader reads the boot
+# partition and never this /boot. Under the default layout, a partition
+# table inside userdata, the initramfs reaches the root through
+# losetup --direct-io=on, and the 3.10 loop driver oopses on the first
+# write through an O_DIRECT backing file. With the root on userdata
+# itself it sets up no loop, and resize2fs still grows the filesystem to
+# the whole partition on the first boot.
 act_image() {
     need_tree && need_docker && need_loop || return 1
     act_aports || return 1
@@ -230,7 +239,8 @@ act_image() {
     fi
     pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
     pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
-    pmb -y install --zap --password "$PMOS_PASSWORD" "${add[@]}" || return 1
+    pmb -y install --zap --single-partition --password "$PMOS_PASSWORD" "${add[@]}" \
+        || return 1
     rm -rf "$out" || return 1
     mkdir -p "$out" || return 1
     # shellcheck disable=SC2016 # expanded by the container's shell

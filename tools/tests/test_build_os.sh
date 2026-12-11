@@ -591,6 +591,8 @@ if [ -d /sys/module/loop ]; then
     out="$(pmb_run install)"
     contains "image: installs with the password from build.conf" "147147"
     contains "image: into fresh chroots, nothing left from the last image" "--zap"
+    contains "image: the root filesystem right on userdata, no loop in the initramfs" \
+        "--single-partition"
     contains "image, PMOS_DEBUG=yes: the debug package added" \
         "device-xiaomi-mocha-downstream-debug"
     sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=no|' "$CONF"

@@ -82,8 +82,9 @@ fastboot flash boot boot.img
 fastboot flash userdata xiaomi-mocha-downstream.img
 ```
 
-The rootfs image has its own partition table, with boot and root
-partitions inside `userdata`. Android's data is gone after this.
+The rootfs image is the root filesystem itself, with `/boot` a directory
+in it, written over all of `userdata`; the first boot grows it to the
+whole partition. Android's data is gone after this.
 
 ## Reaching the tablet
 
