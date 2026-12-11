@@ -3,8 +3,8 @@
 # starts with the default runlevel. A boot that stops in OpenRC can then
 # still be looked into. login asks for the user's password, as sshd would.
 #
-# Every interface: until nftables starts, the USB one is the only one up,
-# and after that nftables lets port 23 in from usb* only.
+# Every interface: this kernel has no nf_tables, so no firewall filters
+# port 23, and once Wi-Fi is up the login is open there as well.
 
 description="Telnet logins, for debugging the boot"
 command=/usr/sbin/telnetd

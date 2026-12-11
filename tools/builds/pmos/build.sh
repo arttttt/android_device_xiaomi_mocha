@@ -229,6 +229,11 @@ act_aports() {
 # write through an O_DIRECT backing file. With the root on userdata
 # itself it sets up no loop, and resize2fs still grows the filesystem to
 # the whole partition on the first boot.
+#
+# install --no-firewall: the firewall is nftables, and this kernel has no
+# nf_tables (Linux 3.13): the service would fail on every boot and filter
+# nothing. Nothing filters either way; every service listens on every
+# interface.
 act_image() {
     need_tree && need_docker && need_loop || return 1
     act_aports || return 1
@@ -239,8 +244,8 @@ act_image() {
     fi
     pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
     pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
-    pmb -y install --zap --single-partition --password "$PMOS_PASSWORD" "${add[@]}" \
-        || return 1
+    pmb -y install --zap --single-partition --no-firewall \
+        --password "$PMOS_PASSWORD" "${add[@]}" || return 1
     rm -rf "$out" || return 1
     mkdir -p "$out" || return 1
     # shellcheck disable=SC2016 # expanded by the container's shell

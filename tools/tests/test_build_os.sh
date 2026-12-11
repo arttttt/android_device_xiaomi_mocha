@@ -593,6 +593,7 @@ if [ -d /sys/module/loop ]; then
     contains "image: into fresh chroots, nothing left from the last image" "--zap"
     contains "image: the root filesystem right on userdata, no loop in the initramfs" \
         "--single-partition"
+    contains "image: no firewall, which the kernel cannot run" "--no-firewall"
     contains "image, PMOS_DEBUG=yes: the debug package added" \
         "device-xiaomi-mocha-downstream-debug"
     sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=no|' "$CONF"

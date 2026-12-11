@@ -24,6 +24,8 @@ PMOS_PASSWORD=
 # the root filesystem's boot, and OpenRC's log of the boot in
 # /var/log/rc.log. While the initramfs runs, whoever plugs a USB cable into
 # the tablet has that root shell: yes is for a tablet on your own desk.
+# The login on telnet after it is open on every interface, Wi-Fi as well:
+# this kernel runs no firewall.
 PMOS_DEBUG=yes
 
 # pmos, optional: where pmbootstrap keeps its chroots, packages and images.
