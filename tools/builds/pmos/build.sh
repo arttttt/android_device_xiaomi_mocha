@@ -13,9 +13,9 @@ SYSTEM_DESC="postmarketOS, with the kernel from the halium-12.0 tree"
 REQUIRED_CMDS_docker="docker"
 REQUIRED_CMDS_init="docker"
 REQUIRED_CMDS_aports="git"
-REQUIRED_VARS_image="PMOS_PASSWORD"
+REQUIRED_VARS_image="PMOS_PASSWORD PMOS_DEBUG"
 REQUIRED_CMDS_image="docker git"
-REQUIRED_VARS_full="PMOS_PASSWORD"
+REQUIRED_VARS_full="PMOS_PASSWORD PMOS_DEBUG"
 REQUIRED_CMDS_full="docker git"
 REQUIRED_CMDS_pmbootstrap="docker"
 ACTIONS=(
@@ -30,6 +30,8 @@ ACTIONS=(
 
 PMOS_CODENAME="xiaomi-mocha-downstream"
 PMOS_KERNEL_PKG="linux-$PMOS_CODENAME"
+# Added to the image with PMOS_DEBUG=yes; aports/ has it.
+PMOS_DEBUG_PKG="device-$PMOS_CODENAME-debug"
 PMOS_IMAGE_TAG="mocha-pmbootstrap"
 # The pmaports URL pmbootstrap looks for among the remotes of its pmaports
 # (git_repos in pmb/config): without a remote of that URL it runs no
@@ -208,11 +210,14 @@ act_aports() {
 act_image() {
     need_tree && need_docker && need_loop || return 1
     act_aports || return 1
-    local out
+    local out add=()
     out="$(pmos_work)/out"
+    if [ "$PMOS_DEBUG" = yes ]; then
+        add=(--add "$PMOS_DEBUG_PKG")
+    fi
     pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
     pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
-    pmb -y install --zap --password "$PMOS_PASSWORD" || return 1
+    pmb -y install --zap --password "$PMOS_PASSWORD" "${add[@]}" || return 1
     rm -rf "$out" || return 1
     mkdir -p "$out" || return 1
     # shellcheck disable=SC2016 # expanded by the container's shell

@@ -33,6 +33,9 @@ reads `channels.cfg` from that branch. Nothing is fetched.
 - `linux-xiaomi-mocha-downstream` packs the kernel the tree built:
   zImage, the DTB as `/boot/dt.img`, `kernel.release` and the config.
   Nothing is compiled in pmbootstrap.
+- `device-xiaomi-mocha-downstream-debug`, in an image built with
+  `PMOS_DEBUG=yes`, is for seeing into a boot that stops: see
+  [Debugging the boot](#debugging-the-boot).
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's
@@ -42,7 +45,8 @@ reads `channels.cfg` from that branch. Nothing is fetched.
 ## Building
 
 `tools/build.conf` needs `KERNEL_TOOLCHAIN` for `kernel`, and
-`PMOS_PASSWORD` for `image`; each action asks only for what it uses. Docker has to be running; `build_os.sh` does not start it. On a
+`PMOS_PASSWORD` and `PMOS_DEBUG` for `image`; each action asks only for
+what it uses. Docker has to be running; `build_os.sh` does not start it. On a
 systemd host where it is not started at boot:
 
 ```sh
@@ -87,3 +91,24 @@ partitions inside `userdata`. Android's data is gone after this.
 - USB network: the tablet is 172.16.42.1, the host gets 172.16.42.2 by
   DHCP. With `pmos.debug-shell` on the cmdline the initramfs stops in a
   shell reachable by telnet, and over a USB serial line as well.
+
+## Debugging the boot
+
+An image built with `PMOS_DEBUG=yes` boots as any other, and leaves ways in
+along the way:
+
+- While the initramfs runs, `telnet 172.16.42.1` is a root shell, no
+  password. `cat /pmOS_init.log` shows how far the initramfs got, and
+  `/init_functions.sh` has its steps, to run one at a time. The shell ends
+  at switch_root.
+- From early in the root filesystem's sysinit, `telnet 172.16.42.1` asks
+  for a login: the user and `PMOS_PASSWORD`, the same as ssh, which comes
+  later.
+- `/var/log/rc.log` has OpenRC's log of the boot, from the boot runlevel
+  on. After a boot that stopped, the next one can read it.
+
+On macOS, a Homebrew build of telnet or python may be refused the local
+network (System Settings, Privacy, Local Network). The system's `nc`
+works: `nc 172.16.42.1 23`.
+
+`PMOS_DEBUG=no` builds the image without any of it.

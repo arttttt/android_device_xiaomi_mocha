@@ -84,6 +84,15 @@ check_value() {
                 return 1
             fi
             ;;
+        PMOS_DEBUG)
+            case "$PMOS_DEBUG" in
+                yes|no) ;;
+                *)
+                    echo "  PMOS_DEBUG: yes or no, not $PMOS_DEBUG" >&2
+                    return 1
+                    ;;
+            esac
+            ;;
     esac
 }
 

@@ -18,6 +18,14 @@ TARGET_KERNEL_CROSS_COMPILE_PREFIX=arm-linux-gnueabihf-
 # to its log, so use one that matters nowhere else.
 PMOS_PASSWORD=
 
+# pmos: yes or no. yes builds the image to debug its boot with: it adds
+# device-xiaomi-mocha-downstream-debug, a root shell over telnet on the USB
+# network for as long as the initramfs runs, telnet logins from early in
+# the root filesystem's boot, and OpenRC's log of the boot in
+# /var/log/rc.log. While the initramfs runs, whoever plugs a USB cable into
+# the tablet has that root shell: yes is for a tablet on your own desk.
+PMOS_DEBUG=yes
+
 # pmos, optional: where pmbootstrap keeps its chroots, packages and images.
 # Default: out/pmos in the tree. The chroots belong to root, so a plain
 # rm -rf of the directory stops at them; build_os.sh pmos pmbootstrap zap -a

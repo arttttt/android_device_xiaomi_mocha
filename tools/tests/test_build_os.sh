@@ -121,6 +121,15 @@ expect "pmos without a password: refused" 1 validate pmos
 sed -i.orig 's|^PMOS_PASSWORD=.*|PMOS_PASSWORD=147147|' "$CONF"
 expect "pmos with one: accepted" 0 validate pmos
 
+sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=maybe|' "$CONF"
+expect "PMOS_DEBUG neither yes nor no: refused" 1 validate pmos image
+contains "PMOS_DEBUG neither yes nor no: says what it takes" "PMOS_DEBUG: yes or no, not maybe"
+sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=|' "$CONF"
+expect "PMOS_DEBUG not set: image refused" 1 validate pmos image
+contains "PMOS_DEBUG not set: named" "PMOS_DEBUG: not set in build.conf, pmos image needs it"
+expect "PMOS_DEBUG not set: kernel does not need it" 0 validate pmos kernel
+sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=yes|' "$CONF"
+
 expect "an unknown system: refused" 1 validate nosuch
 
 # A host command an action needs and this machine lacks stops that action
@@ -538,6 +547,15 @@ if [ -d /sys/module/loop ]; then
     out="$(pmb_run install)"
     contains "image: installs with the password from build.conf" "147147"
     contains "image: into fresh chroots, nothing left from the last image" "--zap"
+    contains "image, PMOS_DEBUG=yes: the debug package added" \
+        "device-xiaomi-mocha-downstream-debug"
+    sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=no|' "$CONF"
+    rm -f "$SCRATCH/docker.log"
+    expect "image, PMOS_DEBUG=no: runs" 0 "$TOOLS/build_os.sh" pmos image
+    out="$(pmb_run install)"
+    check "image, PMOS_DEBUG=no: no debug package" lacks "device-xiaomi-mocha-downstream-debug"
+    check "image, PMOS_DEBUG=no: nothing added at all" lacks "--add"
+    sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=yes|' "$CONF"
 else
     echo "skip image: no loop driver loaded on this host"
 fi
