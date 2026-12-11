@@ -49,7 +49,10 @@ tools/build_os.sh halium-12.0 init <dir>
 local manifest, syncs and applies hybris-patches. The tree then has its own
 copy of this repository in `device/xiaomi/mocha`, with its own
 `tools/build.conf` to fill in, and that copy is the one to use from then
-on: `sync` installs its manifest and syncs again.
+on: `sync` installs its manifest and syncs again. Changes pushed to this
+repository or to the kernel come in with
+`sync device/xiaomi/mocha kernel/xiaomi/mocha`, which syncs those two
+projects only.
 
 ## Adding a system
 

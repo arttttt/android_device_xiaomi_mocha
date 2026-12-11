@@ -12,7 +12,7 @@ REQUIRED_VARS_kernel="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
 ACTIONS=(
     "init|<dir>: start a new tree in <dir>: repo init, manifest, sync, patches"
     "manifest|install manifest.xml as the tree's local manifest"
-    "sync|manifest, repo sync, then hybris-patches"
+    "sync|<[project...]>: manifest, repo sync (the whole tree, or the projects named), then hybris-patches"
     "patches|apply hybris-patches (sync does it after syncing)"
     "kernel|build the kernel (m kernel)"
 )
@@ -82,6 +82,9 @@ halium_patches() {
     done
 }
 
+# Projects are named as repo names them, by path or by name: changes pushed
+# to this device tree or the kernel come in with
+# "sync device/xiaomi/mocha kernel/xiaomi/mocha", without the whole tree.
 halium_sync() {
     install_manifest "$SYSTEM_DIR/manifest.xml" || return 1
     cd "$TOP" || return 1
@@ -95,7 +98,7 @@ halium_sync() {
     # gave up halfway, so a failed one stops here rather than patching
     # whatever was left.
     if ! repo sync -c -j8 --no-tags --no-clone-bundle --optimized-fetch \
-            --retry-fetches=5 --force-sync; then
+            --retry-fetches=5 --force-sync "$@"; then
         echo "==> repo sync did not complete: the tree is not at the manifest's revisions" >&2
         return 1
     fi
@@ -128,7 +131,7 @@ act_manifest() {
 
 act_sync() {
     need_tree || return 1
-    halium_sync
+    halium_sync "$@"
 }
 
 act_patches() {

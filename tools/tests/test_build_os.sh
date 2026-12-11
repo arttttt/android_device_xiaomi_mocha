@@ -56,10 +56,15 @@ cp -R "$SRC_TOOLS/builds" "$TOOLS/"
 
 # Stubs for the host commands the systems need, and a "toolchain".
 mkdir -p "$SCRATCH/bin" "$SCRATCH/gcc/bin"
-for c in repo git-lfs; do
-    printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/bin/$c"
-    chmod +x "$SCRATCH/bin/$c"
-done
+printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/bin/git-lfs"
+chmod +x "$SCRATCH/bin/git-lfs"
+# repo: does nothing, and leaves its arguments in repo.log, one per line.
+cat > "$SCRATCH/bin/repo" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" > "$SCRATCH/repo.log"
+exit 0
+EOF
+chmod +x "$SCRATCH/bin/repo"
 # docker: every call answers yes, and a "docker run" leaves its arguments
 # in docker.log, one per line.
 cat > "$SCRATCH/bin/docker" <<EOF
@@ -259,6 +264,21 @@ head=$(git -C "$PROJ" rev-parse HEAD)
 expect "run again: nothing to do" 0 "$TOOLS/build_os.sh" halium-12.0 patches
 contains "run again: reported" "external/foo: already applied (2)"
 check "run again: HEAD untouched" [ "$(git -C "$PROJ" rev-parse HEAD)" = "$head" ]
+
+# sync: the whole tree, or only the projects named; the manifest goes in
+# first either way, and the patches are checked after.
+rm -f "$TREE/.repo/local_manifests/mocha.xml"
+expect "sync: the whole tree" 0 "$TOOLS/build_os.sh" halium-12.0 sync
+check "sync: the manifest installed" [ -f "$TREE/.repo/local_manifests/mocha.xml" ]
+check "sync: repo sync it is" [ "$(head -1 "$SCRATCH/repo.log")" = sync ]
+in_repo_log() { grep -qxF -- "$1" "$SCRATCH/repo.log"; }
+not_in_repo_log() { ! in_repo_log "$1"; }
+check "sync: no project named" not_in_repo_log device/xiaomi/mocha
+contains "sync: then the patches" "external/foo: already applied (2)"
+expect "sync of two projects" 0 "$TOOLS/build_os.sh" halium-12.0 sync device/xiaomi/mocha kernel/xiaomi/mocha
+check "sync of two projects: the device tree" in_repo_log device/xiaomi/mocha
+check "sync of two projects: the kernel" in_repo_log kernel/xiaomi/mocha
+check "sync of two projects: still forced" in_repo_log --force-sync
 
 # What repo sync does to it: back to the manifest's revision.
 git -C "$PROJ" checkout -q --detach "$base"
