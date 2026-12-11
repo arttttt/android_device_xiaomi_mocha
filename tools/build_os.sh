@@ -93,6 +93,10 @@ LUNCH_TARGET="lineage_${DEVICE}-userdebug"
 # Where the tree's kernel build leaves its objects, relative to the tree.
 # shellcheck disable=SC2034 # read by the systems' build.sh
 KERNEL_OBJ="out/target/product/$DEVICE/obj/KERNEL_OBJ"
+# Where its modules_install puts the modules and the depmod files, one
+# directory per kernel release (MODULES_INTERMEDIATES in kernel.mk).
+# shellcheck disable=SC2034 # read by the systems' build.sh
+KERNEL_MODULES="out/target/product/$DEVICE/obj/PACKAGING/kernel_modules_intermediates/lib/modules"
 
 # The repo tree this device tree is checked out in: three levels up, and the
 # tree's device/xiaomi/mocha has to be this very checkout. Empty for a clone

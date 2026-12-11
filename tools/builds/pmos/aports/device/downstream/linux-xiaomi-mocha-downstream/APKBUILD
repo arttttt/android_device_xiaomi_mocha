@@ -5,7 +5,7 @@
 # sha512sums below before pmbootstrap packs it.
 pkgname=linux-xiaomi-mocha-downstream
 pkgver=3.10.108
-pkgrel=0
+pkgrel=1
 pkgdesc="Xiaomi Mi Pad kernel (SmokeR24.1, prebuilt)"
 arch="armv7"
 _flavor="xiaomi-mocha-downstream"
@@ -18,6 +18,7 @@ source="
 	tegra124-mocha.dtb
 	kernel.release
 	$_config
+	modules.tar
 	"
 
 package() {
@@ -27,6 +28,12 @@ package() {
 	install -Dm644 "$srcdir/tegra124-mocha.dtb" "$pkgdir/boot/dt.img"
 	install -Dm644 "$srcdir/kernel.release" \
 		"$pkgdir/usr/share/kernel/$_flavor/kernel.release"
+	# The modules and the depmod files, as modules_install left them;
+	# abuild has unpacked modules.tar into a directory of the release.
+	local _release
+	_release="$(cat "$srcdir/kernel.release")"
+	mkdir -p "$pkgdir/usr/lib/modules"
+	cp -R "$srcdir/$_release" "$pkgdir/usr/lib/modules/"
 }
 
 # Filled in by tools/builds/pmos/build.sh with pmbootstrap checksum.

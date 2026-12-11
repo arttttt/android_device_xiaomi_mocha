@@ -155,7 +155,9 @@ EOF
 #      pmos/pmaports, which nothing here writes to;
 #   2. patches/pmaports as commits on top;
 #   3. aports/ copied over it;
-#   4. the kernel build's output in the kernel package.
+#   4. the kernel build's output in the kernel package, the modules
+#      directory as modules.tar: abuild unpacks a .tar source by itself.
+#      build and source in it point into the tree, and stay out.
 # Its origin is upstream's URL, with origin/main at the pin: pmbootstrap
 # finds its remote by that URL and reads channels.cfg from <remote>/main,
 # so the channels are the pin's, and nothing is fetched.
@@ -172,6 +174,14 @@ act_aports() {
             return 1
         fi
     done
+    local release mods="$TOP/$KERNEL_MODULES"
+    release="$(cat "$obj/include/config/kernel.release")" || return 1
+    # modprobe reads modules.builtin to tell a built-in driver from a
+    # missing one, zram among them.
+    if [ ! -f "$mods/$release/modules.builtin" ]; then
+        echo "==> ERROR: no $mods/$release/modules.builtin: build_os.sh pmos kernel" >&2
+        return 1
+    fi
 
     echo "==> pmaports"
     rm -rf "$dst" || return 1
@@ -195,6 +205,9 @@ act_aports() {
         && install -m644 "$obj/arch/arm/boot/dts/tegra124-mocha.dtb" "$pkg/" \
         && install -m644 "$obj/include/config/kernel.release" "$pkg/" \
         && install -m644 "$obj/.config" "$pkg/config-$PMOS_CODENAME.armv7" \
+        && tar -cf "$pkg/modules.tar" \
+            --exclude "$release/build" --exclude "$release/source" \
+            -C "$mods" "$release" \
         || return 1
     echo "  $dst, kernel $(cat "$pkg/kernel.release")"
 }

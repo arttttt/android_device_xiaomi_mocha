@@ -399,24 +399,28 @@ check "rootfs service: its install script is there" [ -f "$DP/device-xiaomi-moch
 check "rootfs service: enabled in sysinit" grep -qx 'rc-update -q add watchdog.tegra sysinit' \
     "$DP/device-xiaomi-mocha-downstream-openrc.post-install"
 
-# The debug package: where its files land, as its APKBUILD function puts
-# them. abuild's install -D, which BSD install lacks, as a function.
-DBG="$SCRATCH/dbg"
-DBG_PKG=device-xiaomi-mocha-downstream-debug
-# shellcheck disable=SC2034,SC2329 # install and the variables are the APKBUILD's to use
-pkg_files() (
+# <function> of the APKBUILD in <dir>, the way abuild runs it, with
+# srcdir, pkgdir and so on set by the caller. abuild's install -D, which
+# BSD install lacks, as a function.
+# shellcheck disable=SC2329 # install is the APKBUILD's to use
+apkbuild_run() (
     install() {
         local mode="${1#-Dm}"
         mkdir -p "$(dirname "$3")" && cp "$2" "$3" && chmod "$mode" "$3"
     }
-    srcdir="$DP"
-    subpkgdir="$DBG"
-    subpkgname="$DBG_PKG"
     # shellcheck source=/dev/null
-    . "$DP/APKBUILD"
-    "$1"
+    . "$1/APKBUILD"
+    "$2"
 )
-expect "debug package: builds" 0 pkg_files debug
+
+# The debug package: where its files land, as its APKBUILD function puts
+# them.
+DBG="$SCRATCH/dbg"
+DBG_PKG=device-xiaomi-mocha-downstream-debug
+debug_pkg() {
+    srcdir="$DP" subpkgdir="$DBG" subpkgname="$DBG_PKG" apkbuild_run "$DP" debug
+}
+expect "debug package: builds" 0 debug_pkg
 check "debug package: initfs hook in the initramfs hooks" \
     [ -f "$DBG/usr/share/mkinitfs/hooks/50-$DBG_PKG.sh" ]
 check "debug package: its cleanup among the hooks run before switch_root" \
@@ -505,6 +509,18 @@ echo dtb > "$KOBJ/arch/arm/boot/dts/tegra124-mocha.dtb"
 echo 3.10.108-test > "$KOBJ/include/config/kernel.release"
 echo CONFIG_TEST=y > "$KOBJ/.config"
 
+expect "aports without the kernel's modules: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports without the kernel's modules: says what to run" "build_os.sh pmos kernel"
+
+# What modules_install leaves: the modules, the depmod files, and build
+# and source pointing into the tree.
+KMOD="$TREE/out/target/product/mocha/obj/PACKAGING/kernel_modules_intermediates/lib/modules/3.10.108-test"
+mkdir -p "$KMOD/kernel/drivers"
+echo kernel/drivers/block/zram/zram.ko > "$KMOD/modules.builtin"
+echo ko > "$KMOD/kernel/drivers/foo.ko"
+ln -s "$KOBJ" "$KMOD/build"
+ln -s "$TREE" "$KMOD/source"
+
 expect "aports: assembled" 0 "$TOOLS/build_os.sh" pmos aports
 W="$WORK/pmaports"
 KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
@@ -514,6 +530,26 @@ check "aports: our packages in" [ -f "$W/device/downstream/device-xiaomi-mocha-d
 check "aports: the kernel in its package" [ "$(cat "$KP/zImage")" = zimage ]
 check "aports: the DTB as well" [ "$(cat "$KP/tegra124-mocha.dtb")" = dtb ]
 check "aports: the config, named for the package" [ -f "$KP/config-xiaomi-mocha-downstream.armv7" ]
+tar -tf "$KP/modules.tar" > "$SCRATCH/modules.list"
+in_modules() { grep -qx -- "$1" "$SCRATCH/modules.list"; }
+no_links_in_modules() { ! grep -qE '/(build|source)/?$' "$SCRATCH/modules.list"; }
+check "aports: modules.builtin, for modprobe" in_modules 3.10.108-test/modules.builtin
+check "aports: the modules" in_modules 3.10.108-test/kernel/drivers/foo.ko
+check "aports: not the links into the tree" no_links_in_modules
+
+# The kernel package as abuild makes it: the sources in srcdir, and
+# modules.tar unpacked there.
+KSRC="$SCRATCH/ksrc"
+KPKG="$SCRATCH/kpkg"
+mkdir -p "$KSRC"
+cp "$KP/zImage" "$KP/tegra124-mocha.dtb" "$KP/kernel.release" "$KSRC/"
+tar -xf "$KP/modules.tar" -C "$KSRC"
+kernel_pkg() { srcdir="$KSRC" pkgdir="$KPKG" apkbuild_run "$KP" package; }
+expect "kernel package: builds" 0 kernel_pkg
+check "kernel package: the modules where kmod looks (/lib is /usr/lib)" \
+    [ -f "$KPKG/usr/lib/modules/3.10.108-test/kernel/drivers/foo.ko" ]
+check "kernel package: ...with modules.builtin" \
+    [ -f "$KPKG/usr/lib/modules/3.10.108-test/modules.builtin" ]
 check "aports: origin is upstream's URL, for pmbootstrap" \
     [ "$(git -C "$W" remote get-url origin)" = "https://gitlab.nura.eco/nura/pmaports.git" ]
 check "aports: origin/main at the pin, for channels.cfg" \
