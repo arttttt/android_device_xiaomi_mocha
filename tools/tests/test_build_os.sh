@@ -427,6 +427,12 @@ zram=$(sed -n 's/^deviceinfo_zram_swap_algo="\([^"]*\)"$/\1/p' \
 zram_knows() { case "$1" in lzo|lz4) return 0 ;; esac; return 1; }
 check "zram swap compresses the way the kernel's zram can ($zram)" zram_knows "$zram"
 
+# The rootfs image goes to userdata by fastboot, which reads a raw image
+# whole first, for an AVB footer, and fails past 2 GiB: "Failed reading
+# from userdata". A sparse one it sends in pieces as it is.
+check "the rootfs image sparse, as fastboot sends it" \
+    grep -qx 'deviceinfo_flash_sparse="true"' "$AP/device-xiaomi-mocha-downstream/deviceinfo"
+
 # A package's sources that live in aports/ are checked against its
 # sha512sums by abuild; one stale sum and image stops in pmbootstrap.
 # The kernel package's sources come from the build, and image sums them.

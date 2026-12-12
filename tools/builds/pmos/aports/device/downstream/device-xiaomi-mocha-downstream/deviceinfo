@@ -25,6 +25,10 @@ deviceinfo_zram_swap_algo="lz4"
 # NCM is the default.
 deviceinfo_kernel_cmdline="console=ttyS0,115200n8 vpr_resize"
 deviceinfo_flash_method="fastboot"
+# The rootfs image in Android's sparse format, the one fastboot sends in
+# pieces as it is. A raw one it first reads whole, for an AVB footer, and
+# past 2 GiB that read fails: "Failed reading from userdata".
+deviceinfo_flash_sparse="true"
 deviceinfo_generate_bootimg="true"
 # The layout the Android build makes with mkbootimg.mk: dt.img is the DTB
 # as it is, placed after the ramdisk with --dt and its size in the header.
