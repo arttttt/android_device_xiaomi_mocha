@@ -168,11 +168,38 @@ put_sum() {
     fi
 }
 
+# tools/builds/common is no one system's (see its README). An aport takes
+# common/<name> the way it takes anyone's program, as a release tarball in
+# its source=, <name>.tar, which abuild unpacks into $srcdir/<name>. It is
+# made here, of the files git tracks there as they are in the work tree,
+# for every aport in <dst> that takes it, and its sum put in.
+pack_common() {
+    local dst="$1" common c name apkbuild aport
+    common="$(dirname "$SYSTEM_DIR")/common"
+    for c in "$common"/*/; do
+        [ -d "$c" ] || continue
+        name="$(basename "$c")"
+        while IFS= read -r apkbuild; do
+            aport="$(dirname "$dst/${apkbuild#"$SYSTEM_DIR/aports/"}")"
+            if [ -z "$(git -C "$common" ls-files -- "$name")" ]; then
+                echo "==> ERROR: git tracks nothing in $c, which $aport takes" >&2
+                return 1
+            fi
+            git -C "$common" ls-files -z -- "$name" \
+                | tar -cf "$aport/$name.tar" -C "$common" --null -T - \
+                || return 1
+            put_sum "$aport/APKBUILD" "$name.tar" || return 1
+            echo "  $name.tar in $(basename "$aport")"
+        done < <(grep -rlxE --include=APKBUILD "[[:space:]]*${name//./\\.}\.tar" \
+                     "$SYSTEM_DIR/aports")
+    done
+}
+
 # The pmaports pmbootstrap works on, made anew each time:
 #   1. the commit the manifest pins, from the checkout repo keeps in
 #      pmos/pmaports, which nothing here writes to;
 #   2. patches/pmaports as commits on top;
-#   3. aports/ copied over it;
+#   3. aports/ copied over it, with what they take from common/;
 #   4. the kernel build's output in the kernel package, the modules
 #      directory as modules.tar: abuild unpacks a .tar source by itself.
 #      build and source in it point into the tree, and stay out;
@@ -219,6 +246,7 @@ act_aports() {
         echo "  applied $(basename "$p")"
     done
     cp -R "$SYSTEM_DIR/aports/." "$dst/" || return 1
+    pack_common "$dst" || return 1
 
     install -m644 "$obj/arch/arm/boot/zImage" "$pkg/zImage" \
         && install -m644 "$obj/arch/arm/boot/dts/tegra124-mocha.dtb" "$pkg/" \

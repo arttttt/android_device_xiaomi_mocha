@@ -8,6 +8,9 @@ under `builds/`, and adding a system means adding a directory:
 | `halium-12.0` | the Halium 12.0 tree: sync, patches, the kernel, the system image |
 | `pmos` | postmarketOS, with the kernel from the `halium-12.0` tree |
 
+`builds/common` is not a system: it holds what every Linux system on top
+of Halium takes, the way it takes anyone's program. Its README says how.
+
 ```sh
 build_os.sh                              # menus
 build_os.sh <system> <action> [args...]  # no questions, for ssh

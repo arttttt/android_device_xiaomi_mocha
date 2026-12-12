@@ -581,6 +581,31 @@ cat > "$TREE/vendor/halium/libhybris/utils/extract-headers.sh" <<'EOF'
 mkdir -p "$4" && echo '#define ANDROID_VERSION_MAJOR 12' > "$4/android-version.h"
 EOF
 
+# A program in common/ and an aport that takes it, with a stale sum for it
+# and a sum of another file's that has to stay. The device tree is a git
+# work tree, as it is on any machine that builds; the program's build log
+# is a file git does not track.
+CM="$TOOLS/builds/common/hello"
+HELLO_AP="$TOOLS/builds/pmos/aports/main/hello"
+mkdir -p "$CM/src" "$HELLO_AP"
+echo "project('hello', 'c')" > "$CM/meson.build"
+echo 'int main(void) { return 0; }' > "$CM/src/hello.c"
+INITD_SUM=$(printf 'b%.0s' $(seq 128))
+cat > "$HELLO_AP/APKBUILD" <<EOF
+pkgname=hello
+source="
+	hello.tar
+	hello.initd
+	"
+sha512sums="
+$(printf 'a%.0s' $(seq 128))  hello.tar
+$INITD_SUM  hello.initd
+"
+EOF
+git_q init -q "$TREE/device/xiaomi/mocha"
+git_q -C "$TREE/device/xiaomi/mocha" add tools/builds/common
+echo log > "$CM/build.log"
+
 # Its patch, in place of the real ones.
 rm -f "$TOOLS/builds/pmos/patches/pmaports/"*.patch
 git_q clone -q "$PMA" "$SCRATCH/pma-edit"
@@ -616,6 +641,17 @@ HP="$W/hybris/android-headers"
 check "aports: Android's headers in their package" [ -f "$HP/android-headers.tar" ]
 check "aports: ...and their sum" \
     grep -qx "sha512sums=\"$(sha512 "$HP/android-headers.tar")  android-headers.tar\"" "$HP/APKBUILD"
+HA="$W/main/hello"
+tar -tf "$HA/hello.tar" > "$SCRATCH/hello.list"
+in_hello() { grep -qx -- "$1" "$SCRATCH/hello.list"; }
+not_in_hello() { ! in_hello "$1"; }
+check "aports: a program in common/ packed for the aport that takes it" in_hello hello/meson.build
+check "aports: ...all of it" in_hello hello/src/hello.c
+check "aports: ...and nothing git does not track" not_in_hello hello/build.log
+check "aports: its sum in place of the stale one" \
+    grep -qx "$(sha512 "$HA/hello.tar")  hello.tar" "$HA/APKBUILD"
+check "aports: ...only once" [ "$(grep -c '  hello\.tar$' "$HA/APKBUILD")" = 1 ]
+check "aports: the other sums kept" grep -qx "$INITD_SUM  hello.initd" "$HA/APKBUILD"
 KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
 check "aports: starts at the pin" [ "$(git -C "$W" rev-parse HEAD~1)" = "$pin" ]
 check "aports: our patch as a commit" [ "$(git -C "$W" log -1 --format=%s)" = "main/foo: a change of ours" ]
@@ -660,6 +696,16 @@ expect "aports with no patches: fine" 0 "$TOOLS/build_os.sh" pmos aports
 check "aports with no patches: at the pin" [ "$(git -C "$W" rev-parse HEAD)" = "$pin" ]
 rmdir "$TOOLS/builds/pmos/patches/pmaports"
 mv "$SCRATCH/patches.off" "$TOOLS/builds/pmos/patches/pmaports"
+
+# A directory in common/ git does not track: there is nothing to pack, and
+# the aport would be built from an empty tarball.
+mkdir -p "$TOOLS/builds/common/untracked"
+echo x > "$TOOLS/builds/common/untracked/x.c"
+mkdir -p "$TOOLS/builds/pmos/aports/main/untracked"
+printf 'source="\n\tuntracked.tar\n\t"\nsha512sums="\n"\n' > "$TOOLS/builds/pmos/aports/main/untracked/APKBUILD"
+expect "aports, a program in common/ git does not track: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports, a program in common/ git does not track: named" "git tracks nothing in"
+rm -rf "$TOOLS/builds/common/untracked" "$TOOLS/builds/pmos/aports/main/untracked"
 
 # The kernel package missing from aports/: the kernel cannot be put in,
 # and that has to stop the run here, not three steps later.

@@ -13,13 +13,15 @@ manifest pins pmaports and pmbootstrap.
 | `kernel/xiaomi/mocha` in the tree | the kernel, branch `SmokeR24.1-linux` |
 | `pmos/pmaports`, `pmos/pmbootstrap` in the tree | upstream, pinned by the manifest; never written to |
 | `aports/` here | our packages, laid out as in pmaports |
+| `../common/` | what our packages take from what no one system owns: programs with a build of their own |
 | `patches/pmaports/` here | our changes to upstream packages |
 | `docker/` here | the image pmbootstrap runs in |
 | `PMOS_WORK` in `tools/build.conf`, default `out/pmos` in the tree | the working pmaports, pmbootstrap's config, chroots and images |
 
 `aports` makes the working pmaports anew each time. It starts from the
 pinned commit, applies the patches as commits, copies our packages over the
-result, puts the kernel build's output into
+result, packs into each what it takes from `../common/` (`<name>.tar` in its
+`source=`, with its sum), puts the kernel build's output into
 `linux-xiaomi-mocha-downstream` and Android's headers into
 `android-headers`. Its `origin` is upstream's URL with
 `origin/main` at the pin: pmbootstrap finds its pmaports remote by URL and
