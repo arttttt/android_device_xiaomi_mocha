@@ -573,6 +573,14 @@ touch "$PMA/device/downstream/.keep"
 git_q -C "$PMA" add -A && git_q -C "$PMA" commit -q -m "pmaports at the pin"
 pin=$(git -C "$PMA" rev-parse HEAD)
 
+# libhybris's script for Android's headers, as aports runs it:
+# extract-headers.sh -p <prefix> <tree> <out>. Here it leaves only the
+# version file aports reads back.
+mkdir -p "$TREE/vendor/halium/libhybris/utils"
+cat > "$TREE/vendor/halium/libhybris/utils/extract-headers.sh" <<'EOF'
+mkdir -p "$4" && echo '#define ANDROID_VERSION_MAJOR 12' > "$4/android-version.h"
+EOF
+
 # Its patch, in place of the real ones.
 rm -f "$TOOLS/builds/pmos/patches/pmaports/"*.patch
 git_q clone -q "$PMA" "$SCRATCH/pma-edit"
@@ -602,7 +610,12 @@ ln -s "$KOBJ" "$KMOD/build"
 ln -s "$TREE" "$KMOD/source"
 
 expect "aports: assembled" 0 "$TOOLS/build_os.sh" pmos aports
+contains "aports: says which Android's headers" "android-headers 12"
 W="$WORK/pmaports"
+HP="$W/hybris/android-headers"
+check "aports: Android's headers in their package" [ -f "$HP/android-headers.tar" ]
+check "aports: ...and their sum" \
+    grep -qx "sha512sums=\"$(sha512 "$HP/android-headers.tar")  android-headers.tar\"" "$HP/APKBUILD"
 KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
 check "aports: starts at the pin" [ "$(git -C "$W" rev-parse HEAD~1)" = "$pin" ]
 check "aports: our patch as a commit" [ "$(git -C "$W" log -1 --format=%s)" = "main/foo: a change of ours" ]
