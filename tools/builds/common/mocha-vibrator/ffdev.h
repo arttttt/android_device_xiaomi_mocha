@@ -10,6 +10,11 @@
 /*
  * How a request the kernel passes on is answered: uinput's ioctls on the
  * device's fd. Each returns 0, or a negative errno.
+ *
+ * The tests stand in for them. The kernel's side, the ioctls and their
+ * structures, is checked on the tablet: feedbackd uploading, playing and
+ * erasing an effect there (fbcli -E phone-incoming-call) would hang if an
+ * answer went astray.
  */
 struct ffdev_ops {
 	int (*begin_upload)(void *ctx, struct uinput_ff_upload *upload);
