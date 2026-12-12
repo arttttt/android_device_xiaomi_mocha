@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simon Ser <contact@emersion.fr>
+Date: Fri, 30 Oct 2026 15:12:05 +0100
+Subject: [PATCH 7/9] render/gles2: unbind framebuffer in
+ gles2_texture_read_pixels()
+
+Don't leave a bound framebuffer behind. Other functions already
+reset it.
+
+(cherry picked from commit c801b8fdf841b65018a0868e30ddb171e5a01315)
+---
+ render/gles2/texture.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+index a70145e..d754ca4 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+@@ -227,6 +227,7 @@ static bool gles2_texture_read_pixels(struct wlr_texture *wlr_texture,
+ 		}
+ 	}
+ 
++	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 	wlr_egl_restore_context(&prev_ctx);
+ 	pop_gles2_debug(texture->renderer);
+ 

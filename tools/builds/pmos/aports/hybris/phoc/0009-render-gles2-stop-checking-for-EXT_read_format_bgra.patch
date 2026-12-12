@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simon Ser <contact@emersion.fr>
+Date: Fri, 30 Oct 2026 15:40:21 +0100
+Subject: [PATCH 9/9] render/gles2: stop checking for EXT_read_format_bgra
+
+The EXT_read_format_bgra spec reads [1]:
+
+> This extension adds the following format/type combinations to those
+> currently allowed to be returned by GetIntegerV
+
+The spec never says that BGRA_EXT, UNSIGNED_BYTE is always
+supported by implementations advertising the extension. Yet we
+assume that's the case.
+
+Drop this assumption by removing the check and switching the
+fallback format to DRM_FORMAT_ABGR8888 (which corresponds to
+RGBA, UNSIGNED_BYTE and is always supported).
+
+[1]: https://registry.khronos.org/OpenGL/extensions/EXT/EXT_read_format_bgra.txt
+
+(cherry picked from commit 83460745b9f674ebba8a1e24c6a50dce02383773)
+---
+ include/render/gles2.h  |  1 -
+ render/gles2/renderer.c |  3 ---
+ render/gles2/texture.c  | 11 +----------
+ 3 files changed, 1 insertion(+), 14 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/include/render/gles2.h b/subprojects/wlroots-0.20.x/include/render/gles2.h
+index 6b852dc..e3c17a1 100644
+--- a/subprojects/wlroots-0.20.x/include/render/gles2.h
++++ b/subprojects/wlroots-0.20.x/include/render/gles2.h
+@@ -47,7 +47,6 @@ struct wlr_gles2_renderer {
+ 
+ 	const char *exts_str;
+ 	struct {
+-		bool EXT_read_format_bgra;
+ 		bool KHR_debug;
+ 		bool OES_egl_image_external;
+ 		bool OES_egl_image;
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/renderer.c b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+index 5a2dc91..2d3aaec 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/renderer.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+@@ -612,9 +612,6 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 		return NULL;
+ 	}
+ 
+-	renderer->exts.EXT_read_format_bgra =
+-		check_gl_ext(exts_str, "GL_EXT_read_format_bgra");
+-
+ 	renderer->exts.EXT_texture_type_2_10_10_10_REV =
+ 		check_gl_ext(exts_str, "GL_EXT_texture_type_2_10_10_10_REV");
+ 
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+index 242b367..f0cb335 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+@@ -179,12 +179,6 @@ static bool gles2_texture_read_pixels(struct wlr_texture *wlr_texture,
+ 		return false;
+ 	}
+ 
+-	if (fmt->gl_format == GL_BGRA_EXT && !texture->renderer->exts.EXT_read_format_bgra) {
+-		wlr_log(WLR_ERROR,
+-			"Cannot read pixels: missing GL_EXT_read_format_bgra extension");
+-		return false;
+-	}
+-
+ 	const struct wlr_pixel_format_info *drm_fmt =
+ 		drm_get_pixel_format_info(fmt->drm_format);
+ 	assert(drm_fmt);
+@@ -269,10 +263,7 @@ static uint32_t gles2_texture_preferred_read_format(struct wlr_texture *wlr_text
+ 		goto out;
+ 	}
+ 
+-	if (texture->renderer->exts.EXT_read_format_bgra) {
+-		fmt = DRM_FORMAT_XRGB8888;
+-		goto out;
+-	}
++	fmt = DRM_FORMAT_ABGR8888; // GL_RGBA, GL_UNSIGNED_BYTE
+ 
+ out:
+ 	wlr_egl_restore_context(&prev_ctx);

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simon Ser <contact@emersion.fr>
+Date: Fri, 30 Oct 2026 16:05:55 +0100
+Subject: [PATCH 8/9] render/gles2: restore GL context on error in
+ gles2_texture_read_pixels()
+
+(cherry picked from commit 26114ceadee1997c8637451d52eb7441a8f51891)
+[mocha: wlroots 0.20.2 reads pixels without an explicit-sync wait
+ (wait_timeline came later, in f295d032), so the hunks for it are dropped;
+ the rest, the bind failure and the GL error check going through the
+ restore of the context, is as upstream]
+---
+ render/gles2/texture.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+index d754ca4..242b367 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+@@ -199,8 +199,10 @@ static bool gles2_texture_read_pixels(struct wlr_texture *wlr_texture,
+ 		return false;
+ 	}
+ 
++	bool ok = false;
++
+ 	if (!gles2_texture_bind(texture)) {
+-		return false;
++		goto out;
+ 	}
+ 
+ 	// Make sure any pending drawing is finished before we try to read it
+@@ -227,11 +229,13 @@ static bool gles2_texture_read_pixels(struct wlr_texture *wlr_texture,
+ 		}
+ 	}
+ 
++	ok = glGetError() == GL_NO_ERROR;
++
++out:
+ 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 	wlr_egl_restore_context(&prev_ctx);
+ 	pop_gles2_debug(texture->renderer);
+-
+-	return glGetError() == GL_NO_ERROR;
++	return ok;
+ }
+ 
+ static uint32_t gles2_texture_preferred_read_format(struct wlr_texture *wlr_texture) {
