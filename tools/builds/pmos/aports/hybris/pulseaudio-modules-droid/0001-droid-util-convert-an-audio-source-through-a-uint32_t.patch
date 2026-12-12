@@ -1,0 +1,49 @@
+From 865245dbfebe7872f78c677a1afedec07f9e5f3f Mon Sep 17 00:00:00 2001
+From: "Claude Opus 5.5" <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 18:03:31 +0200
+Subject: [PATCH] droid-util: convert an audio source through a uint32_t
+
+pa_string_convert_str_to_num() writes a uint32_t, and was handed an
+audio_source_t, an enum: GCC 14 refuses the incompatible pointer. The
+value goes through a uint32_t and is taken as the enum after, where it
+was converted at all, as before.
+---
+ src/common/droid-util.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/src/common/droid-util.c b/src/common/droid-util.c
+index 57b0896..7113a9e 100644
+--- a/src/common/droid-util.c
++++ b/src/common/droid-util.c
+@@ -2017,9 +2017,11 @@ bool pa_droid_stream_reconfigure_input(pa_droid_stream *stream,
+ 
+     if (proplist) {
+         const char *source;
++        uint32_t value;
+         /* If audio source is defined in source-output proplist use that instead. */
+-        if ((source = pa_proplist_gets(proplist, EXT_PROP_AUDIO_SOURCE)))
+-            pa_string_convert_str_to_num(CONV_STRING_AUDIO_SOURCE_FANCY, source, &audio_source);
++        if ((source = pa_proplist_gets(proplist, EXT_PROP_AUDIO_SOURCE)) &&
++            pa_string_convert_str_to_num(CONV_STRING_AUDIO_SOURCE_FANCY, source, &value))
++            audio_source = value;
+     }
+ 
+     /* Update audio source */
+@@ -2081,11 +2083,12 @@ bool pa_droid_stream_reconfigure_input_needed(pa_droid_stream *stream,
+     if (proplist) {
+         const char *source;
+         audio_source_t audio_source;
++        uint32_t value;
+ 
+         /* If audio source is defined in source-output proplist use that instead. */
+         if ((source = pa_proplist_gets(proplist, EXT_PROP_AUDIO_SOURCE))) {
+-            if (pa_string_convert_str_to_num(CONV_STRING_AUDIO_SOURCE_FANCY, source, &audio_source) &&
+-                stream->input->audio_source != audio_source) {
++            if (pa_string_convert_str_to_num(CONV_STRING_AUDIO_SOURCE_FANCY, source, &value) &&
++                stream->input->audio_source != (audio_source_t) value) {
+ 
+                 reconfigure_needed = true;
+                 pa_log_debug("input reconfigure needed: " EXT_PROP_AUDIO_SOURCE " changes");
+-- 
+2.56.1
+

@@ -70,6 +70,9 @@ never with abuild in `aports/`.
   Upstream does not install them, for modules built outside PulseAudio;
   Sailfish OS's patch does. Nothing is compiled: they describe Alpine's
   libraries.
+- `hybris/pulseaudio-modules-droid` is mer-hybris' PulseAudio modules
+  that play and record through the Android audio HAL, the tree's
+  `audio.primary.tegra`, loaded through libhybris into the daemon.
 - `device/downstream/mocha-touchkeys` packages `../common/mocha-touchkeys`,
   the touch keys below the screen as LineageOS has them, with the OpenRC
   service and Phosh's overview on home and on a long press of menu. The
@@ -100,6 +103,7 @@ Kernel, base system, Android side:
 | NVIDIA userspace (GLES 361.00) | 361.00 | 361.00 | the last for Tegra K1 |
 | libhybris | git 7079712a (2026-06-24) | master 7079712a | plus Droidian's `setBufferCount`, AlpHybris's musl patches, ours |
 | PulseAudio | 17.0 | 17.0 | Alpine's; core headers from `hybris/pulseaudio-pulsecore-dev` |
+| pulseaudio-modules-droid | 14.2.116 (546be47f) | 14.2.116 | for Android 11 and later's HALs; ours is API 3.0 |
 | LXC | 6.0.5 (`9999.6.0.5`) | 7.0.0; 6.0.6 | 7.0 needs clone3 and the new mount API |
 | postmarketOS | edge | edge | pmaports pinned at f7752d81, main is at e29cf33e |
 | pmbootstrap | 3.13.0 (50ced16d) | 3.13.0 | |

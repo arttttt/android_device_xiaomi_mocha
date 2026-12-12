@@ -1,0 +1,57 @@
+# PulseAudio modules that play and record through the Android audio HAL,
+# the tree's own audio.primary.tegra, which they load through libhybris
+# into the daemon: module-droid-card, with its sink and source. What
+# Sailfish OS, Ubuntu Touch and Droidian sound through on Halium. Upstream,
+# with one patch of ours, 0001: an audio source converted through the
+# uint32_t the conversion writes, where GCC 14 refuses an enum's pointer.
+pkgname=pulseaudio-modules-droid
+_commit=546be47f65511821d0bd787ed19a92f2f02f0680
+pkgver=14.2.116
+pkgrel=0
+pkgdesc="PulseAudio modules for the Android audio HAL, through libhybris"
+url="https://github.com/mer-hybris/pulseaudio-modules-droid"
+arch="armv7"
+license="LGPL-2.1-or-later"
+# Built on PulseAudio's core headers, for that release's daemon only.
+_pa=17.0
+depends="pulseaudio~$_pa"
+makedepends="
+	alsa-lib-dev
+	android-headers
+	eudev-dev
+	expat-dev
+	libhybris-dev
+	libtool
+	meson
+	pulseaudio-pulsecore-dev~$_pa
+	"
+subpackages="$pkgname-dev"
+source="$pkgname-$_commit.tar.gz::https://github.com/mer-hybris/pulseaudio-modules-droid/archive/$_commit.tar.gz
+	0001-droid-util-convert-an-audio-source-through-a-uint32_t.patch
+	"
+builddir="$srcdir/$pkgname-$_commit"
+# no test suite
+options="!check"
+
+prepare() {
+	default_prepare
+	# Without git, the version comes from here, as Sailfish's packaging
+	# writes it: the release of PulseAudio, then upstream's own number.
+	echo "$_pa.${pkgver##*.}" > .tarball-version
+}
+
+build() {
+	abuild-meson \
+		-Dmodlibexecdir=/usr/lib/pulseaudio/modules \
+		. output
+	meson compile -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+
+sha512sums="
+1ccd6046cd3d7e913948c91ddeba72fecb636aff347a2ca40a30dedefc29a8927f0ae07fd1237e465bf696f555da5c9ca832f20e74f1379035760894fc1538c6  pulseaudio-modules-droid-546be47f65511821d0bd787ed19a92f2f02f0680.tar.gz
+7caef7b9f227920167c3c06dacd9b0e0124914798479f9465db8e305cbf26235e61a427633bfa4712ef8e01a228e04367586975bc2b1b2b26ae2f297352099ff  0001-droid-util-convert-an-audio-source-through-a-uint32_t.patch
+"
