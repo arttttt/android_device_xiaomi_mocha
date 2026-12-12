@@ -65,6 +65,11 @@ never with abuild in `aports/`.
   (`WLR_BACKENDS=hwcomposer,libinput`), and reading pixels back as
   NVIDIA's GLES can, for Phosh's window thumbnails. The `9999.` version
   keeps apk on it.
+- `hybris/pulseaudio-pulsecore-dev` is PulseAudio's core headers and
+  `pulsecore.pc`, from the release Alpine's pulseaudio is built from.
+  Upstream does not install them, for modules built outside PulseAudio;
+  Sailfish OS's patch does. Nothing is compiled: they describe Alpine's
+  libraries.
 - `device/downstream/mocha-touchkeys` packages `../common/mocha-touchkeys`,
   the touch keys below the screen as LineageOS has them, with the OpenRC
   service and Phosh's overview on home and on a long press of menu. The
@@ -94,6 +99,7 @@ Kernel, base system, Android side:
 | LineageOS base of the tree | lineage-19.1 | lineage-24.2 | |
 | NVIDIA userspace (GLES 361.00) | 361.00 | 361.00 | the last for Tegra K1 |
 | libhybris | git 7079712a (2026-06-24) | master 7079712a | plus Droidian's `setBufferCount`, AlpHybris's musl patches, ours |
+| PulseAudio | 17.0 | 17.0 | Alpine's; core headers from `hybris/pulseaudio-pulsecore-dev` |
 | LXC | 6.0.5 (`9999.6.0.5`) | 7.0.0; 6.0.6 | 7.0 needs clone3 and the new mount API |
 | postmarketOS | edge | edge | pmaports pinned at f7752d81, main is at e29cf33e |
 | pmbootstrap | 3.13.0 (50ced16d) | 3.13.0 | |

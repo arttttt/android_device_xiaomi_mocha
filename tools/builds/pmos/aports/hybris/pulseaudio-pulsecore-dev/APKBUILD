@@ -1,0 +1,70 @@
+# PulseAudio's core headers and pulsecore.pc, which modules built outside
+# PulseAudio compile against: here, pulseaudio-modules-droid. Upstream
+# does not install them, nor does Alpine's pulseaudio; Sailfish OS's
+# PulseAudio 17 does, with the patch taken here as it is
+# [mocha: sailfishos/pulseaudio ccc6fb419117]. They come from the release
+# Alpine builds its pulseaudio from, and describe Alpine's libraries:
+# nothing is compiled here, meson only sets up the tree and installs what
+# that makes.
+pkgname=pulseaudio-pulsecore-dev
+pkgver=17.0
+pkgrel=0
+pkgdesc="PulseAudio's core headers, for modules built outside PulseAudio"
+url="https://www.freedesktop.org/wiki/Software/PulseAudio/"
+arch="noarch"
+license="LGPL-2.1-or-later"
+# The headers are this release's, and a module built on them must load
+# into this release's daemon.
+depends="pulseaudio~$pkgver pulseaudio-dev~$pkgver"
+makedepends="
+	dbus-dev
+	libsndfile-dev
+	libtool
+	m4
+	meson
+	"
+source="https://www.freedesktop.org/software/pulseaudio/releases/pulseaudio-$pkgver.tar.xz
+	0001-sfos-build-Install-pulsecore-headers.patch
+	"
+builddir="$srcdir/pulseaudio-$pkgver"
+# nothing is built to test
+options="!check"
+
+build() {
+	# Whatever turns a header on is on as in Alpine's build: of those,
+	# only D-Bus (dbus-util.h, rtkit.h). The rest is off, so that setup
+	# needs no more than the daemon must have. abuild-meson passes
+	# --auto-features=auto: the later one counts.
+	abuild-meson \
+		--auto-features=disabled \
+		-Ddbus=enabled \
+		-Ddatabase=simple \
+		-Ddoxygen=false \
+		-Dgcov=false \
+		-Dman=false \
+		-Dtests=false \
+		. output
+}
+
+package() {
+	meson install -C output --no-rebuild --tags devel --destdir "$pkgdir"
+
+	# Only what pulseaudio-dev lacks: the core headers and their .pc.
+	mv "$pkgdir"/usr/include/pulsecore "$srcdir"/pulsecore
+	mv "$pkgdir"/usr/lib/pkgconfig/pulsecore.pc "$srcdir"/pulsecore.pc
+
+	# The headers include <sys/socket.h> where PulseAudio's config.h says
+	# the system has it, which a module's own config.h does not say; on
+	# glibc, <unistd.h> brings socklen_t in anyway, on musl nothing does.
+	# What Alpine's build found, the .pc says.
+	sed -i 's/^Cflags: /Cflags: -DHAVE_SYS_SOCKET_H /' "$srcdir"/pulsecore.pc
+	rm -r "$pkgdir"/usr
+	mkdir -p "$pkgdir"/usr/include "$pkgdir"/usr/lib/pkgconfig
+	mv "$srcdir"/pulsecore "$pkgdir"/usr/include/
+	mv "$srcdir"/pulsecore.pc "$pkgdir"/usr/lib/pkgconfig/
+}
+
+sha512sums="
+be0aec46204d9c9188a796fbe41b4cf6f0f5e6b16fa08ce359b8f0f51253f0ade364b89448bbf5faa2af7e59deb6c72194734c3233944250dcfd4f31968a5e97  pulseaudio-17.0.tar.xz
+3ae5234fd43fd5853517f58ecc8578dcd70c02aed83f636bfba99eb9a577cc67027e65995f9e447e380e8c8fe93125b8ebda296ec15117a7466f93c729ab9f07  0001-sfos-build-Install-pulsecore-headers.patch
+"
