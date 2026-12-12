@@ -99,7 +99,10 @@ static struct ffvibra_action start(struct ffvibra *vibra, uint64_t now)
 	return on;
 }
 
-/* The active effect's next play: after its delay, or now */
+/*
+ * The active effect's next play: after its delay, or now. What runs the
+ * motor still, an effect played before it, stops here either way.
+ */
 static struct ffvibra_action begin(struct ffvibra *vibra, uint64_t now)
 {
 	unsigned int delay = vibra->effects[vibra->active].delay_ms;
@@ -108,7 +111,7 @@ static struct ffvibra_action begin(struct ffvibra *vibra, uint64_t now)
 		return start(vibra, now);
 	vibra->state = FFVIBRA_WAITING;
 	vibra->at = now + delay;
-	return nothing;
+	return stop_motor(vibra, now);
 }
 
 struct ffvibra_action ffvibra_play(struct ffvibra *vibra, int id, int count,

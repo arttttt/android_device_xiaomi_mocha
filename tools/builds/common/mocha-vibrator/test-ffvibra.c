@@ -243,6 +243,21 @@ static void test_last_played(void)
 	is_off(ffvibra_play(&v, 1, 0, 300));
 }
 
+/* Played while another plays, with a delay: the other stops then */
+static void test_last_played_waits(void)
+{
+	struct ffvibra v = loaded(rumble(0, 0xffff, 0, 1000, 0));
+	struct ff_effect second = rumble(1, 0xffff, 0, 100, 200);
+
+	assert(ffvibra_upload(&v, &second) == 0);
+	ffvibra_play(&v, 0, 1, 0);
+	is_off(ffvibra_play(&v, 1, 1, 100));
+	/* erased before it began: no motor runs to switch off */
+	is_nothing(ffvibra_erase(&v, 1, 200));
+	is_nothing(ffvibra_tick(&v, 300));
+	assert(ffvibra_timeout(&v, 300) == -1);
+}
+
 /* An effect of no length plays for FFVIBRA_ENDLESS_MS at most */
 static void test_endless(void)
 {
@@ -265,6 +280,7 @@ int main(void)
 	test_replay();
 	test_count();
 	test_last_played();
+	test_last_played_waits();
 	test_endless();
 	printf("ffvibra: ok\n");
 	return 0;

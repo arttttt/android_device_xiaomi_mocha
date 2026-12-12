@@ -24,9 +24,11 @@
  * A rumble or a periodic effect plays for its length, at its magnitude
  * scaled by the device's gain, after its delay, as many times as it is
  * played for. Its waveform and envelope are more than a motor can show.
- * One effect plays at a time: the one played last. The motor stops by
- * itself when the time it was switched on for is up, so it is switched off
- * only when an effect is stopped before then.
+ * One effect plays at a time: the one played last, from the moment it is
+ * played, so the one before it stops then, even while the new one waits
+ * out its delay. The motor stops by itself when the time it was switched
+ * on for is up, so it is switched off only when an effect is stopped
+ * before then.
  */
 struct ffvibra_effect {
 	bool used;
