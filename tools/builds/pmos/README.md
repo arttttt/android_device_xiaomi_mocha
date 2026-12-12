@@ -48,7 +48,9 @@ never with abuild in `aports/`.
   [Debugging the boot](#debugging-the-boot).
 - `temp/lxc` is Alpine v3.23's LXC 6.0.5, for the Android container.
   Alpine edge has 7.0, which needs clone3 and the new mount API; the
-  `9999.` version keeps apk on this one. Its patch clones the container's
+  `9999.` version keeps apk on this one, and `lxc` depends on the
+  `lxc-libs` of its own build, since by the library's soname alone apk
+  takes edge's, whose version is higher. Its patch clones the container's
   init without `CLONE_PIDFD`, as LXC does on arm64: the kernel carries
   `CLONE_PIDFD` as Linux 5.2 added it, and its legacy clone refuses
   LXC's pidfd argument. The patch goes once the kernel has clone3.

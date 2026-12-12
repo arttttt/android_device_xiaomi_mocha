@@ -407,6 +407,13 @@ rm -f "$DEV2"/0002-*.patch
 
 echo "== pmos packages"
 
+# LXC's tools need liblxc, which Alpine edge's lxc-libs 7.0 provides too,
+# at a higher soname version: by so:liblxc.so.1 alone apk installs that
+# one, which clones by clone3, and the container fails to start with
+# "Failed to clone a new set of namespaces: Function not implemented".
+check "lxc: its tools with the lxc-libs of their own build" \
+    grep -qx 'depends="$pkgname-libs=$pkgver-r$pkgrel"' "$TOOLS/builds/pmos/aports/temp/lxc/APKBUILD"
+
 AP="$TOOLS/builds/pmos/aports/device/downstream"
 
 # The kernel unpacks the initramfs before anything else runs, with the

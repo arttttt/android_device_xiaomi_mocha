@@ -10,11 +10,16 @@
 pkgname=lxc
 _pkgver=6.0.5
 pkgver=9999.$_pkgver
-pkgrel=0
+pkgrel=1
 pkgdesc="Userspace interface for the Linux kernel containment features"
 url="https://linuxcontainers.org/lxc/"
 arch="all"
 license="LGPL-2.1-or-later"
+# The tools with the liblxc of their own build. Their only need otherwise is
+# so:liblxc.so.1, which Alpine edge's lxc-libs 7.0 provides too, at 1.9.0
+# to this one's 1.8.0, and apk takes the higher: LXC 7.0's library, which
+# clones by clone3, which this kernel does not have.
+depends="$pkgname-libs=$pkgver-r$pkgrel"
 makedepends="
 	dbus-dev
 	docbook2x
