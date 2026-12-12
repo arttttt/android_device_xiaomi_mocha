@@ -74,6 +74,8 @@ void vibrator_hal_free(struct vibrator_hal *hal)
  * hardware::Status, an exception code (EX_NONE, 0, for none), then what
  * the call returns: a Status (OK, 0), or a bool, which is padded the same.
  * After an exception comes its message instead, so the value is not read.
+ * Each call here returns a value: a reply without one is a failure, not a
+ * value of -1 to be taken for a status or a bool.
  */
 static bool call(struct vibrator_hal *hal, guint32 code, const gint32 *arg,
 		 struct reply *out)
@@ -82,6 +84,7 @@ static bool call(struct vibrator_hal *hal, guint32 code, const gint32 *arg,
 	GBinderRemoteReply *reply;
 	GBinderReader reader;
 	GBinderWriter writer;
+	bool ok;
 
 	out->transport = GBINDER_STATUS_FAILED;
 	out->exception = -1;
@@ -101,11 +104,11 @@ static bool call(struct vibrator_hal *hal, guint32 code, const gint32 *arg,
 		return false;
 
 	gbinder_remote_reply_init_reader(reply, &reader);
-	if (gbinder_reader_read_int32(&reader, &out->exception) &&
-	    out->exception == 0)
-		gbinder_reader_read_int32(&reader, &out->value);
+	ok = gbinder_reader_read_int32(&reader, &out->exception) &&
+	     out->exception == 0 &&
+	     gbinder_reader_read_int32(&reader, &out->value);
 	gbinder_remote_reply_unref(reply);
-	return out->transport == GBINDER_STATUS_OK && out->exception == 0;
+	return ok && out->transport == GBINDER_STATUS_OK;
 }
 
 static bool failed(const char *what, const struct reply *r)
