@@ -16,3 +16,4 @@ tree, and puts the tarball's sum into the APKBUILD; abuild unpacks it into
 | Directory | What |
 |---|---|
 | `mocha-touchkeys` | the touch keys below the screen as LineageOS has them: home as `KEY_HOMEPAGE`, a tap on menu as F10 (the app's menu), a long press as `KEY_MENU`, and the keys' light through Android's light HAL |
+| `halium-lxc` | the Halium container: LXC's `config` and its `pre-start.sh` hook, both for `/var/lib/lxc/android/` |

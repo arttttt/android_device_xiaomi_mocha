@@ -480,13 +480,15 @@ check "rootfs service: enabled in sysinit" grep -qx 'rc-update -q add watchdog.t
     "$DP/device-xiaomi-mocha-downstream-openrc.post-install"
 
 # <function> of the APKBUILD in <dir>, the way abuild runs it, with
-# srcdir, pkgdir and so on set by the caller. abuild's install -D, which
-# BSD install lacks, as a function.
+# srcdir, pkgdir and so on set by the caller. abuild's install -D and -d,
+# which BSD install lacks, as a function.
 # shellcheck disable=SC2329 # install is the APKBUILD's to use
 apkbuild_run() (
     install() {
-        local mode="${1#-Dm}"
-        mkdir -p "$(dirname "$3")" && cp "$2" "$3" && chmod "$mode" "$3"
+        case "$1" in
+        -dm*) mkdir -p "$2" && chmod "${1#-dm}" "$2" ;;
+        *) mkdir -p "$(dirname "$3")" && cp "$2" "$3" && chmod "${1#-Dm}" "$3" ;;
+        esac
     }
     # shellcheck source=/dev/null
     . "$1/APKBUILD"
@@ -658,6 +660,29 @@ check "aports: mocha-touchkeys gets its program from common/" \
     in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/meson.build
 check "aports: ...summed" \
     grep -qx "$(sha512 "$TK/mocha-touchkeys.tar")  mocha-touchkeys.tar" "$TK/APKBUILD"
+
+# The Halium container as its package installs it: the config and the
+# pre-start hook from common/, in the tarball aports made and abuild
+# unpacks, and the OpenRC service from aports/.
+DPW="$W/device/downstream/device-xiaomi-mocha-downstream"
+DSRC="$SCRATCH/dsrc"
+HAL="$SCRATCH/halium"
+LXC="$HAL/var/lib/lxc/android"
+mkdir -p "$DSRC"
+tar -xf "$DPW/halium-lxc.tar" -C "$DSRC"
+cp "$DPW/halium-lxc.initd" "$DSRC/"
+halium_pkg() {
+    srcdir="$DSRC" subpkgdir="$HAL" subpkgname=device-xiaomi-mocha-downstream-halium \
+        apkbuild_run "$DPW" halium
+}
+expect "halium package: builds" 0 halium_pkg
+check "halium package: the container's config where LXC reads it" [ -f "$LXC/config" ]
+check "halium package: the pre-start hook, executable" [ -x "$LXC/pre-start.sh" ]
+check "halium package: ...the one the config runs" \
+    grep -qx 'lxc.hook.pre-start = /var/lib/lxc/android/pre-start.sh' "$LXC/config"
+check "halium package: the root the config names" [ -d "$LXC/rootfs" ]
+check "halium package: ...and named so" grep -qx 'lxc.rootfs.path = /var/lib/lxc/android/rootfs' "$LXC/config"
+check "halium package: the service" [ -x "$HAL/etc/init.d/lxc-android" ]
 KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
 check "aports: starts at the pin" [ "$(git -C "$W" rev-parse HEAD~1)" = "$pin" ]
 check "aports: our patch as a commit" [ "$(git -C "$W" log -1 --format=%s)" = "main/foo: a change of ours" ]
