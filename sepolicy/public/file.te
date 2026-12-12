@@ -51,9 +51,6 @@ type sysfs_smartdimmer, fs_type, sysfs_type;
 # /sys/devices/platform/host1x/tegradc.0/cmu_enable
 type sysfs_cmu, fs_type, sysfs_type;
 
-# /sys/module/input_cfboost/parameters/...
-type sysfs_cfboost, fs_type, sysfs_type;
-
 # /sys/class/sound/...
 type sysfs_sound, fs_type, sysfs_type;
 

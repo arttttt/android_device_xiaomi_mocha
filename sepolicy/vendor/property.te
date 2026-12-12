@@ -13,15 +13,12 @@
 # limitations under the License.
 
 # S wants every property type owned by one partition, and these are set and
-# read only by vendor domains: the codecs, ussrd and ussr_setup, the power
-# HAL and the composer. vendor_internal_prop keeps them from the system side
-# altogether.
+# read only by vendor domains: the codecs, the power HAL and the composer.
+# vendor_internal_prop keeps them from the system side altogether.
 vendor_internal_prop(mediacodec_prop)
-vendor_internal_prop(thermal_prop)
-vendor_internal_prop(phs_prop)
 
-# for sys.vrr.min-refr-per-ns, and the refresh rate ussrd and the codecs
-# read back: sys.sf.vrr.active, sys.tegra.refresh and tegra.refresh
+# for sys.vrr.min-refr-per-ns, and the refresh rate the codecs read back:
+# sys.sf.vrr.active, sys.tegra.refresh and tegra.refresh
 vendor_internal_prop(vrr_prop)
 
 # The camera HAL's switches, persist.camera.*, and the sizes the camera
@@ -60,8 +57,3 @@ vendor_internal_prop(usb_rndis_prop)
 # leave rfkill alone. Nothing sets it; it reads unset, and without a type of
 # its own the read fell to default_prop, which brcm_uim may not read.
 vendor_internal_prop(rfkill_uim_prop)
-
-# init.svc.ussr_setup: ussrd waits for ussr_setup to have run, and asks init's
-# own record of it. The platform keeps init.svc.* from vendor domains, and the
-# name is fixed in the binary.
-vendor_internal_prop(ussr_setup_status_prop)

@@ -131,9 +131,6 @@ service bugreport /system/bin/dumpstate -d -p -B -o /data/data/com.android.shell
     oneshot
     keycodes 116 115 114
 
-# unified scaling setup
-import /vendor/etc/init/hw/init.ussrd.rc
-
 # The kernel arms this watchdog itself: tegra124-tn8.dtsi asks for
 # nvidia,enable-on-init with nvidia,heartbeat-init = <120>, and the board
 # builds with CONFIG_WATCHDOG_NOWAYOUT, so once it is running nothing can

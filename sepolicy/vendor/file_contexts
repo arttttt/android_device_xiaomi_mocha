@@ -73,8 +73,6 @@
 /dev/nvhost-ctrl-nvdec			u:object_r:tee_device:s0
 # Blake OTA path
 /dev/ozwpan				u:object_r:ozmo_device:s0
-# phs
-/dev/socket/phsd			u:object_r:phsd_socket:s0
 # dual wifi
 /dev/socket/wpa_xlan[0-9]		u:object_r:wpa_socket:s0
 # /dev/tegra_dc devices
@@ -138,9 +136,6 @@
 (/system)?/vendor/bin/eks2_client	u:object_r:tee_exec:s0
 (/system)?/vendor/bin/ss_status		u:object_r:tee_exec:s0
 (/system)?/vendor/bin/run_ss_status.sh	u:object_r:tee_exec:s0
-# phs
-(/system)?/vendor/bin/ussrd		u:object_r:ussrd_exec:s0
-(/system)?/vendor/bin/ussr_setup.sh	u:object_r:ussr_setup_exec:s0
 
 #############################
 # Data files
@@ -151,8 +146,6 @@
 /data/ss(/.*)?				u:object_r:tee_data_file:s0
 
 # Misc data
-# phs data
-/data/misc/phs(/.*)?			u:object_r:phsd_data:s0
 # dual wifi
 /data/misc/wifi[0-9]			u:object_r:wifi_data_file:s0
 /data/misc/wifi[0-9]/sockets		u:object_r:wpa_socket:s0
@@ -202,9 +195,6 @@
 # The speed the USB device controller negotiated, which the gadget HAL reports.
 /sys/devices/platform/tegra-udc\.0/udc/tegra-udc\.0/current_speed	u:object_r:sysfs_udc:s0
 
-# cfboost sysfs, for ussrd
-/sys/module/input_cfboost/parameters/boost_freq		u:object_r:sysfs_cfboost:s0
-/sys/module/input_cfboost/parameters/boost_gpu		u:object_r:sysfs_cfboost:s0
 # phs sysfs
 /sys/devices/virtual/misc/tegra-throughput/fps			u:object_r:sysfs_throughput:s0
 /sys/devices/virtual/misc/tegra-throughput/framecount		u:object_r:sysfs_throughput:s0

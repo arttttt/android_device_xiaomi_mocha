@@ -265,12 +265,9 @@ PRODUCT_PACKAGES += \
     init.tn8.rc \
     init.tn8.usb.rc \
     init.tn8_common.rc \
-    init.ussrd.rc \
     power.tn8.rc \
     power.mocha.rc \
-    ueventd.tn8.rc \
-    ussrd.conf \
-    ussr_setup
+    ueventd.tn8.rc
     
 # System properties
 -include $(LOCAL_PATH)/system_prop.mk

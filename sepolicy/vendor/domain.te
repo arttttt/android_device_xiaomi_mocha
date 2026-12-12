@@ -19,7 +19,6 @@ r_dir_file({
   hal_graphics_composer_server
   hal_camera_default
   mediacodec
-  ussrd
 }, sysfs_tegra_info)
 
 # nvmap gives each process that opens it a file under handles_by_pid, made by
