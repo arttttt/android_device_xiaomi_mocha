@@ -157,7 +157,8 @@ EOF
 #   3. aports/ copied over it;
 #   4. the kernel build's output in the kernel package, the modules
 #      directory as modules.tar: abuild unpacks a .tar source by itself.
-#      build and source in it point into the tree, and stay out.
+#      build and source in it point into the tree, and stay out;
+#   5. Android's headers, extracted from the tree, in android-headers.
 # Its origin is upstream's URL, with origin/main at the pin: pmbootstrap
 # finds its remote by that URL and reads channels.cfg from <remote>/main,
 # so the channels are the pin's, and nothing is fetched.
@@ -210,6 +211,22 @@ act_aports() {
             -C "$mods" "$release" \
         || return 1
     echo "  $dst, kernel $(cat "$pkg/kernel.release")"
+
+    # Android's headers for libhybris, extracted from this tree by its own
+    # script (see aports/hybris/android-headers). The checksum is filled in
+    # here, where the tarball is made.
+    local hdr="$dst/hybris/android-headers" ex sum
+    ex="$(pmos_work)/android-headers"
+    rm -rf "$ex" || return 1
+    sh "$TOP/vendor/halium/libhybris/utils/extract-headers.sh" \
+        -p /usr/include/android "$TOP" "$ex" >/dev/null || return 1
+    tar -cf "$hdr/android-headers.tar" -C "$(dirname "$ex")" android-headers \
+        || return 1
+    sum="$(sha512sum "$hdr/android-headers.tar" | cut -d' ' -f1)" || return 1
+    sed -i "s/^sha512sums=\"\"\$/sha512sums=\"$sum  android-headers.tar\"/" \
+        "$hdr/APKBUILD" || return 1
+    echo "  android-headers $(awk '/ANDROID_VERSION_MAJOR/ {print $3}' \
+        "$ex/android-version.h")"
 }
 
 # boot.img and the rootfs image land in <work>/out as plain files.

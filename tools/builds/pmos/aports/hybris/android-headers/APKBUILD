@@ -1,0 +1,24 @@
+# Android 12's headers, for building libhybris, from the Halium 12.0 tree:
+# tools/builds/pmos/build.sh runs the tree's utils/extract-headers.sh
+# (vendor/halium/libhybris, which patches/vendor/halium/libhybris brings up
+# to 12) into android-headers.tar next to this file and fills in
+# sha512sums before pmbootstrap packs it.
+pkgname=android-headers
+pkgver=12.0.0
+pkgrel=0
+pkgdesc="Android 12 headers for libhybris, from the Halium 12.0 tree"
+url="https://github.com/Halium/android"
+arch="noarch"
+license="Apache-2.0"
+options="!check"
+source="android-headers.tar"
+
+package() {
+	mkdir -p "$pkgdir"/usr/include "$pkgdir"/usr/lib/pkgconfig
+	cp -R "$srcdir"/android-headers "$pkgdir"/usr/include/android
+	mv "$pkgdir"/usr/include/android/android-headers.pc \
+		"$pkgdir"/usr/lib/pkgconfig/
+}
+
+# Filled in by tools/builds/pmos/build.sh.
+sha512sums=""

@@ -19,8 +19,9 @@ manifest pins pmaports and pmbootstrap.
 
 `aports` makes the working pmaports anew each time. It starts from the
 pinned commit, applies the patches as commits, copies our packages over the
-result and puts the kernel build's output into
-`linux-xiaomi-mocha-downstream`. Its `origin` is upstream's URL with
+result, puts the kernel build's output into
+`linux-xiaomi-mocha-downstream` and Android's headers into
+`android-headers`. Its `origin` is upstream's URL with
 `origin/main` at the pin: pmbootstrap finds its pmaports remote by URL and
 reads `channels.cfg` from that branch. Nothing is fetched.
 
@@ -42,6 +43,10 @@ reads `channels.cfg` from that branch. Nothing is fetched.
   init without `CLONE_PIDFD`, as LXC does on arm64: the kernel carries
   `CLONE_PIDFD` as Linux 5.2 added it, and its legacy clone refuses
   LXC's pidfd argument. The patch goes once the kernel has clone3.
+- `hybris/android-headers` is Android 12's headers for building libhybris,
+  extracted from the tree by `aports` with the tree's own
+  `vendor/halium/libhybris/utils/extract-headers.sh`, which
+  `patches/vendor/halium/libhybris` brings up to 12's layout.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's
