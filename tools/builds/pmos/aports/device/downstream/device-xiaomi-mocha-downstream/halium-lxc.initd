@@ -3,8 +3,11 @@
 
 description="Android, in the Halium container"
 
+# Before the session: Phosh's compositor shows its outputs through
+# Android's composer.
 depend() {
 	need localmount
+	before greetd
 }
 
 start() {
