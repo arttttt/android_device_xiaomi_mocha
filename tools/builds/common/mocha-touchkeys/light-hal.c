@@ -39,10 +39,9 @@ struct light_hal *light_hal_new(void)
 
 /*
  * Everything let go, the service manager too: after a failure the next
- * call starts over from a new one. A service manager that has died does
- * not come back to life here, since libgbinder would bring it back from
- * GLib's main loop, which nothing runs; and letting it go frees what it
- * kept for autorelease.
+ * call starts over from a new one, rather than counting on libgbinder to
+ * bring one that died back to life, which it would do from GLib's main
+ * context in its own time. What it kept for autorelease goes with it.
  */
 static void disconnect(struct light_hal *hal)
 {
