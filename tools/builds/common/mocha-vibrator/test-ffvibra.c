@@ -198,6 +198,19 @@ static void test_erase(void)
 	is_nothing(ffvibra_play(&v, 0, 1, 20));
 }
 
+/* Uploaded again while it plays: that play goes on, the next is the new */
+static void test_upload_playing(void)
+{
+	struct ffvibra v = loaded(rumble(0, 0xffff, 0, 1000, 0));
+	struct ff_effect weaker = rumble(0, 0x8000, 0, 500, 0);
+
+	is(ffvibra_play(&v, 0, 1, 0), FFVIBRA_ON, 1000, 255);
+	assert(ffvibra_upload(&v, &weaker) == 0);
+	assert(ffvibra_timeout(&v, 100) == 900);
+	is_nothing(ffvibra_tick(&v, 1000));
+	is(ffvibra_play(&v, 0, 1, 2000), FFVIBRA_ON, 500, 128);
+}
+
 /* Played again without being uploaded again, as feedbackd's rumbles are */
 static void test_replay(void)
 {
@@ -277,6 +290,7 @@ int main(void)
 	test_stop_waiting();
 	test_stop_playing();
 	test_erase();
+	test_upload_playing();
 	test_replay();
 	test_count();
 	test_last_played();

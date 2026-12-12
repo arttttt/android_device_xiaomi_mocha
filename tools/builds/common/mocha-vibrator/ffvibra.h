@@ -67,7 +67,11 @@ struct ffvibra_action {
 
 void ffvibra_init(struct ffvibra *vibra);
 
-/* An effect uploaded: 0, or -EINVAL for one a vibrator cannot play */
+/*
+ * An effect uploaded: 0, or -EINVAL for one a vibrator cannot play. One
+ * uploaded again changes no play already begun, nor a delay being waited
+ * out: it counts from its next play.
+ */
 int ffvibra_upload(struct ffvibra *vibra, const struct ff_effect *effect);
 
 /* An effect erased; stopped first if it plays */
