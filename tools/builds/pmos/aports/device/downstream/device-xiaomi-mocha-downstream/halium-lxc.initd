@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# The Halium container: Android 12 from the APP partition, in LXC.
+
+description="Android, in the Halium container"
+
+depend() {
+	need localmount
+}
+
+start() {
+	ebegin "Starting the Android container"
+	# From the root cgroup: see lxc.cgroup.relative in the config.
+	echo $$ > /sys/fs/cgroup/cgroup.procs
+	lxc-start -n android -d && lxc-wait -n android -s RUNNING -t 30
+	eend $?
+}
+
+# Android's own shutdown, as Droidian's lxc-android does it: init powers
+# off, which in a PID namespace ends the container (the kernel's
+# reboot_pid_ns). lxc-stop's SIGPWR does nothing to Android's init, so
+# killing it is left for when the shutdown does not finish.
+stop() {
+	ebegin "Stopping the Android container"
+	lxc-attach -n android --clear-env -- \
+		/system/bin/setprop sys.powerctl shutdown 2>/dev/null
+	lxc-wait -n android -s STOPPED -t 30 || lxc-stop -n android -k
+	eend $?
+}
+
+status() {
+	lxc-info -n android -s
+}

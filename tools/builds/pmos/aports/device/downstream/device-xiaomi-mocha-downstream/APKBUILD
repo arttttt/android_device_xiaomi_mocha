@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=5
+pkgrel=6
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -15,7 +15,7 @@ depends="
 	postmarketos-base
 	"
 makedepends="devicepkg-dev"
-subpackages="$pkgname-openrc $pkgname-debug:debug"
+subpackages="$pkgname-openrc $pkgname-debug:debug $pkgname-halium:halium"
 source="
 	deviceinfo
 	initfs-hook.sh
@@ -25,6 +25,9 @@ source="
 	debug-initfs-cleanup-hook.sh
 	debug-telnetd.initd
 	debug-rc.conf
+	halium-lxc.config
+	halium-lxc-pre-start.sh
+	halium-lxc.initd
 	"
 
 build() {
@@ -71,6 +74,23 @@ debug() {
 		"$subpkgdir"/etc/rc.conf.d/$subpkgname.conf
 }
 
+# The Halium 12.0 container: Android, from a Halium system image flashed
+# into APP, run in LXC by the lxc-android service. Nothing depends on it:
+# with LineageOS in APP the container must not start.
+halium() {
+	pkgdesc="$pkgdesc: the Halium Android container"
+	depends="lxc>=9999.6.0.5 openrc"
+	install="$subpkgname.post-install $subpkgname.pre-deinstall"
+
+	install -Dm644 "$srcdir"/halium-lxc.config \
+		"$subpkgdir"/var/lib/lxc/android/config
+	install -Dm755 "$srcdir"/halium-lxc-pre-start.sh \
+		"$subpkgdir"/var/lib/lxc/android/pre-start.sh
+	install -dm755 "$subpkgdir"/var/lib/lxc/android/rootfs
+	install -Dm755 "$srcdir"/halium-lxc.initd \
+		"$subpkgdir"/etc/init.d/lxc-android
+}
+
 sha512sums="
 6ff42bd212dbcc64b027f78adb77ec5eb35659a0cb13cd260282de6e31ae8faa1068ba853a60d96f9a17c17f0fda36397bcc5ec4d97f25c990e6b6118faa7e7b  deviceinfo
 880f1c3fc26670e3dc8b243facdac4c9002799fd6f75a2099c28485204077a78a5ff282a85a77f7d5af845f04b0f6c1fc3dab12d90af80d6a6f866a3f4601959  initfs-hook.sh
@@ -80,4 +100,7 @@ a7951688116eb4dba9d293aaaec9be6e8b96cea375f662286a6b67279b5bdec9e552bf99690034ff
 94dc189918ebb09703243ef7caf45ed1b338c2105e44726a8da667eb7b54045b0fcc8a8fd5caae648f450cf1019735acadee2fe6084a62f822cf33e7fd95c763  debug-initfs-cleanup-hook.sh
 c54e3216b64eef0cea619268befee9fa5a3223e5690dc2a2d992edc606776a481f8550c8196388fccead50fb3d6fb2dde6c06698bf923512429aabdcf3d138e5  debug-telnetd.initd
 07bfe12299f8e82ccfbe4cf20ba66494c78ec40e5304f14f6c14f095e4a667bcde26d1164c76c47c948c7e3826810a77dd979bf7fcaa9303bfc221717a051b69  debug-rc.conf
+949866bb8121f16a027a76d914db1cade72bd7658b72561d6cd4f983635845bf3487e779947d1b74094b05763e301e842dc05ec2980fdda58ee61cf488c18e32  halium-lxc.config
+0ab534cf3326ed15068208d90939d5c31f802465bf54314c405fbf0eb40e1f24e8c35c95938f99625f90422c3c5caadcc7bb0016d410e24ccc172d9124c3ce14  halium-lxc-pre-start.sh
+c310c0b745f1f5058b4e430ce38dd680840c92e7a5fdd36e6a3b401bb3443aea49d6009ddfa0598b65a4fa9eb6027863857fdf19d16621ed56042fdccc57ea88  halium-lxc.initd
 "

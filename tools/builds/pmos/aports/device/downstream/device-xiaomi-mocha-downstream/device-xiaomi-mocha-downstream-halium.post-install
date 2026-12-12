@@ -1,0 +1,3 @@
+#!/bin/sh
+rc-update -q add lxc-android default
+exit 0
