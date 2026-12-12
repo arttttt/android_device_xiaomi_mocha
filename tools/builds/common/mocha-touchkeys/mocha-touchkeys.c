@@ -21,6 +21,7 @@
  * screen goes back to whoever has it open. When the touch screen goes
  * away, this waits for it to come back.
  */
+#define _GNU_SOURCE	/* ppoll() */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -55,6 +56,13 @@
 
 static volatile sig_atomic_t stopping;
 
+/*
+ * The mask to wait in. SIGTERM and SIGINT are blocked all the time but
+ * while this waits, with ppoll(), which takes them as it starts to: one
+ * that comes between a look at stopping and the wait ends the wait.
+ */
+static sigset_t waiting;
+
 static void stop(int sig)
 {
 	(void)sig;
@@ -67,6 +75,15 @@ static uint64_t now_ms(void)
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+static struct timespec *ms_to_timespec(int ms, struct timespec *ts)
+{
+	if (ms < 0)
+		return NULL;
+	ts->tv_sec = ms / 1000;
+	ts->tv_nsec = (long)(ms % 1000) * 1000000;
+	return ts;
 }
 
 static uint64_t ms_of(const struct input_event *ev)
@@ -217,9 +234,10 @@ static int run(struct service *s)
 
 	while (!stopping) {
 		uint64_t now = now_ms();
+		struct timespec ts;
 		int timeout = sooner(touchkeys_timeout(&s->keys, now),
 				     buttonlight_timeout(&s->light, now));
-		int n = poll(&pfd, 1, timeout);
+		int n = ppoll(&pfd, 1, ms_to_timespec(timeout, &ts), &waiting);
 
 		if (n < 0) {
 			if (errno == EINTR)
@@ -291,8 +309,14 @@ int main(void)
 	struct light_worker *light_worker;
 	struct light_hal *hal;
 	unsigned int retry = 0;
+	sigset_t stop_signals;
 
-	/* no SA_RESTART: poll() and sleep() return at once */
+	sigemptyset(&stop_signals);
+	sigaddset(&stop_signals, SIGTERM);
+	sigaddset(&stop_signals, SIGINT);
+	sigprocmask(SIG_BLOCK, &stop_signals, &waiting);
+	sigdelset(&waiting, SIGTERM);
+	sigdelset(&waiting, SIGINT);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 
@@ -333,7 +357,12 @@ int main(void)
 		retry = retry ? retry * 2 : RETRY_FIRST;
 		if (retry > RETRY_MOST)
 			retry = RETRY_MOST;
-		sleep(retry);
+		if (!stopping) {
+			struct timespec ts = { .tv_sec = retry };
+
+			/* until the time is up, or a signal */
+			ppoll(NULL, 0, &ts, &waiting);
+		}
 	}
 
 	/* a HAL that hangs keeps the worker, and with it the HAL client */
