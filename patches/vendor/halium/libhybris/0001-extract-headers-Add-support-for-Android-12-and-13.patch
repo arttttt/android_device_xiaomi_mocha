@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Matti=20Lehtim=C3=A4ki?= <matti.lehtimaki@jolla.com>
+Date: Sat, 25 Feb 2023 17:57:46 +0200
+Subject: [PATCH] extract-headers: Add support for Android 12 and 13
+
+[mocha: mer-hybris/droid-hal-device d0672576 ("dhd: Add support for
+ Android 12 and 13"), carried over to Halium's copy of the script. Its
+ helpers/extract-headers.sh hunks as they are: liblog's headers from
+ system/logging, where Android 12 moved them, and bionic's
+ android/versioning.h. Its droid-hal-device.inc adds the lines that
+ make 12's and 13's NDK headers build outside bionic to android-config.h
+ after extracting, for 13 and up; they are generated with the file here,
+ and from 12 on: 12's android/hardware_buffer.h already declares with
+ _Nonnull and an unguarded __INTRODUCED_IN.]
+---
+ utils/extract-headers.sh | 33 ++++++++++++++++++++++++++++++---
+ 1 file changed, 30 insertions(+), 3 deletions(-)
+
+diff --git a/utils/extract-headers.sh b/utils/extract-headers.sh
+index 9bd7ec1..0d76485 100755
+--- a/utils/extract-headers.sh
++++ b/utils/extract-headers.sh
+@@ -159,6 +159,20 @@ cat > $HEADER_PATH/android-version.h << EOF
+ #endif
+ EOF
+ 
++# Android 12's NDK headers no longer guard their declarations by API level,
++# and declare them with bionic's availability macros and clang's nullability
++# qualifiers.
++if [ "$MAJOR" -ge 12 ]; then
++    BIONIC_COMPAT="
++/* For Android 12+ */
++#define __BIONIC_VERSIONER
++#define _Nonnull
++#define _Nullable
++
++#include <android/versioning.h>
++"
++fi
++
+ cat > $HEADER_PATH/android-config.h << EOF
+ #ifndef HYBRIS_CONFIG_H_
+ #define HYBRIS_CONFIG_H_
+@@ -184,7 +198,7 @@ cat > $HEADER_PATH/android-config.h << EOF
+ #include <android-version.h>
+ 
+ /* CONFIG GOES HERE */
+-
++${BIONIC_COMPAT}
+ #endif
+ EOF
+ 
+@@ -209,8 +223,17 @@ extract_headers_to hardware_legacy \
+ extract_headers_to cutils \
+     system/core/include/cutils
+ 
+-extract_headers_to log \
+-    system/core/include/log
++!(check_header_exists system/logging/liblog/include/log/log.h) && \
++    extract_headers_to log \
++        system/core/include/log
++
++check_header_exists system/logging/liblog/include/log/log.h && \
++    extract_headers_to log \
++        system/logging/liblog/include/log
++
++check_header_exists system/logging/liblog/include/android/log.h && \
++    extract_headers_to android \
++        system/logging/liblog/include/android
+ 
+ extract_headers_to system \
+     system/core/include/system
+@@ -222,6 +245,10 @@ check_header_exists system/media/audio/include/system/audio.h && \
+ extract_headers_to android \
+     system/core/include/android
+ 
++check_header_exists bionic/libc/include/android/versioning.h && \
++    extract_headers_to android \
++        bionic/libc/include/android/versioning.h
++
+ check_header_exists bionic/libc/kernel/common/linux/sync.h && \
+     extract_headers_to linux \
+         bionic/libc/kernel/common/linux/sync.h \
