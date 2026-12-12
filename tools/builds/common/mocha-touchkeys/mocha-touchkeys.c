@@ -40,7 +40,10 @@
 #include "light-worker.h"
 #include "touchkeys.h"
 
-/* Seconds between looks for the touch screen, doubling up to the most */
+/*
+ * Seconds between looks for the touch screen, doubling up to the most; the
+ * first of them also after the touch screen or the copy failed.
+ */
 #define RETRY_FIRST 2
 #define RETRY_MOST 60
 
@@ -312,11 +315,16 @@ int main(void)
 
 			libevdev_free(dev);
 			close(fd);
-			if (rc >= 0) {
-				/* it ran: when it went away, look again now */
-				retry = 0;
+			if (rc == 0)
 				continue;
-			}
+			/*
+			 * It ran and failed: looked for again after the
+			 * first wait, not at once, so that a failure that
+			 * stays does not grab and drop the touch screen
+			 * over and over.
+			 */
+			if (rc > 0)
+				retry = 0;
 		} else if (retry == 0) {
 			fprintf(stderr, "no %s in /dev/input, waiting\n",
 				TOUCHKEYS_DEVICE);
