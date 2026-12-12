@@ -4,10 +4,13 @@
 description="Android, in the Halium container"
 
 # Before the session: Phosh's compositor shows its outputs through
-# Android's composer.
+# Android's composer. Before backlight, which then saves the brightness
+# before this stops: Android's init powering off turns the backlight off
+# (TurnOffBacklight, blank_screen through the lights HAL), and backlight
+# would save that 0 and restore it at the next boot.
 depend() {
 	need localmount
-	before greetd
+	before greetd backlight
 }
 
 start() {

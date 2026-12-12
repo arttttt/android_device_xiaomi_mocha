@@ -187,7 +187,9 @@ been run; `pmbootstrap zap -a` works before `aports` as well.
 
 The UI is Phosh, started as postmarketOS starts it: greetd, the phrog
 greeter, then phosh-session. Every image has the Halium subpackage as well,
-the Android container whose composer phoc shows its outputs through.
+the Android container whose composer phoc shows its outputs through. The
+container stops after OpenRC's backlight has saved the brightness: Android
+powering off turns the backlight off, and backlight would save that 0.
 `image` leaves `boot.img` and `xiaomi-mocha-downstream.img` in
 `<work>/out`.
 
