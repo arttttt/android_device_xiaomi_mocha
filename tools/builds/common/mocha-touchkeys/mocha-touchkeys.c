@@ -13,6 +13,10 @@
  * (light-worker.c): a HAL that hangs leaves the keys dark, never the touch
  * screen stuck.
  *
+ * Events are timed by the kernel, on CLOCK_MONOTONIC, as the clock the
+ * timeouts are reckoned on: how long menu was held does not depend on when
+ * this got round to reading it.
+ *
  * When this stops, the kernel drops the copy and the grab, and the touch
  * screen goes back to whoever has it open. When the touch screen goes
  * away, this waits for it to come back.
@@ -62,6 +66,12 @@ static uint64_t now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
+static uint64_t ms_of(const struct input_event *ev)
+{
+	return (uint64_t)ev->input_event_sec * 1000 +
+	       (uint64_t)ev->input_event_usec / 1000;
+}
+
 static struct libevdev *open_touch_screen(void)
 {
 	DIR *dir = opendir("/dev/input");
@@ -108,6 +118,8 @@ struct service {
 	struct touchkeys keys;
 	struct buttonlight light;
 	struct light_worker *light_worker;
+	/* events timed by the kernel on CLOCK_MONOTONIC, else on reading */
+	bool event_clock;
 	int write_error;
 };
 
@@ -124,12 +136,13 @@ static void pass_on(void *data, unsigned int type, unsigned int code,
 		s->write_error = rc;
 }
 
-static void handle(struct service *s, const struct input_event *ev,
-		   uint64_t now)
+static void handle(struct service *s, const struct input_event *ev)
 {
-	if (buttonlight_event(&s->light, ev->type, ev->value, now))
+	uint64_t when = s->event_clock ? ms_of(ev) : now_ms();
+
+	touchkeys_event(&s->keys, ev->type, ev->code, ev->value, when);
+	if (buttonlight_event(&s->light, ev->type, ev->value, when))
 		light_worker_want(s->light_worker, true);
-	touchkeys_event(&s->keys, ev->type, ev->code, ev->value, now);
 }
 
 static void tick(struct service *s, uint64_t now)
@@ -181,7 +194,7 @@ static int drain(struct service *s, unsigned int *flags)
 			return -1;
 		}
 
-		handle(s, &ev, now_ms());
+		handle(s, &ev);
 		if (s->write_error) {
 			fprintf(stderr, "uinput: %s\n",
 				strerror(-s->write_error));
@@ -233,6 +246,11 @@ static int serve(struct libevdev *dev, struct light_worker *light_worker)
 {
 	struct service s = { .dev = dev, .light_worker = light_worker };
 	int rc;
+
+	s.event_clock = libevdev_set_clock_id(dev, CLOCK_MONOTONIC) == 0;
+	if (!s.event_clock)
+		fprintf(stderr, "%s: no monotonic event times, timing on reading\n",
+			TOUCHKEYS_DEVICE);
 
 	rc = evcopy_make(dev, create_uinput, &s.copy);
 	if (rc < 0) {
