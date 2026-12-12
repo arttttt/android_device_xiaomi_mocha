@@ -21,7 +21,7 @@ REQUIRED_CMDS_pmbootstrap="docker"
 ACTIONS=(
     "kernel|build the kernel in the halium-12.0 tree"
     "docker|build the image pmbootstrap runs in"
-    "init|(re)write pmbootstrap's config: this device, console UI, OpenRC"
+    "init|(re)write pmbootstrap's config: this device, Phosh UI, OpenRC"
     "aports|assemble the working pmaports"
     "image|aports, kernel package, install: boot.img and the rootfs image"
     "full|kernel, docker, init, image"
@@ -32,6 +32,9 @@ PMOS_CODENAME="xiaomi-mocha-downstream"
 PMOS_KERNEL_PKG="linux-$PMOS_CODENAME"
 # Added to the image with PMOS_DEBUG=yes; aports/ has it.
 PMOS_DEBUG_PKG="device-$PMOS_CODENAME-debug"
+# Added to every image: Phosh's compositor shows its outputs through the
+# Halium container's composer. aports/ has it.
+PMOS_HALIUM_PKG="device-$PMOS_CODENAME-halium"
 PMOS_IMAGE_TAG="mocha-pmbootstrap"
 # The pmaports URL pmbootstrap looks for among the remotes of its pmaports
 # (git_repos in pmb/config): without a remote of that URL it runs no
@@ -134,7 +137,7 @@ from pmb.core.config import Config, ServiceManagerConfig
 config = Config()
 config.aports = Path("/work/pmaports")
 config.device = sys.argv[1]
-config.ui = "console"
+config.ui = "phosh"
 config.service_manager = ServiceManagerConfig.OPENRC
 
 config.work.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -365,15 +368,15 @@ act_aports() {
 act_image() {
     need_tree && need_docker && need_loop || return 1
     act_aports || return 1
-    local out add=()
+    local out add="$PMOS_HALIUM_PKG"
     out="$(pmos_work)/out"
     if [ "$PMOS_DEBUG" = yes ]; then
-        add=(--add "$PMOS_DEBUG_PKG")
+        add="$add,$PMOS_DEBUG_PKG"
     fi
     pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
     pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
     pmb -y install --zap --single-partition --no-firewall \
-        --password "$PMOS_PASSWORD" "${add[@]}" || return 1
+        --password "$PMOS_PASSWORD" --add "$add" || return 1
     rm -rf "$out" || return 1
     mkdir -p "$out" || return 1
     # shellcheck disable=SC2016 # expanded by the container's shell

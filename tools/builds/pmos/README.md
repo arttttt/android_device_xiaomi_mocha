@@ -172,13 +172,14 @@ $T/build_os.sh pmos full         # kernel, docker, init, image
 ```
 
 or step by step: `kernel`, `docker` (after the Dockerfile changes), `init`
-(writes pmbootstrap's config: this device, console UI, OpenRC, the working
+(writes pmbootstrap's config: this device, Phosh UI, OpenRC, the working
 pmaports), `image`. `pmbootstrap <args>` runs anything else in the
 container, once `init` has been run; `pmbootstrap zap -a` works before
 `aports` as well.
 
-The console UI is on purpose for now: it shows whether the kernel, the
-initramfs and the root filesystem work before any desktop is involved.
+The UI is Phosh, started as postmarketOS starts it: greetd, the phrog
+greeter, then phosh-session. Every image has the Halium subpackage as well,
+the Android container whose composer phoc shows its outputs through.
 `image` leaves `boot.img` and `xiaomi-mocha-downstream.img` in
 `<work>/out`.
 

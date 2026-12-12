@@ -859,14 +859,17 @@ if [ -d /sys/module/loop ]; then
     contains "image: the root filesystem right on userdata, no loop in the initramfs" \
         "--single-partition"
     contains "image: no firewall, which the kernel cannot run" "--no-firewall"
-    contains "image, PMOS_DEBUG=yes: the debug package added" \
-        "device-xiaomi-mocha-downstream-debug"
+    contains "image: the Halium container added, whose composer Phosh's phoc draws through" \
+        "device-xiaomi-mocha-downstream-halium"
+    contains "image, PMOS_DEBUG=yes: the debug package added, in the same --add" \
+        "device-xiaomi-mocha-downstream-halium,device-xiaomi-mocha-downstream-debug"
     sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=no|' "$CONF"
     rm -f "$SCRATCH/docker.log"
     expect "image, PMOS_DEBUG=no: runs" 0 "$TOOLS/build_os.sh" pmos image
     out="$(pmb_run install)"
     check "image, PMOS_DEBUG=no: no debug package" lacks "device-xiaomi-mocha-downstream-debug"
-    check "image, PMOS_DEBUG=no: nothing added at all" lacks "--add"
+    contains "image, PMOS_DEBUG=no: the Halium container still added" \
+        "device-xiaomi-mocha-downstream-halium"
     sed -i.orig 's|^PMOS_DEBUG=.*|PMOS_DEBUG=yes|' "$CONF"
 else
     echo "skip image: no loop driver loaded on this host"

@@ -77,8 +77,9 @@ debug() {
 }
 
 # The Halium 12.0 container: Android, from a Halium system image flashed
-# into APP, run in LXC by the lxc-android service. Nothing depends on it:
-# with LineageOS in APP the container must not start. The container's
+# into APP, run in LXC by the lxc-android service. Nothing depends on it,
+# for with LineageOS in APP the container must not start; build.sh's image
+# adds it, for Phosh. The container's
 # config and pre-start script are any system's, tools/builds/common/
 # halium-lxc, which build_os.sh pmos aports packs as halium-lxc.tar; the
 # OpenRC service is postmarketOS's, and starts before the session's
