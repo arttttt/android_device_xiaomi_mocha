@@ -1,13 +1,17 @@
 #!/sbin/openrc-run
 # The touch keys below the Mi Pad's screen: mocha-touchkeys passes the touch
-# screen on through a copy of it, with KEY_HOMEPAGE for the home key.
+# screen on through a copy of it, with the keys as Android has them, and
+# lights the keys through Android's light HAL.
 
 description="The touch keys below the screen"
 
 supervisor=supervise-daemon
 command=/usr/bin/mocha-touchkeys
 error_log=/var/log/mocha-touchkeys.log
+# It waits for the touch screen itself; a crash is all there is to restart
+# it for, as often as it takes.
 respawn_delay=2
+respawn_max=0
 
 depend() {
 	need dev

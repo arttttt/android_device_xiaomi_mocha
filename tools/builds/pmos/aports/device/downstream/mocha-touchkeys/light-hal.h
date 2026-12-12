@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef LIGHT_HAL_H
+#define LIGHT_HAL_H
+
+#include <stdbool.h>
+
+/*
+ * Android's light HAL (android.hardware.light@2.0::ILight), in the
+ * Android container, reached over hwbinder with libgbinder. It is looked up
+ * when first used, and again after a call fails: the container may come up
+ * after this, or be restarted.
+ */
+struct light_hal;
+
+struct light_hal *light_hal_new(void);
+void light_hal_free(struct light_hal *hal);
+
+/* The touch keys' backlight (Type::BUTTONS) on or off */
+bool light_hal_set_buttons(struct light_hal *hal, bool on);
+
+#endif

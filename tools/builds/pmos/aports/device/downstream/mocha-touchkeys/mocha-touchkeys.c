@@ -1,39 +1,64 @@
 // SPDX-License-Identifier: MIT
 /*
- * mocha-touchkeys: the touch keys below the Mi Pad's screen, on Linux.
+ * mocha-touchkeys: the touch keys below the Mi Pad's screen, on Linux, as
+ * Android has them.
  *
  * The touch screen reports them as KEY_MENU, KEY_HOME and KEY_BACK
- * (atmel,key-codes in the device tree). To Linux KEY_HOME is a keyboard's
- * Home key, which neither phoc nor Phosh takes for the home key. The driver
- * has no keymap to change the code through (EVIOCSKEYCODE fails), so this
- * takes the touch screen for itself (EVIOCGRAB) and passes all of it on,
- * through a copy made with uinput: the touches as they come, and KEY_HOME
- * as KEY_HOMEPAGE (touchkeys.c).
+ * (atmel,key-codes in the device tree), and its driver has no keymap to
+ * change a code through (EVIOCSKEYCODE fails). So this takes the touch
+ * screen for itself (EVIOCGRAB) and passes all of it on through a copy
+ * made with uinput: the touches as they come, and the keys as touchkeys.c
+ * makes them. It lights the keys as buttonlight.c says, through Android's
+ * light HAL (light-hal.c).
  *
  * When this stops, the kernel drops the copy and the grab, and the touch
- * screen goes back to whoever has it open.
+ * screen goes back to whoever has it open. When the touch screen goes
+ * away, this waits for it to come back.
  */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <libevdev/libevdev.h>
 #include <libevdev/libevdev-uinput.h>
 
+#include "buttonlight.h"
+#include "light-hal.h"
 #include "touchkeys.h"
+
+/* Seconds between looks for the touch screen, doubling up to the most */
+#define RETRY_FIRST 2
+#define RETRY_MOST 60
+
+static volatile sig_atomic_t stopping;
+
+static void stop(int sig)
+{
+	(void)sig;
+	stopping = 1;
+}
+
+static uint64_t now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
 
 static struct libevdev *open_touch_screen(void)
 {
 	DIR *dir = opendir("/dev/input");
 	struct dirent *entry;
 
-	if (!dir) {
-		perror("/dev/input");
+	if (!dir)
 		return NULL;
-	}
 
 	while ((entry = readdir(dir))) {
 		struct libevdev *dev;
@@ -43,7 +68,7 @@ static struct libevdev *open_touch_screen(void)
 		if (strncmp(entry->d_name, "event", 5) != 0)
 			continue;
 		snprintf(path, sizeof(path), "/dev/input/%s", entry->d_name);
-		fd = open(path, O_RDONLY | O_CLOEXEC);
+		fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 		if (fd < 0)
 			continue;
 		if (libevdev_new_from_fd(fd, &dev) == 0) {
@@ -57,25 +82,26 @@ static struct libevdev *open_touch_screen(void)
 	}
 
 	closedir(dir);
-	fprintf(stderr, "no %s in /dev/input\n", TOUCHKEYS_DEVICE);
 	return NULL;
 }
 
 /*
- * The copy: what the touch screen reports, under a name of its own, with the
- * home key's code in place of KEY_HOME. The copy is made from libevdev's view
- * of the device, so KEY_HOME is left out of that view only while the copy is
- * made: libevdev drops the events of a code its view does not have.
+ * The copy: what the touch screen reports, under a name of its own, with
+ * touchkeys' codes in place of KEY_HOME. The copy is made from libevdev's
+ * view of the device, so KEY_HOME is left out of that view only while the
+ * copy is made: libevdev drops the events of a code its view does not have.
  */
 static struct libevdev_uinput *make_copy(struct libevdev *dev)
 {
-	unsigned int home = touchkeys_code(EV_KEY, KEY_HOME);
 	struct libevdev_uinput *copy;
+	unsigned int i;
 	int rc;
 
 	libevdev_set_name(dev, TOUCHKEYS_DEVICE " (mocha-touchkeys)");
 	libevdev_disable_event_code(dev, EV_KEY, KEY_HOME);
-	libevdev_enable_event_code(dev, EV_KEY, home, NULL);
+	for (i = 0; i < touchkeys_n_added_codes; i++)
+		libevdev_enable_event_code(dev, EV_KEY,
+					   touchkeys_added_codes[i], NULL);
 
 	rc = libevdev_uinput_create_from_device(dev, LIBEVDEV_UINPUT_OPEN_MANAGED,
 						&copy);
@@ -89,70 +115,201 @@ static struct libevdev_uinput *make_copy(struct libevdev *dev)
 	return copy;
 }
 
-static int pass_on(struct libevdev_uinput *copy, const struct input_event *ev)
+struct service {
+	struct libevdev *dev;
+	struct libevdev_uinput *copy;
+	struct touchkeys keys;
+	struct buttonlight light;
+	struct light_hal *hal;
+	int write_error;
+};
+
+static void pass_on(void *data, unsigned int type, unsigned int code,
+		    int value)
 {
-	return libevdev_uinput_write_event(copy, ev->type,
-					   touchkeys_code(ev->type, ev->code),
-					   ev->value);
+	struct service *s = data;
+	int rc;
+
+	if (s->write_error)
+		return;
+	rc = libevdev_uinput_write_event(s->copy, type, code, value);
+	if (rc < 0)
+		s->write_error = rc;
+}
+
+static void handle(struct service *s, const struct input_event *ev,
+		   uint64_t now)
+{
+	if (buttonlight_event(&s->light, ev->type, ev->value, now))
+		light_hal_set_buttons(s->hal, true);
+	touchkeys_event(&s->keys, ev->type, ev->code, ev->value, now);
+}
+
+static void tick(struct service *s, uint64_t now)
+{
+	touchkeys_tick(&s->keys, now);
+	if (buttonlight_tick(&s->light, now))
+		light_hal_set_buttons(s->hal, false);
+}
+
+/* The sooner of two timeouts, where -1 is none */
+static int sooner(int a, int b)
+{
+	if (a < 0)
+		return b;
+	if (b < 0)
+		return a;
+	return a < b ? a : b;
 }
 
 /*
- * Until the touch screen goes away or a write to the copy fails. After a
+ * What the touch screen has, until there is no more of it. After a
  * SYN_DROPPED, libevdev hands out, one by one, the events that bring the
  * device's state up to date: the copy gets those, and not the SYN_DROPPED.
+ * Returns -1 when the touch screen or the copy fails.
  */
-static int run(struct libevdev *dev, struct libevdev_uinput *copy)
+static int drain(struct service *s, unsigned int *flags)
 {
-	const unsigned int as_they_come =
-		LIBEVDEV_READ_FLAG_NORMAL | LIBEVDEV_READ_FLAG_BLOCKING;
-	unsigned int flags = as_they_come;
-
 	for (;;) {
 		struct input_event ev;
-		int rc = libevdev_next_event(dev, flags, &ev);
+		int rc = libevdev_next_event(s->dev, *flags, &ev);
 
-		if (rc == LIBEVDEV_READ_STATUS_SYNC && flags == as_they_come) {
-			/* ev is the SYN_DROPPED */
-			flags = LIBEVDEV_READ_FLAG_SYNC;
-			continue;
+		if (rc == -EAGAIN) {
+			if (*flags == LIBEVDEV_READ_FLAG_SYNC) {
+				/* the state is up to date */
+				*flags = LIBEVDEV_READ_FLAG_NORMAL;
+				continue;
+			}
+			return 0;
 		}
-		if (rc == -EAGAIN && flags == LIBEVDEV_READ_FLAG_SYNC) {
-			/* the state is up to date */
-			flags = as_they_come;
+		if (rc == LIBEVDEV_READ_STATUS_SYNC &&
+		    *flags == LIBEVDEV_READ_FLAG_NORMAL) {
+			/* ev is the SYN_DROPPED */
+			*flags = LIBEVDEV_READ_FLAG_SYNC;
 			continue;
 		}
 		if (rc < 0) {
-			fprintf(stderr, "%s: %s\n", TOUCHKEYS_DEVICE, strerror(-rc));
+			fprintf(stderr, "%s: %s\n", TOUCHKEYS_DEVICE,
+				strerror(-rc));
 			return -1;
 		}
 
-		rc = pass_on(copy, &ev);
-		if (rc < 0) {
-			fprintf(stderr, "uinput: %s\n", strerror(-rc));
+		handle(s, &ev, now_ms());
+		if (s->write_error) {
+			fprintf(stderr, "uinput: %s\n",
+				strerror(-s->write_error));
 			return -1;
 		}
 	}
+}
+
+/* Until asked to stop (0) or the touch screen or the copy fails (-1) */
+static int run(struct service *s)
+{
+	unsigned int flags = LIBEVDEV_READ_FLAG_NORMAL;
+	struct pollfd pfd = {
+		.fd = libevdev_get_fd(s->dev),
+		.events = POLLIN,
+	};
+
+	while (!stopping) {
+		uint64_t now = now_ms();
+		int timeout = sooner(touchkeys_timeout(&s->keys, now),
+				     buttonlight_timeout(&s->light, now));
+		int n = poll(&pfd, 1, timeout);
+
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			perror("poll");
+			return -1;
+		}
+		if (n > 0) {
+			if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+				fprintf(stderr, "%s: gone\n", TOUCHKEYS_DEVICE);
+				return -1;
+			}
+			if (drain(s, &flags) < 0)
+				return -1;
+		}
+		tick(s, now_ms());
+	}
+	return 0;
+}
+
+/*
+ * The touch screen, taken and passed on. Returns 0 when asked to stop, 1
+ * when the touch screen or the copy failed after it ran, -1 when it could
+ * not be taken.
+ */
+static int serve(struct libevdev *dev, struct light_hal *hal)
+{
+	struct service s = { .dev = dev, .hal = hal };
+	int rc;
+
+	s.copy = make_copy(dev);
+	if (!s.copy)
+		return -1;
+
+	rc = libevdev_grab(dev, LIBEVDEV_GRAB);
+	if (rc < 0) {
+		fprintf(stderr, "grab %s: %s\n", TOUCHKEYS_DEVICE,
+			strerror(-rc));
+		libevdev_uinput_destroy(s.copy);
+		return -1;
+	}
+
+	touchkeys_init(&s.keys, pass_on, &s);
+	buttonlight_init(&s.light);
+	fprintf(stderr, "passing %s on\n", TOUCHKEYS_DEVICE);
+
+	rc = run(&s);
+
+	if (s.light.lit)
+		light_hal_set_buttons(hal, false);
+	libevdev_uinput_destroy(s.copy);
+	return rc < 0 ? 1 : 0;
 }
 
 int main(void)
 {
-	struct libevdev_uinput *copy;
-	struct libevdev *dev;
-	int rc;
+	struct sigaction sa = { .sa_handler = stop };
+	struct light_hal *hal;
+	unsigned int retry = 0;
 
-	dev = open_touch_screen();
-	if (!dev)
+	/* no SA_RESTART: poll() and sleep() return at once */
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
+
+	hal = light_hal_new();
+	if (!hal)
 		return 1;
 
-	copy = make_copy(dev);
-	if (!copy)
-		return 1;
+	while (!stopping) {
+		struct libevdev *dev = open_touch_screen();
 
-	rc = libevdev_grab(dev, LIBEVDEV_GRAB);
-	if (rc < 0) {
-		fprintf(stderr, "grab %s: %s\n", TOUCHKEYS_DEVICE, strerror(-rc));
-		return 1;
+		if (dev) {
+			int fd = libevdev_get_fd(dev);
+			int rc = serve(dev, hal);
+
+			libevdev_free(dev);
+			close(fd);
+			if (rc >= 0) {
+				/* it ran: when it went away, look again now */
+				retry = 0;
+				continue;
+			}
+		} else if (retry == 0) {
+			fprintf(stderr, "no %s in /dev/input, waiting\n",
+				TOUCHKEYS_DEVICE);
+		}
+
+		retry = retry ? retry * 2 : RETRY_FIRST;
+		if (retry > RETRY_MOST)
+			retry = RETRY_MOST;
+		sleep(retry);
 	}
 
-	return run(dev, copy) < 0;
+	light_hal_free(hal);
+	return 0;
 }

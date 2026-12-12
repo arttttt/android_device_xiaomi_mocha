@@ -1,37 +1,49 @@
-# The touch keys below the Mi Pad's screen, for Linux: the touch screen
-# reports the home key as KEY_HOME, a keyboard's Home key to Linux, and its
-# driver cannot change the code. mocha-touchkeys passes the touch screen on
-# through a uinput copy with KEY_HOMEPAGE for it; Phosh's overview goes on
-# the home and menu keys.
+# The touch keys below the Mi Pad's screen, for Linux, as Android has them.
+# The touch screen reports them, and its driver cannot change their codes:
+# mocha-touchkeys passes the touch screen on through a uinput copy, home as
+# KEY_HOMEPAGE, a tap on menu as F10 (the app's menu) and a long press as
+# KEY_MENU (Phosh's overview), and lights the keys through Android's light
+# HAL, as LineageOS does.
 pkgname=mocha-touchkeys
 pkgver=1
-pkgrel=1
+pkgrel=2
 pkgdesc="Touch keys of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
-makedepends="libevdev-dev linux-headers"
+makedepends="libevdev-dev libgbinder-dev linux-headers"
 subpackages="$pkgname-openrc"
 source="
 	touchkeys.h
 	touchkeys.c
+	buttonlight.h
+	buttonlight.c
+	light-hal.h
+	light-hal.c
 	mocha-touchkeys.c
 	test-touchkeys.c
+	test-buttonlight.c
 	mocha-touchkeys.initd
 	mocha-touchkeys.gschema.override
 	"
 builddir="$srcdir"
 
 build() {
-	${CC:-cc} $CFLAGS -Wall -Wextra -Werror $(pkg-config --cflags libevdev) \
-		-o mocha-touchkeys mocha-touchkeys.c touchkeys.c \
-		$LDFLAGS $(pkg-config --libs libevdev)
+	local deps="libevdev libgbinder"
+
+	${CC:-cc} $CFLAGS -Wall -Wextra -Werror $(pkg-config --cflags $deps) \
+		-o mocha-touchkeys \
+		mocha-touchkeys.c touchkeys.c buttonlight.c light-hal.c \
+		$LDFLAGS $(pkg-config --libs $deps)
 	${CC:-cc} $CFLAGS -Wall -Wextra -Werror \
 		-o test-touchkeys test-touchkeys.c touchkeys.c $LDFLAGS
+	${CC:-cc} $CFLAGS -Wall -Wextra -Werror \
+		-o test-buttonlight test-buttonlight.c buttonlight.c $LDFLAGS
 }
 
 check() {
 	./test-touchkeys
+	./test-buttonlight
 }
 
 package() {
@@ -52,10 +64,15 @@ openrc() {
 }
 
 sha512sums="
-b8866bb5cde6af8a38e0a62ce0535dd8447808a3879d35bf9f40bb67fe5dcad462595b750928ace7125b41d36f8a593d4e11e5440a49d0142c410cd0796a0628  touchkeys.h
-1fa20530f799cbeb909a6a0a04c42f01a1d27621b121f601908a581d3bbf8867c593d4b9165321bec33e7b137fbe3cd270f7e83b2bc34bd8a082ecca4966b448  touchkeys.c
-56337b471cf401499d636331030a25d1a8fd9341c99b5620e6917540e0a1a838dea88716a54fccf0ade8065f41fdf26b330394d8f0dc76471abdd8afc6e045f9  mocha-touchkeys.c
-2b8a31c768e2522daaa179d389d3eabe425181976eb22bf65066248e6f3399f08f1c1e74f6f57b35d4aaa2bac9c46b7fc37dacbf36a63c5d07f997818564239c  test-touchkeys.c
-d796690dc17cc1d11f993897c91748492678db5e6cbb051b32af0240b8ee6b2ab0698841cef755b0f299419585af351ea55fe9b2b9ed4361524a8721eeb7bdc9  mocha-touchkeys.initd
-e16c3072403d1a29716261318f26ec83b80237a041fd0642c945ca10498fa02b18c86d7b49268deb754ddbc33ec45a4350496097af16ca29027f21656688e2bf  mocha-touchkeys.gschema.override
+742c09486cb089fbb80397e9207c67698475f51ec477cf52d130a44f293672a6bbffa863d1bfc55109e3b00d2b9fc976b2b68148e61f6e3d8164dfc7635ee04b  touchkeys.h
+ddec7a4deba301f6a40fb7d90e178a9ba4849663d98419b8ff82a58d35ea7e020da07866c6d80d604e95e55f69add3b1691074a09057953855d0b9c8208057f2  touchkeys.c
+79876eeaa991b6d9adf0eaf885e94d5fb61f6f7466a52695c1cb188000bf3f4f4d40b3f1c2ee3f5308846614fa47eef3e7d0289f9177a04cafa58bd2be14b13a  buttonlight.h
+d062cf4dcfd4b4729307b90f6c0d628ccc89d2e609b474f953b3313460383fe83c1892302dc7d0fb2992206b8bf39e542b41a57907ed5a51f05a964d42d68011  buttonlight.c
+67f093346e924f6ecc60d01772e609789d05989542a12a87cdfe4f59c6231701e536e5477b11d41110ad16c2fd8988ef973870fa62d95e3ca7ff954989c4a23f  light-hal.h
+8f750854686ccf881bcfe5a04b8146c1269ec6d399d71b25950e3c412b9828fec4ef53b4fbea5177fb23fe9a11cbb6e8f5ab79840beb43a27dac842b3c1ae9eb  light-hal.c
+96886fbac224839453b50aa33a6c700dde6c597cc6ed1272eae4e2dbedc933c7433ffe09d962cb761c334c7281f9519cb66d1236902c03d66f4d56a27a767e38  mocha-touchkeys.c
+fab49e643649d9dfb5d81204adf18ff6d17a71448cf178fb72214a3c608fc69f7b931631cee15021a14807bc2e6ed1f4b61a8e1e9f304c06765310800c15768b  test-touchkeys.c
+1e84731c666e556fae1e14ab79b0f1b1d2c8682db6fdfcbd411005f3cf1bc7cc553bc3e0a47d5d8d4bd7218f48600bb26400281dc201160826f3d5b0dae7cbee  test-buttonlight.c
+a6aed1ec856bf4103c28a83c5aca647a73002ce5b0025b43ba6ae8ec4ccbc9922834047ab4a23a165917be6f2e8eb3aea2140ac9372dab9ec453da0b5de1f549  mocha-touchkeys.initd
+3f87321294ba9f9d52b83a0d7ba38245f4b068c97f7aaa713e7991bb52abdbe5905607a41a508c3511c6a300b3f45506de52a16aa9d151476db72beec71915a9  mocha-touchkeys.gschema.override
 "
