@@ -20,6 +20,25 @@ if ! mountpoint -q /apex; then
     mount -t tmpfs -o mode=0755,nodev,nosuid tmpfs /apex
 fi
 
+# Android's libraries where libhybris on the Linux side looks for them, the
+# paths of its linker's default: /system, /vendor (mocha's is in system;
+# Droidian's mount-android.sh mounts a vendor partition there too), and the
+# runtime APEX, where Android 12 keeps bionic. The APEX is bound before the
+# container starts, so the /apex rbind takes it in; Android's init binds
+# the same directory over it again (MountDir,
+# system/core/init/mount_namespace.cpp).
+mkdir -p /system /vendor /apex/com.android.runtime
+if ! mountpoint -q /system; then
+    mount --bind "$LXC_ROOTFS_PATH/system" /system
+fi
+if ! mountpoint -q /vendor; then
+    mount --bind "$LXC_ROOTFS_PATH/system/vendor" /vendor
+fi
+if ! mountpoint -q /apex/com.android.runtime; then
+    mount --bind "$LXC_ROOTFS_PATH/system/apex/com.android.runtime" \
+        /apex/com.android.runtime
+fi
+
 if [ ! -e /dev/binderfs/binder ]; then
     mkdir -p /dev/binderfs
     mount -t binder binder /dev/binderfs -o stats=global
