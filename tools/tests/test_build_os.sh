@@ -556,6 +556,31 @@ check "debug service: telnet asks for a login, not a shell" \
 check "debug service: after /dev/pts is there" grep -qx $'\tneed devfs' "$DP/debug-telnetd.initd"
 check "debug OpenRC: the boot logged" grep -qx 'rc_logger="YES"' "$DP/debug-rc.conf"
 
+# The tablet's package: NetworkManager's WiFi settings for bcmdhd, read
+# after postmarketOS's 50-random-mac.conf, whose random MAC per scan they
+# turn off. devicepkg_package is devicepkg-dev's, not tested here.
+MAIN="$SCRATCH/main"
+# shellcheck disable=SC2329 # the APKBUILD's to call
+devicepkg_package() { :; }
+main_pkg() {
+    startdir="$DP" srcdir="$DP" pkgdir="$MAIN" apkbuild_run "$DP" package
+}
+expect "device package: builds" 0 main_pkg
+NM_WIFI="$MAIN/usr/lib/NetworkManager/conf.d/60-device-xiaomi-mocha-downstream-wifi.conf"
+check "device package: NetworkManager's WiFi settings where it reads them" [ -f "$NM_WIFI" ]
+read_last() { [ "$(printf '%s\n' "$@" | LC_ALL=C sort | tail -1)" = "$1" ]; }
+check "device package: ...read after postmarketOS's 50-random-mac.conf" \
+    read_last "$(basename "$NM_WIFI")" 50-random-mac.conf
+# <file> has <key=value> in its [<section>].
+ini_has() {
+    awk -v want="[$2]" -v kv="$3" '/^\[/ { sec = ($0 == want) } sec && $0 == kv { found = 1 }
+        END { exit !found }' "$1"
+}
+check "WiFi: PMF off, as bcmdhd refuses PMF offered with two AKMs" \
+    ini_has "$NM_WIFI" connection wifi-sec.pmf=1
+check "WiFi: no random MAC per scan, each one reloads the chip's firmware" \
+    ini_has "$NM_WIFI" device wifi.scan-rand-mac-address=no
+
 echo "== pmos"
 
 WORK="$TREE/out/pmos"

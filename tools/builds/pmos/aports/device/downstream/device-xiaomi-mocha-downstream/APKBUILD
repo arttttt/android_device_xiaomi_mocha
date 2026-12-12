@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=13
+pkgrel=14
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -22,6 +22,7 @@ source="
 	deviceinfo
 	initfs-hook.sh
 	initfs-cleanup-hook.sh
+	networkmanager-wifi.conf
 	watchdog.tegra.confd
 	debug-initfs-hook.sh
 	debug-initfs-cleanup-hook.sh
@@ -40,6 +41,9 @@ package() {
 	devicepkg_package $startdir $pkgname
 	install -Dm644 "$srcdir"/initfs-cleanup-hook.sh \
 		"$pkgdir"/usr/share/mkinitfs/hooks-cleanup/00-$pkgname.sh
+	# After postmarketOS's 50-random-mac.conf, which it overrides.
+	install -Dm644 "$srcdir"/networkmanager-wifi.conf \
+		"$pkgdir"/usr/lib/NetworkManager/conf.d/60-$pkgname-wifi.conf
 }
 
 # The watchdog feeder for the root filesystem: busybox-openrc's watchdog
@@ -105,6 +109,7 @@ sha512sums="
 0fc89a66ca19ba5d68def4cbe3f0b08b345f2633d66152dfe4f4fcc6c22e53c87807d959ca83526d83abc998c4d4a38a33e681b2cc78c51530f9f9c4b7ce622c  deviceinfo
 880f1c3fc26670e3dc8b243facdac4c9002799fd6f75a2099c28485204077a78a5ff282a85a77f7d5af845f04b0f6c1fc3dab12d90af80d6a6f866a3f4601959  initfs-hook.sh
 2b934ef3c6e566005129115afe05f8f5187cc2ac0fc173b473904d591c8c936f2a042141cd50f3460a97263649a1dfa8a9883c3e7abcd84b950bc49c53a5063f  initfs-cleanup-hook.sh
+b97445c7994da52fc4fbf0455e04bb56054d63d421a85f6102fe36ad3e69105b5e65c6854ae3eed293326e0dfb7c24207d88cfd5452c6d1945d96de9e0dbd7f8  networkmanager-wifi.conf
 930a2c96c8fddf39bc11106778951af9ba257d3c2481996c9e5eb860ff1f4870ea303dda3dca62ac604c37a41149c330aed0ebc5388cd23f899070a198b11a47  watchdog.tegra.confd
 a7951688116eb4dba9d293aaaec9be6e8b96cea375f662286a6b67279b5bdec9e552bf99690034ffedc98b547c5a4cbfc455ca03d4db430a5905d97b8db9f3c5  debug-initfs-hook.sh
 94dc189918ebb09703243ef7caf45ed1b338c2105e44726a8da667eb7b54045b0fcc8a8fd5caae648f450cf1019735acadee2fe6084a62f822cf33e7fd95c763  debug-initfs-cleanup-hook.sh

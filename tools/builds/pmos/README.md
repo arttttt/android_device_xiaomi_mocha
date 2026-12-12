@@ -39,7 +39,10 @@ never with abuild in `aports/`.
 - `device-xiaomi-mocha-downstream` describes the tablet. Its boot.img has
   the Android build's layout: the DTB is passed with `--dt`
   (`deviceinfo_bootimg_qcdt`). The kernel console and a getty are on
-  ttyS0, the UART.
+  ttyS0, the UART. Its NetworkManager settings turn PMF off, as bcmdhd
+  refuses PMF offered with two AKMs and so connected to no WPA2 network,
+  and the random MAC per scan, as every MAC change reloads the WiFi
+  chip's firmware.
 - `linux-xiaomi-mocha-downstream` packs the kernel the tree built:
   zImage, the DTB as `/boot/dt.img`, `kernel.release` and the config.
   Nothing is compiled in pmbootstrap.
