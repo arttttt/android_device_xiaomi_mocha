@@ -7,17 +7,18 @@
 #   that cannot work on musl, and the Q linker, the one Android 10 and
 #   later load through;
 # - 0005, upstream's open pull request 555: strdup for test_audio;
-# - 0006-0009, ours: the hooks GCC 14 refuses on musl, a
+# - 0006-0010, ours: the hooks GCC 14 refuses on musl, a
 #   pthread_cond_clockwait for musl, the CUDA kernel launch functions
-#   current Vulkan headers declare only as a beta extension, and
+#   current Vulkan headers declare only as a beta extension,
 #   __cxa_atexit and __cxa_finalize that forget an unloaded library's
-#   handlers on musl too.
+#   handlers on musl too, and the header of libgralloc, which wlroots'
+#   Android allocator calls.
 # The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
 # the way of Mesa's and the Vulkan loader's.
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=0
+pkgrel=1
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -49,6 +50,7 @@ source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive
 	0007-hooks-pthread_cond_clockwait-on-musl.patch
 	0008-vulkan-the-CUDA-kernel-launch-functions-with-their-e.patch
 	0009-hooks-__cxa_atexit-and-__cxa_finalize-of-their-own-o.patch
+	0010-gralloc-install-the-header.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite; the test_* programs need the device
@@ -155,4 +157,5 @@ fd7ecb1382670d96119dbc3c7650c315e4e8db886d5be550917f449d1daf6bd89d4d61185d7bbe4b
 5482bcc3d77c1f754dd40161f34a23d6570a53aa34c0d1fc6695df56699045b6d0ff99b7df1f79e9b1b07e1fc83ecd019ef80bbb44071232af7018888c3eac48  0007-hooks-pthread_cond_clockwait-on-musl.patch
 56f2412a2c941b2e6f21c65660d4c2ce7d4b937b8719e2c3ea41e130a96b94ff804674a0e98d8ff3ce098aa54bd632341dc9438efa70818430dcf976572075a6  0008-vulkan-the-CUDA-kernel-launch-functions-with-their-e.patch
 b4ba069749dff5fd1d01c19ca46e9c66531b425baa0eb88ecdcfaa7997c47baf4013b1912f2e52fe6790ac9bd7fe0fd3d0ed62204fdb9c2ccccaf86e8adebd19  0009-hooks-__cxa_atexit-and-__cxa_finalize-of-their-own-o.patch
+8d25d4c0e0a017d407e8c54000cec655fb8f1af79ce20ff0b1d15819b8555298229cd4f86675e2e172f0b2e054589cbed641b55c25fe97fba56104a5f0d9bcd0  0010-gralloc-install-the-header.patch
 "
