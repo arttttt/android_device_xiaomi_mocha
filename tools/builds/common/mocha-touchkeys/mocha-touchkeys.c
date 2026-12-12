@@ -9,7 +9,9 @@
  * screen for itself (EVIOCGRAB) and passes all of it on through a copy
  * made with uinput (evcopy.c): the touches as they come, and the keys as
  * touchkeys.c makes them. It lights the keys as buttonlight.c says, through
- * Android's light HAL (light-hal.c).
+ * Android's light HAL (light-hal.c), from a thread of its own
+ * (light-worker.c): a HAL that hangs leaves the keys dark, never the touch
+ * screen stuck.
  *
  * When this stops, the kernel drops the copy and the grab, and the touch
  * screen goes back to whoever has it open. When the touch screen goes
@@ -31,11 +33,18 @@
 #include "buttonlight.h"
 #include "evcopy.h"
 #include "light-hal.h"
+#include "light-worker.h"
 #include "touchkeys.h"
 
 /* Seconds between looks for the touch screen, doubling up to the most */
 #define RETRY_FIRST 2
 #define RETRY_MOST 60
+
+/* Milliseconds between tries to set the light, doubling up to the most */
+#define LIGHT_RETRY_FIRST 1000
+#define LIGHT_RETRY_MOST 60000
+/* How long the keys' light may take to go off when this stops */
+#define LIGHT_STOP_WAIT 1000
 
 static volatile sig_atomic_t stopping;
 
@@ -98,7 +107,7 @@ struct service {
 	struct libevdev_uinput *copy;
 	struct touchkeys keys;
 	struct buttonlight light;
-	struct light_hal *hal;
+	struct light_worker *light_worker;
 	int write_error;
 };
 
@@ -119,7 +128,7 @@ static void handle(struct service *s, const struct input_event *ev,
 		   uint64_t now)
 {
 	if (buttonlight_event(&s->light, ev->type, ev->value, now))
-		light_hal_set_buttons(s->hal, true);
+		light_worker_want(s->light_worker, true);
 	touchkeys_event(&s->keys, ev->type, ev->code, ev->value, now);
 }
 
@@ -127,7 +136,7 @@ static void tick(struct service *s, uint64_t now)
 {
 	touchkeys_tick(&s->keys, now);
 	if (buttonlight_tick(&s->light, now))
-		light_hal_set_buttons(s->hal, false);
+		light_worker_want(s->light_worker, false);
 }
 
 /* The sooner of two timeouts, where -1 is none */
@@ -220,9 +229,9 @@ static int run(struct service *s)
  * when the touch screen or the copy failed after it ran, -1 when it could
  * not be taken.
  */
-static int serve(struct libevdev *dev, struct light_hal *hal)
+static int serve(struct libevdev *dev, struct light_worker *light_worker)
 {
-	struct service s = { .dev = dev, .hal = hal };
+	struct service s = { .dev = dev, .light_worker = light_worker };
 	int rc;
 
 	rc = evcopy_make(dev, create_uinput, &s.copy);
@@ -245,15 +254,20 @@ static int serve(struct libevdev *dev, struct light_hal *hal)
 
 	rc = run(&s);
 
-	if (s.light.lit)
-		light_hal_set_buttons(hal, false);
+	light_worker_want(light_worker, false);
 	libevdev_uinput_destroy(s.copy);
 	return rc < 0 ? 1 : 0;
+}
+
+static bool set_buttons(void *hal, bool on)
+{
+	return light_hal_set_buttons(hal, on);
 }
 
 int main(void)
 {
 	struct sigaction sa = { .sa_handler = stop };
+	struct light_worker *light_worker;
 	struct light_hal *hal;
 	unsigned int retry = 0;
 
@@ -264,13 +278,19 @@ int main(void)
 	hal = light_hal_new();
 	if (!hal)
 		return 1;
+	light_worker = light_worker_start(set_buttons, hal, LIGHT_RETRY_FIRST,
+					  LIGHT_RETRY_MOST);
+	if (!light_worker) {
+		light_hal_free(hal);
+		return 1;
+	}
 
 	while (!stopping) {
 		struct libevdev *dev = open_touch_screen();
 
 		if (dev) {
 			int fd = libevdev_get_fd(dev);
-			int rc = serve(dev, hal);
+			int rc = serve(dev, light_worker);
 
 			libevdev_free(dev);
 			close(fd);
@@ -290,6 +310,8 @@ int main(void)
 		sleep(retry);
 	}
 
-	light_hal_free(hal);
+	/* a HAL that hangs keeps the worker, and with it the HAL client */
+	if (light_worker_stop(light_worker, LIGHT_STOP_WAIT))
+		light_hal_free(hal);
 	return 0;
 }

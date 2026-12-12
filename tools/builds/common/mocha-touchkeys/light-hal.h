@@ -10,8 +10,10 @@
  * when first used, and again, from a new service manager, after a call
  * fails: the container may come up after this, or be restarted.
  *
- * All calls are from the same thread, which runs GLib's default main
- * context for libgbinder.
+ * A call waits for the HAL's answer, for as long as it takes: it belongs on
+ * a thread that nothing else waits for (see light-worker.h). All calls are
+ * from the same thread, which runs GLib's default main context for
+ * libgbinder.
  */
 struct light_hal;
 
