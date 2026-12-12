@@ -7,9 +7,9 @@
  * (atmel,key-codes in the device tree), and its driver has no keymap to
  * change a code through (EVIOCSKEYCODE fails). So this takes the touch
  * screen for itself (EVIOCGRAB) and passes all of it on through a copy
- * made with uinput: the touches as they come, and the keys as touchkeys.c
- * makes them. It lights the keys as buttonlight.c says, through Android's
- * light HAL (light-hal.c).
+ * made with uinput (evcopy.c): the touches as they come, and the keys as
+ * touchkeys.c makes them. It lights the keys as buttonlight.c says, through
+ * Android's light HAL (light-hal.c).
  *
  * When this stops, the kernel drops the copy and the grab, and the touch
  * screen goes back to whoever has it open. When the touch screen goes
@@ -29,6 +29,7 @@
 #include <libevdev/libevdev-uinput.h>
 
 #include "buttonlight.h"
+#include "evcopy.h"
 #include "light-hal.h"
 #include "touchkeys.h"
 
@@ -85,34 +86,11 @@ static struct libevdev *open_touch_screen(void)
 	return NULL;
 }
 
-/*
- * The copy: what the touch screen reports, under a name of its own, with
- * touchkeys' codes in place of KEY_HOME. The copy is made from libevdev's
- * view of the device, so KEY_HOME is left out of that view only while the
- * copy is made: libevdev drops the events of a code its view does not have.
- */
-static struct libevdev_uinput *make_copy(struct libevdev *dev)
+static int create_uinput(const struct libevdev *view, void *data)
 {
-	struct libevdev_uinput *copy;
-	unsigned int i;
-	int rc;
-
-	libevdev_set_name(dev, TOUCHKEYS_DEVICE " (mocha-touchkeys)");
-	libevdev_disable_event_code(dev, EV_KEY, KEY_HOME);
-	for (i = 0; i < touchkeys_n_added_codes; i++)
-		libevdev_enable_event_code(dev, EV_KEY,
-					   touchkeys_added_codes[i], NULL);
-
-	rc = libevdev_uinput_create_from_device(dev, LIBEVDEV_UINPUT_OPEN_MANAGED,
-						&copy);
-
-	libevdev_enable_event_code(dev, EV_KEY, KEY_HOME, NULL);
-
-	if (rc < 0) {
-		fprintf(stderr, "uinput: %s\n", strerror(-rc));
-		return NULL;
-	}
-	return copy;
+	return libevdev_uinput_create_from_device(view,
+						  LIBEVDEV_UINPUT_OPEN_MANAGED,
+						  data);
 }
 
 struct service {
@@ -247,9 +225,11 @@ static int serve(struct libevdev *dev, struct light_hal *hal)
 	struct service s = { .dev = dev, .hal = hal };
 	int rc;
 
-	s.copy = make_copy(dev);
-	if (!s.copy)
+	rc = evcopy_make(dev, create_uinput, &s.copy);
+	if (rc < 0) {
+		fprintf(stderr, "uinput: %s\n", strerror(-rc));
 		return -1;
+	}
 
 	rc = libevdev_grab(dev, LIBEVDEV_GRAB);
 	if (rc < 0) {
