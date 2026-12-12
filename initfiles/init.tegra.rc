@@ -34,8 +34,6 @@ on init
     # The shim is wanted by exactly one process, so it is aimed at exactly
     # one process now: see TARGET_LD_SHIM_LIBS in BoardConfig.mk.
 
-    start watchdogd
-
 on post-fs-data
     # Set indication (checked by vold) that we have finished this action
     setprop vold.post_fs_data_done 1
@@ -144,17 +142,11 @@ import /vendor/etc/init/hw/init.ussrd.rc
 # reset leaves no message at all, only a different powerup reason in the
 # next boot.
 #
-# The path below used to be /sbin/watchdogd, which is where the binary sat
-# back when the root filesystem came out of a ramdisk. On this release it
-# lives in /system/bin, so the service never started, nothing fed the
-# watchdog, and every boot carried a hidden deadline of 120 seconds.
-#
-# The arguments are unchanged and already correct: feed every 10 seconds
-# with a 110 second margin, which sets the same 120 the device tree asks
-# for.
-service watchdogd /system/bin/watchdogd 10 110
-    class core
-    seclabel u:r:watchdogd:s0
+# In the Halium image that is the Linux system, not Android: its
+# watchdog.tegra service (device-xiaomi-mocha-downstream-openrc) holds
+# /dev/watchdog from early boot, long before the container starts, and
+# Android's watchdogd could only fail to open the device, every five
+# seconds, for as long as the container runs.
 
 # The charger switch, from the quick settings tile or MiPad Manager. The
 # mochamanager service stores the choice as persist.vendor.mocha.charger.disabled
