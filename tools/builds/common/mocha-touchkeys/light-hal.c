@@ -29,6 +29,7 @@ struct light_hal {
 	GBinderServiceManager *sm;
 	GBinderRemoteObject *remote;
 	GBinderClient *client;
+	bool failing;	/* the last call failed, and said so */
 };
 
 struct light_hal *light_hal_new(void)
@@ -160,6 +161,9 @@ bool light_hal_set_buttons(struct light_hal *hal, bool on)
 
 	if (!ok)
 		disconnect(hal);
+	else if (hal->failing)
+		fprintf(stderr, "%s: setLight works again\n", LIGHT_FQNAME);
+	hal->failing = !ok;
 	/*
 	 * What libgbinder left for GLib's main context, which nothing else
 	 * runs: the autoreleased objects, and the news of a service that died.
