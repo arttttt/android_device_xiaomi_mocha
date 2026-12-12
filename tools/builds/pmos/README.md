@@ -21,7 +21,8 @@ manifest pins pmaports and pmbootstrap.
 `aports` makes the working pmaports anew each time. It starts from the
 pinned commit, applies the patches as commits, copies our packages over the
 result, packs into each what it takes from `../common/` (`<name>.tar` in its
-`source=`, with its sum), puts the kernel build's output into
+`source=`, of the last commit that changed `<name>/`, with its sum), puts
+the kernel build's output into
 `linux-xiaomi-mocha-downstream` and Android's headers into
 `android-headers`. Its `origin` is upstream's URL with
 `origin/main` at the pin: pmbootstrap finds its pmaports remote by URL and

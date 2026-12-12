@@ -8,10 +8,12 @@ A system under `tools/builds/` packages these as it packages anyone's
 program. What is that system's alone stays with it: its init scripts, a
 shell's settings, patches for its libc.
 
-postmarketOS takes `<name>` as the source `<name>.tar`. `build_os.sh pmos
-aports` packs the files git tracks in `<name>/`, as they are in the work
-tree, and puts the tarball's sum into the APKBUILD; abuild unpacks it into
-`$srcdir/<name>`.
+postmarketOS takes `<name>` as the source `<name>.tar`, with `<name>/` at
+its top. `build_os.sh pmos aports` makes it with `git archive` of the last
+commit that changed `<name>/`, so the same commit gives the same tarball
+anywhere, and puts its sum into the APKBUILD. While `<name>/` has what git
+does not, a change or a new file, it refuses: commit first. The tarball
+and its sum are pmOS's form; another system takes `<name>/` in its own.
 
 | Directory | What |
 |---|---|

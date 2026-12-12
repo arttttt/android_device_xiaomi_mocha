@@ -225,33 +225,40 @@ put_sum() {
 
 # tools/builds/common is no one system's (see its README). An aport takes
 # common/<name> the way it takes anyone's program, as a release tarball:
-# <name>.tar among its sources, however source= names it, which abuild
-# unpacks into $srcdir/<name>. Made here for every aport in <dst> that
-# takes it, of the files git tracks in common/<name> as they are in the
-# work tree, and the sums put in.
+# <name>.tar among its sources, however source= names it, with <name>/ at
+# its top. Made here for every aport in <dst> that takes it, by git archive
+# of the last commit that changed common/<name>, and the sums put in: the
+# same commit makes the same tarball, with the same sum, on any machine,
+# and the commit is said. What git does not have yet, a change or a new
+# file in common/<name>, stops it, rather than going into a package that no
+# commit can make again.
 pack_common() {
-    local dst="$1" common apkbuild aport s name taken
+    local dst="$1" common apkbuild aport s name rev taken said
     common="$(dirname "$SYSTEM_DIR")/common"
     while IFS= read -r apkbuild; do
         aport="$(dirname "$dst/${apkbuild#"$SYSTEM_DIR/aports/"}")"
-        taken=()
+        taken=() said=()
         while IFS= read -r s; do
             name="${s%.tar}"
             if [ "$name" = "$s" ] || [ -z "$name" ] || [ ! -d "$common/$name" ]; then
                 continue
             fi
-            if [ -z "$(git -C "$common" ls-files -- "$name")" ]; then
-                echo "==> ERROR: git tracks nothing in $common/$name, which $aport takes" >&2
+            if [ -n "$(git -C "$common" status --porcelain --untracked-files=all -- "$name")" ]; then
+                echo "==> ERROR: $common/$name, which $aport takes, has what git does not: commit it" >&2
                 return 1
             fi
-            git -C "$common" ls-files -z -- "$name" \
-                | tar -cf "$aport/$s" -C "$common" --null -T - \
-                || return 1
+            rev="$(git -C "$common" log -1 --format=%H -- "$name")"
+            if [ -z "$rev" ]; then
+                echo "==> ERROR: no commit has $common/$name, which $aport takes" >&2
+                return 1
+            fi
+            git -C "$common" archive --format=tar "$rev" -- "$name" > "$aport/$s" || return 1
             taken+=("$s")
+            said+=("$s of ${rev:0:12}")
         done < <(apkbuild_sources "$apkbuild")
         [ "${#taken[@]}" -gt 0 ] || continue
         put_sum "$aport/APKBUILD" "${taken[@]}" || return 1
-        echo "  ${taken[*]} in $(basename "$aport")"
+        echo "  ${said[*]} in $(basename "$aport")"
     done < <(find "$SYSTEM_DIR/aports" -name APKBUILD)
 }
 

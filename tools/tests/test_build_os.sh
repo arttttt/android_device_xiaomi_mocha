@@ -586,12 +586,13 @@ EOF
 # A program in common/ and an aport that takes it as its second source,
 # with a stale sum for it, first, and a sum of another file's that has to
 # stay. The device tree is a git work tree, as it is on any machine that
-# builds; the program's build log is a file git does not track.
+# builds; the program's build log is a file git ignores.
 CM="$TOOLS/builds/common/hello"
 HELLO_AP="$TOOLS/builds/pmos/aports/main/hello"
 mkdir -p "$CM/src" "$HELLO_AP"
 echo "project('hello', 'c')" > "$CM/meson.build"
 echo 'int main(void) { return 0; }' > "$CM/src/hello.c"
+echo build.log > "$CM/.gitignore"
 INITD_SUM=$(printf 'b%.0s' $(seq 128))
 cat > "$HELLO_AP/APKBUILD" <<EOF
 pkgname=hello
@@ -623,7 +624,9 @@ mkdir -p "$TOOLS/builds/common/world" "$TOOLS/builds/pmos/aports/main/both"
 echo world > "$TOOLS/builds/common/world/world.c"
 printf '%s\n' 'source="hello.tar world.tar"' 'sha512sums=""' > "$TOOLS/builds/pmos/aports/main/both/APKBUILD"
 git_q init -q "$TREE/device/xiaomi/mocha"
-git_q -C "$TREE/device/xiaomi/mocha" add tools/builds/common
+DT="$TREE/device/xiaomi/mocha"
+git_q -C "$DT" add tools/builds/common
+git_q -C "$DT" commit -q -m common
 echo log > "$CM/build.log"
 
 # Its patch, in place of the real ones.
@@ -656,6 +659,8 @@ ln -s "$TREE" "$KMOD/source"
 
 expect "aports: assembled" 0 "$TOOLS/build_os.sh" pmos aports
 contains "aports: says which Android's headers" "android-headers 12"
+contains "aports: says which commit a program in common/ is of" \
+    "hello.tar of $(git -C "$DT" rev-parse --short=12 HEAD) in hello"
 W="$WORK/pmaports"
 HP="$W/hybris/android-headers"
 check "aports: Android's headers in their package" [ -f "$HP/android-headers.tar" ]
@@ -687,7 +692,8 @@ not_in_hello() { ! in_hello "$1"; }
 in_tar() { tar -tf "$1" | grep -qx -- "$2"; }
 check "aports: a program in common/ packed for the aport that takes it" in_hello hello/meson.build
 check "aports: ...all of it" in_hello hello/src/hello.c
-check "aports: ...and nothing git does not track" not_in_hello hello/build.log
+check "aports: ...but no file git ignores" not_in_hello hello/build.log
+HELLO_SUM="$(sha512 "$HA/hello.tar")"
 check "aports: its sum in place of the stale one" \
     grep -qx "$(sha512 "$HA/hello.tar")  hello.tar" "$HA/APKBUILD"
 check "aports: ...only once" [ "$(grep -c '  hello\.tar$' "$HA/APKBUILD")" = 1 ]
@@ -762,8 +768,12 @@ check "aports: the pinned checkout untouched" [ "$(git -C "$PMA" rev-parse HEAD)
 check "aports: ...and clean" [ -z "$(git -C "$PMA" status --porcelain)" ]
 
 echo stale > "$W/stale"
+# A file of the program touched since: it is the same commit.
+touch -t 200001010000 "$CM/meson.build"
 expect "aports again: made anew" 0 "$TOOLS/build_os.sh" pmos aports
 check "aports again: nothing left from before" [ ! -e "$W/stale" ]
+check "aports again: the same tarball of the same commit" \
+    [ "$(sha512 "$W/main/hello/hello.tar")" = "$HELLO_SUM" ]
 
 mv "$TOOLS/builds/pmos/patches/pmaports" "$SCRATCH/patches.off"
 mkdir "$TOOLS/builds/pmos/patches/pmaports"
@@ -772,27 +782,41 @@ check "aports with no patches: at the pin" [ "$(git -C "$W" rev-parse HEAD)" = "
 rmdir "$TOOLS/builds/pmos/patches/pmaports"
 mv "$SCRATCH/patches.off" "$TOOLS/builds/pmos/patches/pmaports"
 
-# A directory in common/ git does not track: there is nothing to pack, and
-# the aport would be built from an empty tarball.
+# What git does not have in a program in common/ an aport takes: a change,
+# a new file, a whole program. Packed, it would build what no commit has.
+echo "# a change" >> "$CM/meson.build"
+expect "aports, a change in common/ git does not have: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports, a change in common/ git does not have: named" "common/hello, which"
+git_q -C "$DT" checkout -q -- tools/builds/common/hello/meson.build
+echo 'int x;' > "$CM/src/new.c"
+expect "aports, a new file in common/ git does not have: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports, a new file in common/ git does not have: named" "has what git does not"
+rm "$CM/src/new.c"
 mkdir -p "$TOOLS/builds/common/untracked"
 echo x > "$TOOLS/builds/common/untracked/x.c"
 mkdir -p "$TOOLS/builds/pmos/aports/main/untracked"
 printf 'source="\n\tuntracked.tar\n\t"\nsha512sums="\n"\n' > "$TOOLS/builds/pmos/aports/main/untracked/APKBUILD"
-expect "aports, a program in common/ git does not track: refused" 1 "$TOOLS/build_os.sh" pmos aports
-contains "aports, a program in common/ git does not track: named" "git tracks nothing in"
+expect "aports, a program in common/ git does not have: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports, a program in common/ git does not have: named" "common/untracked, which"
+rm "$TOOLS/builds/common/untracked/x.c"
+expect "aports, a program in common/ no commit has: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports, a program in common/ no commit has: named" "no commit has"
 rm -rf "$TOOLS/builds/common/untracked" "$TOOLS/builds/pmos/aports/main/untracked"
+expect "aports, all of common/ in git again: fine" 0 "$TOOLS/build_os.sh" pmos aports
 
 # An aport with a source that has no sum: abuild would stop on it, so
 # aports does, saying which.
 mkdir -p "$TOOLS/builds/common/nosum" "$TOOLS/builds/pmos/aports/main/nosum"
 echo x > "$TOOLS/builds/common/nosum/x.c"
-git_q -C "$TREE/device/xiaomi/mocha" add tools/builds/common/nosum
+git_q -C "$DT" add tools/builds/common/nosum
+git_q -C "$DT" commit -q -m nosum
 printf 'source="\n\tnosum.tar\n\tnosum.initd\n\t"\nsha512sums="\n"\n' \
     > "$TOOLS/builds/pmos/aports/main/nosum/APKBUILD"
 expect "aports, a source with no sum: refused" 1 "$TOOLS/build_os.sh" pmos aports
 contains "aports, a source with no sum: named" "no sum for nosum.initd"
-git_q -C "$TREE/device/xiaomi/mocha" rm -rq --cached tools/builds/common/nosum
-rm -rf "$TOOLS/builds/common/nosum" "$TOOLS/builds/pmos/aports/main/nosum"
+git_q -C "$DT" rm -rq tools/builds/common/nosum
+git_q -C "$DT" commit -q -m "no nosum"
+rm -rf "$TOOLS/builds/pmos/aports/main/nosum"
 
 # The kernel package missing from aports/: the kernel cannot be put in,
 # and that has to stop the run here, not three steps later.
