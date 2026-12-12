@@ -58,11 +58,10 @@ reads `channels.cfg` from that branch. Nothing is fetched.
   (`WLR_BACKENDS=hwcomposer,libinput`), and reading pixels back as
   NVIDIA's GLES can, for Phosh's window thumbnails. The `9999.` version
   keeps apk on it.
-- `device/downstream/mocha-touchkeys` makes the home key below the screen
-  the home key. The touch screen reports it as `KEY_HOME`, a keyboard's
-  Home key; the service passes the touch screen on through a uinput copy
-  with `KEY_HOMEPAGE` in its place, and puts Phosh's overview on the home
-  and menu keys. The device package depends on it.
+- `device/downstream/mocha-touchkeys` packages `../common/mocha-touchkeys`,
+  the touch keys below the screen as LineageOS has them, with the OpenRC
+  service and Phosh's overview on home and on a long press of menu. The
+  device package depends on it.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's

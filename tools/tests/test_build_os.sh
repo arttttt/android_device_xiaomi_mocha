@@ -652,6 +652,12 @@ check "aports: its sum in place of the stale one" \
     grep -qx "$(sha512 "$HA/hello.tar")  hello.tar" "$HA/APKBUILD"
 check "aports: ...only once" [ "$(grep -c '  hello\.tar$' "$HA/APKBUILD")" = 1 ]
 check "aports: the other sums kept" grep -qx "$INITD_SUM  hello.initd" "$HA/APKBUILD"
+TK="$W/device/downstream/mocha-touchkeys"
+in_tar() { tar -tf "$1" | grep -qx -- "$2"; }
+check "aports: mocha-touchkeys gets its program from common/" \
+    in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/meson.build
+check "aports: ...summed" \
+    grep -qx "$(sha512 "$TK/mocha-touchkeys.tar")  mocha-touchkeys.tar" "$TK/APKBUILD"
 KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
 check "aports: starts at the pin" [ "$(git -C "$W" rev-parse HEAD~1)" = "$pin" ]
 check "aports: our patch as a commit" [ "$(git -C "$W" log -1 --format=%s)" = "main/foo: a change of ours" ]
