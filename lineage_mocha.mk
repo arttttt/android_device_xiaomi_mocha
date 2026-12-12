@@ -22,6 +22,17 @@ $(call inherit-product-if-exists, frameworks/base/data/fonts/fonts.mk)
 PRODUCT_PACKAGES += \
     selinux_policy_nonsystem
 
+# The configstore service, which the manifest declares. device.mk asks for
+# it through PRODUCT_PACKAGES_SHIPPING_API_LEVEL_29, but that list is filled
+# in base_vendor.mk, which this product does not inherit, and is empty here
+# (vndservicemanager, the other half of it, halium.mk names itself). With
+# the service declared and missing, a lookup waits for it forever: libEGL
+# asks it whether the display is wide-colour and HDR, and the composer's
+# Vulkan compositor, which starts EGL through NVIDIA's Vulkan driver, never
+# finishes starting when the first client connects.
+PRODUCT_PACKAGES += \
+    android.hardware.configstore@1.1-service
+
 PRODUCT_NAME := lineage_mocha
 PRODUCT_DEVICE := mocha
 PRODUCT_BRAND := Xiaomi
