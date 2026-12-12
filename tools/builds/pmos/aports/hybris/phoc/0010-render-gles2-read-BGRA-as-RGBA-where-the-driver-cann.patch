@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 14:28:45 +0200
+Subject: [PATCH 10/10] render/gles2: read BGRA as RGBA where the driver cannot
+
+GLES reads GL_RGBA/GL_UNSIGNED_BYTE from any framebuffer, and one more
+format/type pair of the driver's choosing, GL_IMPLEMENTATION_COLOR_READ_*
+for the framebuffer bound; nothing more is promised. NVIDIA's GLES on
+Tegra K1 names GL_RGBA there and fails a GL_BGRA_EXT read with
+GL_INVALID_OPERATION ("Invalid <format> parameter for current read
+framebuffer"), so ARGB8888 and XRGB8888, which a wl_shm client asks for,
+could not be read back at all: Phosh's window thumbnails, which phoc
+captures in ARGB8888, never came.
+
+Where BGRA is not the driver's pair, read RGBA instead, the same bytes
+with red and blue in each other's place, and swap the two back in the
+rows read. Cogl, under Mutter, does the same: it reads in a format the
+driver takes and converts to the one asked for.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ render/gles2/texture.c | 36 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+index f0cb335..811ca4d 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+@@ -165,6 +165,18 @@ static bool gles2_texture_bind(struct wlr_gles2_texture *texture) {
+ 	return true;
+ }
+ 
++// GLES reads GL_RGBA/GL_UNSIGNED_BYTE from any framebuffer, and one more
++// format/type pair of the driver's choosing, which it names for the
++// framebuffer bound. GL_BGRA_EXT is readable only where it is that pair:
++// NVIDIA's GLES names GL_RGBA and fails a BGRA read with
++// GL_INVALID_OPERATION.
++static bool gles2_can_read_bgra(void) {
++	GLint format = -1, type = -1;
++	glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &format);
++	glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
++	return format == GL_BGRA_EXT && type == GL_UNSIGNED_BYTE;
++}
++
+ static bool gles2_texture_read_pixels(struct wlr_texture *wlr_texture,
+ 		const struct wlr_texture_read_pixels_options *options) {
+ 	struct wlr_gles2_texture *texture = gles2_get_texture(wlr_texture);
+@@ -206,25 +218,45 @@ static bool gles2_texture_read_pixels(struct wlr_texture *wlr_texture,
+ 
+ 	unsigned char *p = wlr_texture_read_pixel_options_get_data(options);
+ 
++	// Where BGRA cannot be read, read RGBA, the same bytes with red and
++	// blue in each other's place, and swap them back below
++	GLint gl_format = fmt->gl_format;
++	bool swap_red_blue = fmt->gl_format == GL_BGRA_EXT &&
++		fmt->gl_type == GL_UNSIGNED_BYTE && !gles2_can_read_bgra();
++	if (swap_red_blue) {
++		gl_format = GL_RGBA;
++	}
++
+ 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+ 	uint32_t pack_stride = pixel_format_info_min_stride(drm_fmt, src.width);
+ 	if (pack_stride == options->stride && options->dst_x == 0) {
+ 		// Under these particular conditions, we can read the pixels with only
+ 		// one glReadPixels call
+ 
+-		glReadPixels(src.x, src.y, src.width, src.height, fmt->gl_format, fmt->gl_type, p);
++		glReadPixels(src.x, src.y, src.width, src.height, gl_format, fmt->gl_type, p);
+ 	} else {
+ 		// Unfortunately GLES2 doesn't support GL_PACK_ROW_LENGTH, so we have to read
+ 		// the lines out row by row
+ 		for (int32_t i = 0; i < src.height; ++i) {
+ 			uint32_t y = src.y + i;
+-			glReadPixels(src.x, y, src.width, 1, fmt->gl_format,
++			glReadPixels(src.x, y, src.width, 1, gl_format,
+ 				fmt->gl_type, p + i * options->stride);
+ 		}
+ 	}
+ 
+ 	ok = glGetError() == GL_NO_ERROR;
+ 
++	if (ok && swap_red_blue) {
++		for (int32_t i = 0; i < src.height; ++i) {
++			unsigned char *row = p + i * options->stride;
++			for (int32_t x = 0; x < src.width; ++x) {
++				unsigned char red = row[4 * x];
++				row[4 * x] = row[4 * x + 2];
++				row[4 * x + 2] = red;
++			}
++		}
++	}
++
+ out:
+ 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 	wlr_egl_restore_context(&prev_ctx);

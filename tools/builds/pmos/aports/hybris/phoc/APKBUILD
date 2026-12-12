@@ -9,9 +9,10 @@
 # - 0005-0006: the hwcomposer backend, ported from Droidian's for wlroots
 #   0.17 to 0.20's buffers, and WLR_BACKENDS="hwcomposer,libinput" to pick
 #   it;
-# - 0007-0009: upstream's read_pixels fixes (wlroots MR 5496), for Phosh's
-#   window thumbnails: phoc asks for them in ARGB8888, and 0.20 refuses BGRA
-#   reads where GL_EXT_read_format_bgra is missing, as on NVIDIA's GLES.
+# - 0007-0010: Phosh's window thumbnails, which phoc asks for in ARGB8888:
+#   upstream's read_pixels fixes (wlroots MR 5496) drop 0.20's demand for
+#   GL_EXT_read_format_bgra, and 0010 reads RGBA and swaps red and blue
+#   where the driver cannot read BGRA, as NVIDIA's GLES cannot.
 # The 9999. prefix keeps apk from taking Alpine's phoc, which has no
 # hwcomposer backend, in its place, as temp/lxc does. No LTO: lto1 crashes
 # (an internal compiler error in its IPA passes) linking phoc where
@@ -24,7 +25,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=1
+pkgrel=2
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -84,6 +85,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0007-render-gles2-unbind-framebuffer-in-gles2_texture_rea.patch
 	0008-render-gles2-restore-GL-context-on-error-in-gles2_te.patch
 	0009-render-gles2-stop-checking-for-EXT_read_format_bgra.patch
+	0010-render-gles2-read-BGRA-as-RGBA-where-the-driver-cann.patch
 	"
 replaces="wlroots-phosh"
 builddir="$srcdir/$pkgname-$_pkgver"
@@ -148,4 +150,5 @@ fbc7f15aa3885b0cdec18fe3f2dcea13239d722abf4a61d6532d8eaccc3c4dc2b2e3feb3f1fc7bce
 941bf733a81cae0dd612eed9244f45372237b638ce9895d9a2b83f73280165f75d1a2a452d416a45dbc40f5fbb6549efe21cc6408747bb783de962f8e79e765e  0007-render-gles2-unbind-framebuffer-in-gles2_texture_rea.patch
 847c8ef54f992c18b1d6da930867a76d9e6331bfb2261830c057090a64f62ad09f70f38a5270b4defcaaa6c70e8f96c5ed0dc02bcdb19960bd1eae8e7598798c  0008-render-gles2-restore-GL-context-on-error-in-gles2_te.patch
 342d4c39b72ba78a0f908d17251d8af16853581513c96368192c7eef03d3127ca66c978e1e26844e470a5e032729cda0b0397c73b512118f56072a5a619d8ac5  0009-render-gles2-stop-checking-for-EXT_read_format_bgra.patch
+36d3466c796fd5a2276f099a32d678aafa90d46acdd15576c37ffd0c178d12756cd157ce48c02cb779f02c42f44ad08d632d14e7f1fd8041d27db36018888158  0010-render-gles2-read-BGRA-as-RGBA-where-the-driver-cann.patch
 "
