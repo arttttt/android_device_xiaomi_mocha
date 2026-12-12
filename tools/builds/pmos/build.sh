@@ -152,20 +152,62 @@ EOF
 
 # The sha512 of <file>, a source made here and lying next to <apkbuild>,
 # put into the APKBUILD's sha512sums in place of any it had for it.
-# sha512sums is either "" or opens with a line of its own.
+# sha512sums is written anew in the order of source=: abuild checks the
+# n-th sum against the n-th source, whatever file the sum's line names.
+# The sources come from the APKBUILD sourced in a subshell, as abuild
+# reads them, each named as abuild saves it (a name:: before a URL, else
+# the URL's last part). A source with no sum stops it.
 put_sum() {
-    local apkbuild="$1" file="$2" sum
+    local apkbuild="$1" file="$2" sum names
     sum="$(sha512sum "$(dirname "$apkbuild")/$file" | cut -d' ' -f1)" || return 1
-    awk -v line="$sum  $file" -v file="$file" '
-        $0 == "sha512sums=\"\"" { print "sha512sums=\"" line "\""; next }
-        /^[0-9a-f]+  / && substr($0, index($0, "  ") + 2) == file { next }
+    # shellcheck disable=SC1090,SC2154 # the APKBUILD, and its source
+    names="$(
+        set +eu
+        . "$apkbuild" >/dev/null 2>&1
+        for s in $source; do
+            case "$s" in
+            (*::*) echo "${s%%::*}" ;;
+            (*) echo "${s##*/}" ;;
+            esac
+        done
+    )" || return 1
+    # The names through the environment: awk -v takes no newline on macOS.
+    if ! SOURCES="$names" awk -v file="$file" -v line="$sum  $file" '
+        function keep(s,   k) {
+            if (s ~ /^[0-9a-f]+  /) { k = index(s, "  "); sums[substr(s, k + 2)] = s }
+        }
+        BEGIN { n = split(ENVIRON["SOURCES"], src, "\n"); start = "sha512sums=\"" }
+        # The sums there are, by file.
+        FNR == NR {
+            if (!open && index($0, start) == 1) { open = 1; seen = 1; $0 = substr($0, 13) }
+            if (open) {
+                q = index($0, "\"")
+                if (q) { keep(substr($0, 1, q - 1)); open = 0 } else keep($0)
+            }
+            next
+        }
+        FNR == 1 {
+            if (!seen) { print "no sha512sums=\"" > "/dev/stderr"; exit 1 }
+            sums[file] = line
+            for (i = 1; i <= n; i++)
+                if (!(src[i] in sums)) { print "no sum for " src[i] > "/dev/stderr"; exit 1 }
+        }
+        # The file with its sums in source= order.
+        !skip && index($0, start) == 1 {
+            print start
+            for (i = 1; i <= n; i++) print sums[src[i]]
+            print "\""
+            skip = 1
+            $0 = substr($0, 13)
+        }
+        skip { if (index($0, "\"")) skip = 0; next }
         { print }
-        $0 == "sha512sums=\"" { print line }
-    ' "$apkbuild" > "$apkbuild.new" && mv "$apkbuild.new" "$apkbuild" || return 1
-    if ! grep -qF "$sum  $file" "$apkbuild"; then
-        echo "==> ERROR: $apkbuild: no sha512sums=\" to put $file's sum in" >&2
+    ' "$apkbuild" "$apkbuild" > "$apkbuild.new"; then
+        rm -f "$apkbuild.new"
+        echo "==> ERROR: $apkbuild: cannot put in $file's sum" >&2
         return 1
     fi
+    mv "$apkbuild.new" "$apkbuild"
 }
 
 # tools/builds/common is no one system's (see its README). An aport takes

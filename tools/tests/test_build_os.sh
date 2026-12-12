@@ -583,10 +583,10 @@ cat > "$TREE/vendor/halium/libhybris/utils/extract-headers.sh" <<'EOF'
 mkdir -p "$4" && echo '#define ANDROID_VERSION_MAJOR 12' > "$4/android-version.h"
 EOF
 
-# A program in common/ and an aport that takes it, with a stale sum for it
-# and a sum of another file's that has to stay. The device tree is a git
-# work tree, as it is on any machine that builds; the program's build log
-# is a file git does not track.
+# A program in common/ and an aport that takes it as its second source,
+# with a stale sum for it, first, and a sum of another file's that has to
+# stay. The device tree is a git work tree, as it is on any machine that
+# builds; the program's build log is a file git does not track.
 CM="$TOOLS/builds/common/hello"
 HELLO_AP="$TOOLS/builds/pmos/aports/main/hello"
 mkdir -p "$CM/src" "$HELLO_AP"
@@ -596,8 +596,8 @@ INITD_SUM=$(printf 'b%.0s' $(seq 128))
 cat > "$HELLO_AP/APKBUILD" <<EOF
 pkgname=hello
 source="
-	hello.tar
 	hello.initd
+	hello.tar
 	"
 sha512sums="
 $(printf 'a%.0s' $(seq 128))  hello.tar
@@ -642,7 +642,21 @@ W="$WORK/pmaports"
 HP="$W/hybris/android-headers"
 check "aports: Android's headers in their package" [ -f "$HP/android-headers.tar" ]
 check "aports: ...and their sum" \
-    grep -qx "sha512sums=\"$(sha512 "$HP/android-headers.tar")  android-headers.tar\"" "$HP/APKBUILD"
+    grep -qx "$(sha512 "$HP/android-headers.tar")  android-headers.tar" "$HP/APKBUILD"
+
+# abuild checks the n-th sum against the n-th source, whatever file the
+# sum's line names: the sums aports puts in follow source=.
+sums_follow_sources() {
+    local sources sums
+    # shellcheck disable=SC1090,SC2154 # the APKBUILD, and its source
+    sources="$(set +eu; . "$1" >/dev/null 2>&1; for s in $source; do echo "${s##*/}"; done)"
+    sums="$(sed -n '/^sha512sums="/,/^"/p' "$1" | grep -E '^[0-9a-f]{128}  ' | sed 's/^[0-9a-f]*  //')"
+    [ -n "$sums" ] && [ "$sums" = "$sources" ]
+}
+for a in hybris/android-headers main/hello device/downstream/mocha-touchkeys \
+         device/downstream/device-xiaomi-mocha-downstream; do
+    check "aports: $a's sums in the order of its sources" sums_follow_sources "$W/$a/APKBUILD"
+done
 HA="$W/main/hello"
 tar -tf "$HA/hello.tar" > "$SCRATCH/hello.list"
 in_hello() { grep -qx -- "$1" "$SCRATCH/hello.list"; }
@@ -737,6 +751,18 @@ printf 'source="\n\tuntracked.tar\n\t"\nsha512sums="\n"\n' > "$TOOLS/builds/pmos
 expect "aports, a program in common/ git does not track: refused" 1 "$TOOLS/build_os.sh" pmos aports
 contains "aports, a program in common/ git does not track: named" "git tracks nothing in"
 rm -rf "$TOOLS/builds/common/untracked" "$TOOLS/builds/pmos/aports/main/untracked"
+
+# An aport with a source that has no sum: abuild would stop on it, so
+# aports does, saying which.
+mkdir -p "$TOOLS/builds/common/nosum" "$TOOLS/builds/pmos/aports/main/nosum"
+echo x > "$TOOLS/builds/common/nosum/x.c"
+git_q -C "$TREE/device/xiaomi/mocha" add tools/builds/common/nosum
+printf 'source="\n\tnosum.tar\n\tnosum.initd\n\t"\nsha512sums="\n"\n' \
+    > "$TOOLS/builds/pmos/aports/main/nosum/APKBUILD"
+expect "aports, a source with no sum: refused" 1 "$TOOLS/build_os.sh" pmos aports
+contains "aports, a source with no sum: named" "no sum for nosum.initd"
+git_q -C "$TREE/device/xiaomi/mocha" rm -rq --cached tools/builds/common/nosum
+rm -rf "$TOOLS/builds/common/nosum" "$TOOLS/builds/pmos/aports/main/nosum"
 
 # The kernel package missing from aports/: the kernel cannot be put in,
 # and that has to stop the run here, not three steps later.
