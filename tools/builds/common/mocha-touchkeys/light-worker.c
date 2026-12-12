@@ -98,8 +98,10 @@ struct light_worker *light_worker_start(light_set_fn set, void *ctx,
 		return NULL;
 	w->set = set;
 	w->ctx = ctx;
-	w->retry_first_ms = retry_first_ms;
-	w->retry_most_ms = retry_most_ms;
+	/* a wait of none would set a light that fails over and over */
+	w->retry_first_ms = retry_first_ms ? retry_first_ms : 1;
+	w->retry_most_ms = retry_most_ms > w->retry_first_ms ?
+		retry_most_ms : w->retry_first_ms;
 
 	if (pthread_mutex_init(&w->lock, NULL) != 0) {
 		free(w);

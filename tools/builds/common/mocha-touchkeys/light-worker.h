@@ -14,9 +14,9 @@ typedef bool (*light_set_fn)(void *ctx, bool on);
  *
  * Only the last state asked for counts: one asked for while the light was
  * being set is set next, and those in between are never set. A set that
- * fails is tried again after retry_first_ms, doubling up to retry_most_ms,
- * with whatever state is wanted by then. The light starts unknown, so the
- * worker first turns it off.
+ * fails is tried again after retry_first_ms (1 at least), doubling up to
+ * retry_most_ms (retry_first_ms at least), with whatever state is wanted
+ * by then. The light starts unknown, so the worker first turns it off.
  *
  * The worker takes no signals, nor do the threads set makes: they are left
  * to the thread that started it.

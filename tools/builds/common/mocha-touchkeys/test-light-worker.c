@@ -159,6 +159,22 @@ static void test_backoff(void)
 	assert(light_worker_stop(w, 1000));
 }
 
+/* Waits of none asked for: a millisecond at least, not a busy loop */
+static void test_no_zero_wait(void)
+{
+	struct fake f;
+	struct light_worker *w;
+
+	fake_init(&f);
+	f.fails_left = 100000;
+	w = light_worker_start(fake_set, &f, 0, 0);
+	assert(w);
+	sleep_ms(50);
+	assert(calls(&f) <= 100);
+
+	assert(light_worker_stop(w, 1000));
+}
+
 /* The light is set where SIGTERM never lands, and the caller's mask stays */
 static void test_no_signals(void)
 {
@@ -205,6 +221,7 @@ int main(void)
 	test_last_wins();
 	test_retry();
 	test_backoff();
+	test_no_zero_wait();
 	test_no_signals();
 	test_stop_hung();
 	printf("light-worker: ok\n");
