@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+# The touch keys below the Mi Pad's screen: mocha-touchkeys passes the touch
+# screen on through a copy of it, with KEY_HOMEPAGE for the home key.
+
+description="The touch keys below the screen"
+
+supervisor=supervise-daemon
+command=/usr/bin/mocha-touchkeys
+error_log=/var/log/mocha-touchkeys.log
+respawn_delay=2
+
+depend() {
+	need dev
+}

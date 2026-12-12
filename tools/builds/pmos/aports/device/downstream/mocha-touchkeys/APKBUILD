@@ -1,0 +1,61 @@
+# The touch keys below the Mi Pad's screen, for Linux: the touch screen
+# reports the home key as KEY_HOME, a keyboard's Home key to Linux, and its
+# driver cannot change the code. mocha-touchkeys passes the touch screen on
+# through a uinput copy with KEY_HOMEPAGE for it; Phosh's overview goes on
+# the home and menu keys.
+pkgname=mocha-touchkeys
+pkgver=1
+pkgrel=0
+pkgdesc="Touch keys of the Xiaomi Mi Pad for Linux"
+url="https://github.com/arttttt/android_device_xiaomi_mocha"
+license="MIT"
+arch="armv7"
+makedepends="libevdev-dev linux-headers"
+subpackages="$pkgname-openrc"
+source="
+	touchkeys.h
+	touchkeys.c
+	mocha-touchkeys.c
+	test-touchkeys.c
+	mocha-touchkeys.initd
+	mocha-touchkeys.gschema.override
+	"
+builddir="$srcdir"
+
+build() {
+	${CC:-cc} $CFLAGS -Wall -Wextra -Werror $(pkg-config --cflags libevdev) \
+		-o mocha-touchkeys mocha-touchkeys.c touchkeys.c \
+		$LDFLAGS $(pkg-config --libs libevdev)
+	${CC:-cc} $CFLAGS -Wall -Wextra -Werror \
+		-o test-touchkeys test-touchkeys.c touchkeys.c $LDFLAGS
+}
+
+check() {
+	./test-touchkeys
+}
+
+package() {
+	install -Dm755 mocha-touchkeys -t "$pkgdir"/usr/bin
+	install -Dm644 mocha-touchkeys.gschema.override \
+		"$pkgdir"/usr/share/glib-2.0/schemas/90_mocha-touchkeys.gschema.override
+}
+
+# The service on in the default runlevel: the touch screen's keys are the
+# tablet's, whatever the UI.
+openrc() {
+	pkgdesc="$pkgdesc (OpenRC service)"
+	install_if="$pkgname=$pkgver-r$pkgrel openrc"
+	install="$subpkgname.post-install"
+
+	install -Dm755 "$srcdir"/mocha-touchkeys.initd \
+		"$subpkgdir"/etc/init.d/mocha-touchkeys
+}
+
+sha512sums="
+b8866bb5cde6af8a38e0a62ce0535dd8447808a3879d35bf9f40bb67fe5dcad462595b750928ace7125b41d36f8a593d4e11e5440a49d0142c410cd0796a0628  touchkeys.h
+1fa20530f799cbeb909a6a0a04c42f01a1d27621b121f601908a581d3bbf8867c593d4b9165321bec33e7b137fbe3cd270f7e83b2bc34bd8a082ecca4966b448  touchkeys.c
+56337b471cf401499d636331030a25d1a8fd9341c99b5620e6917540e0a1a838dea88716a54fccf0ade8065f41fdf26b330394d8f0dc76471abdd8afc6e045f9  mocha-touchkeys.c
+2b8a31c768e2522daaa179d389d3eabe425181976eb22bf65066248e6f3399f08f1c1e74f6f57b35d4aaa2bac9c46b7fc37dacbf36a63c5d07f997818564239c  test-touchkeys.c
+d796690dc17cc1d11f993897c91748492678db5e6cbb051b32af0240b8ee6b2ab0698841cef755b0f299419585af351ea55fe9b2b9ed4361524a8721eeb7bdc9  mocha-touchkeys.initd
+b88d2be162e61b6f75ccab0d076aba7bda4481316405501142161d8db67a964a3a37ef4c0c49552a5292b461d36ed3aee58fe7bca3085ac9de54f044601c0cc4  mocha-touchkeys.gschema.override
+"

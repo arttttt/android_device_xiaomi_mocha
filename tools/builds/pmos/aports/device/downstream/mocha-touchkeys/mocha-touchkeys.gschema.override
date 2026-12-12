@@ -1,0 +1,6 @@
+# Phosh's overview on the home key and the menu key below the screen, as on
+# Android: home and the list of recent apps are the one overview in Phosh.
+# Phosh lets a key be bound here only if phoc forwards it, and phoc does not
+# forward Home; mocha-touchkeys makes the home key XF86HomePage.
+[org.gnome.shell.keybindings]
+toggle-overview=['XF86HomePage', 'XF86MenuKB']
