@@ -365,8 +365,16 @@ int main(void)
 		}
 	}
 
-	/* a HAL that hangs keeps the worker, and with it the HAL client */
-	if (light_worker_stop(light_worker, LIGHT_STOP_WAIT))
-		light_hal_free(hal);
+	/*
+	 * A HAL that hangs keeps the worker in a call, inside libgbinder.
+	 * exit() would run libgbinder's destructor, which takes its threads
+	 * down as if none were left: _exit() leaves it all to the kernel, and
+	 * the light as it is.
+	 */
+	if (!light_worker_stop(light_worker, LIGHT_STOP_WAIT)) {
+		fprintf(stderr, "light HAL: no answer, the light left as it is\n");
+		_exit(0);
+	}
+	light_hal_free(hal);
 	return 0;
 }
