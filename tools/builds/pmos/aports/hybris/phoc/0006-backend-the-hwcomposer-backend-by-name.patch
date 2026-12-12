@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 04:20:32 +0200
+Subject: [PATCH 6/6] backend: the hwcomposer backend by name
+
+WLR_BACKENDS takes "hwcomposer", to go with "libinput" on devices whose
+display Android's composer drives. Nothing picks it on its own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/backend.c | 16 ++++++++++++++++
+ docs/env_vars.md  |  2 +-
+ 2 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/backend.c b/subprojects/wlroots-0.20.x/backend/backend.c
+index 3d84aa6..879b8be 100644
+--- a/subprojects/wlroots-0.20.x/backend/backend.c
++++ b/subprojects/wlroots-0.20.x/backend/backend.c
+@@ -32,6 +32,10 @@
+ #include <wlr/backend/x11.h>
+ #endif
+ 
++#if WLR_HAS_HWCOMPOSER_BACKEND
++#include <wlr/backend/hwcomposer.h>
++#endif
++
+ #define WAIT_SESSION_TIMEOUT 10000 // ms
+ 
+ void wlr_backend_init(struct wlr_backend *backend,
+@@ -218,6 +222,16 @@ static struct wlr_backend *attempt_x11_backend(struct wl_event_loop *loop,
+ #endif
+ }
+ 
++static struct wlr_backend *attempt_hwcomposer_backend(
++		struct wl_event_loop *loop) {
++#if WLR_HAS_HWCOMPOSER_BACKEND
++	return wlr_hwcomposer_backend_create(loop);
++#else
++	wlr_log(WLR_ERROR, "Cannot create hwcomposer backend: disabled at compile-time");
++	return NULL;
++#endif
++}
++
+ static struct wlr_backend *attempt_headless_backend(struct wl_event_loop *loop) {
+ 	struct wlr_backend *backend = wlr_headless_backend_create(loop);
+ 	if (backend == NULL) {
+@@ -297,6 +311,8 @@ static bool attempt_backend_by_name(struct wl_event_loop *loop,
+ 		backend = attempt_x11_backend(loop, NULL);
+ 	} else if (strcmp(name, "headless") == 0) {
+ 		backend = attempt_headless_backend(loop);
++	} else if (strcmp(name, "hwcomposer") == 0) {
++		backend = attempt_hwcomposer_backend(loop);
+ 	} else if (strcmp(name, "drm") == 0 || strcmp(name, "libinput") == 0) {
+ 		// DRM and libinput need a session
+ 		if (*session_ptr == NULL) {
+diff --git a/subprojects/wlroots-0.20.x/docs/env_vars.md b/subprojects/wlroots-0.20.x/docs/env_vars.md
+index 59c8f07..128a7bb 100644
+--- a/subprojects/wlroots-0.20.x/docs/env_vars.md
++++ b/subprojects/wlroots-0.20.x/docs/env_vars.md
+@@ -3,7 +3,7 @@ wlroots reads these environment variables
+ # wlroots specific
+ 
+ * *WLR_BACKENDS*: comma-separated list of backends to use (available backends:
+-  libinput, drm, wayland, x11, headless)
++  libinput, drm, wayland, x11, headless, hwcomposer)
+ * *WLR_NO_HARDWARE_CURSORS*: set to 1 to use software cursors instead of
+   hardware cursors
+ * *WLR_XWAYLAND*: specifies the path to an Xwayland binary to be used (instead

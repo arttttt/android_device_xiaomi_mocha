@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 04:13:39 +0200
+Subject: [PATCH 4/6] render/gles2: draw into Android's buffers
+
+On Android's EGL, through libhybris, the GLES2 renderer draws into
+Android's buffers the way it draws into DMA-BUFs, through an EGL image
+of each, and samples them the same way. It no longer needs DMA-BUF
+import where it can draw into Android's buffers instead.
+
+A buffer drawn into goes to the composer with a native fence of the
+drawing, flushed before its fd is taken, as Android's RenderEngine does;
+where EGL makes none, the drawing is finished before the pass is.
+
+The renderer is made on Android's EGL for a backend that takes Android's
+buffers, which has no DRM node to open.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/render/android.h |  6 ++++
+ render/gles2/pass.c      | 37 +++++++++++++++++++-
+ render/gles2/renderer.c  | 75 ++++++++++++++++++++++++++++++++++------
+ render/gles2/texture.c   | 23 +++++++++---
+ render/wlr_renderer.c    | 20 +++++++++++
+ 5 files changed, 145 insertions(+), 16 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/include/render/android.h b/subprojects/wlroots-0.20.x/include/render/android.h
+index dcd470a..a6d52df 100644
+--- a/subprojects/wlroots-0.20.x/include/render/android.h
++++ b/subprojects/wlroots-0.20.x/include/render/android.h
+@@ -11,6 +11,7 @@ struct ANativeWindowBuffer;
+ struct wlr_allocator;
+ struct wlr_drm_format_set;
+ struct wlr_egl;
++struct wlr_renderer;
+ 
+ /**
+  * A buffer of Android's graphics stack, reached through libhybris: a gralloc
+@@ -73,4 +74,9 @@ struct wlr_egl *android_egl_create(void);
+ EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
+ 	struct android_buffer *buffer);
+ 
++/**
++ * A GLES2 renderer on Android's EGL, drawing into Android buffers.
++ */
++struct wlr_renderer *gles2_renderer_create_android(void);
++
+ #endif
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/pass.c b/subprojects/wlroots-0.20.x/render/gles2/pass.c
+index a70ea13..482a46d 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/pass.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/pass.c
+@@ -5,6 +5,8 @@
+ #include <unistd.h>
+ #include <wlr/render/drm_syncobj.h>
+ #include <wlr/util/transform.h>
++#include "config.h"
++#include "render/android.h"
+ #include "render/egl.h"
+ #include "render/gles2.h"
+ #include "util/matrix.h"
+@@ -19,6 +21,39 @@ static struct wlr_gles2_render_pass *get_render_pass(struct wlr_render_pass *wlr
+ 	return pass;
+ }
+ 
++/*
++ * An Android buffer goes to the composer with a sync file that signals when
++ * the GPU has finished drawing into it, the way Android's own RenderEngine
++ * hands one over: a native fence, flushed, then its fd. Where EGL makes none,
++ * the drawing is waited for here. False if the buffer is not Android's.
++ */
++static bool fence_android_buffer(struct wlr_gles2_renderer *renderer,
++		struct wlr_buffer *wlr_buffer) {
++#if HAVE_ANDROID
++	struct android_buffer *buffer = android_buffer_from_buffer(wlr_buffer);
++	if (buffer == NULL) {
++		return false;
++	}
++
++	EGLSyncKHR sync = wlr_egl_create_sync(renderer->egl, -1);
++	if (sync != EGL_NO_SYNC_KHR) {
++		glFlush();
++		int fence_fd = wlr_egl_dup_fence_fd(renderer->egl, sync);
++		wlr_egl_destroy_sync(renderer->egl, sync);
++		if (fence_fd >= 0) {
++			android_buffer_set_acquire_fence(buffer, fence_fd);
++			return true;
++		}
++	}
++
++	glFinish();
++	android_buffer_set_acquire_fence(buffer, -1);
++	return true;
++#else
++	return false;
++#endif
++}
++
+ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+ 	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
+ 	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
+@@ -56,7 +91,7 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
+ 		if (!ok) {
+ 			goto out;
+ 		}
+-	} else {
++	} else if (!fence_android_buffer(renderer, pass->buffer->buffer)) {
+ 		glFlush();
+ 	}
+ 
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/renderer.c b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+index e362dae..5a2dc91 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/renderer.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+@@ -15,6 +15,8 @@
+ #include <wlr/util/box.h>
+ #include <wlr/util/log.h>
+ #include <xf86drm.h>
++#include "config.h"
++#include "render/android.h"
+ #include "render/egl.h"
+ #include "render/gles2.h"
+ #include "render/pixel_format.h"
+@@ -139,12 +141,19 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
+ 	buffer->renderer = renderer;
+ 
+ 	struct wlr_dmabuf_attributes dmabuf = {0};
+-	if (!wlr_buffer_get_dmabuf(wlr_buffer, &dmabuf)) {
++#if HAVE_ANDROID
++	struct android_buffer *android = android_buffer_from_buffer(wlr_buffer);
++#endif
++	if (wlr_buffer_get_dmabuf(wlr_buffer, &dmabuf)) {
++		buffer->image = wlr_egl_create_image_from_dmabuf(renderer->egl,
++			&dmabuf, &buffer->external_only);
++#if HAVE_ANDROID
++	} else if (android != NULL) {
++		buffer->image = android_egl_create_image(renderer->egl, android);
++#endif
++	} else {
+ 		goto error_buffer;
+ 	}
+-
+-	buffer->image = wlr_egl_create_image_from_dmabuf(renderer->egl,
+-		&dmabuf, &buffer->external_only);
+ 	if (buffer->image == EGL_NO_IMAGE_KHR) {
+ 		goto error_buffer;
+ 	}
+@@ -168,7 +177,17 @@ static const struct wlr_drm_format_set *gles2_get_texture_formats(
+ 		struct wlr_renderer *wlr_renderer, uint32_t buffer_caps) {
+ 	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
+ 	if (buffer_caps & WLR_BUFFER_CAP_DMABUF) {
++		if (!renderer->egl->exts.EXT_image_dma_buf_import) {
++			return NULL;
++		}
+ 		return wlr_egl_get_dmabuf_texture_formats(renderer->egl);
++#if HAVE_ANDROID
++	} else if (buffer_caps & WLR_BUFFER_CAP_ANDROID) {
++		if (!renderer->egl->exts.ANDROID_image_native_buffer) {
++			return NULL;
++		}
++		return android_get_formats();
++#endif
+ 	} else if (buffer_caps & WLR_BUFFER_CAP_DATA_PTR) {
+ 		return &renderer->shm_texture_formats;
+ 	} else {
+@@ -179,6 +198,12 @@ static const struct wlr_drm_format_set *gles2_get_texture_formats(
+ static const struct wlr_drm_format_set *gles2_get_render_formats(
+ 		struct wlr_renderer *wlr_renderer) {
+ 	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
++#if HAVE_ANDROID
++	if (!renderer->egl->exts.EXT_image_dma_buf_import &&
++			renderer->egl->exts.ANDROID_image_native_buffer) {
++		return android_get_formats();
++	}
++#endif
+ 	return wlr_egl_get_dmabuf_render_formats(renderer->egl);
+ }
+ 
+@@ -510,6 +535,25 @@ struct wlr_renderer *wlr_gles2_renderer_create_with_drm_fd(int drm_fd) {
+ 	return renderer;
+ }
+ 
++#if HAVE_ANDROID
++struct wlr_renderer *gles2_renderer_create_android(void) {
++	struct wlr_egl *egl = android_egl_create();
++	if (egl == NULL) {
++		wlr_log(WLR_ERROR, "Could not initialize Android's EGL");
++		return NULL;
++	}
++
++	struct wlr_renderer *renderer = wlr_gles2_renderer_create(egl);
++	if (!renderer) {
++		wlr_log(WLR_ERROR, "Failed to create GLES2 renderer");
++		wlr_egl_destroy(egl);
++		return NULL;
++	}
++
++	return renderer;
++}
++#endif
++
+ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 	if (!wlr_egl_make_current(egl, NULL)) {
+ 		return NULL;
+@@ -521,11 +565,27 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 		return NULL;
+ 	}
+ 
++	// What the renderer can draw into: DMA-BUFs, through EGL images, and on
++	// Android's EGL, through libhybris, Android's own buffers the same way.
++	uint32_t render_buffer_caps = 0;
++	if (egl->exts.EXT_image_dma_buf_import) {
++		render_buffer_caps |= WLR_BUFFER_CAP_DMABUF;
++	}
++#if HAVE_ANDROID
++	if (egl->exts.ANDROID_image_native_buffer) {
++		render_buffer_caps |= WLR_BUFFER_CAP_ANDROID;
++	}
++#endif
++	if (render_buffer_caps == 0) {
++		wlr_log(WLR_ERROR, "EGL_EXT_image_dma_buf_import not supported");
++		return NULL;
++	}
++
+ 	struct wlr_gles2_renderer *renderer = calloc(1, sizeof(*renderer));
+ 	if (renderer == NULL) {
+ 		return NULL;
+ 	}
+-	wlr_renderer_init(&renderer->wlr_renderer, &renderer_impl, WLR_BUFFER_CAP_DMABUF);
++	wlr_renderer_init(&renderer->wlr_renderer, &renderer_impl, render_buffer_caps);
+ 	renderer->wlr_renderer.features.output_color_transform = false;
+ 
+ 	wl_list_init(&renderer->buffers);
+@@ -541,11 +601,6 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 	wlr_log(WLR_INFO, "GL renderer: %s", glGetString(GL_RENDERER));
+ 	wlr_log(WLR_INFO, "Supported GLES2 extensions: %s", exts_str);
+ 
+-	if (!renderer->egl->exts.EXT_image_dma_buf_import) {
+-		wlr_log(WLR_ERROR, "EGL_EXT_image_dma_buf_import not supported");
+-		free(renderer);
+-		return NULL;
+-	}
+ 	if (!check_gl_ext(exts_str, "GL_EXT_texture_format_BGRA8888")) {
+ 		wlr_log(WLR_ERROR, "BGRA8888 format not supported by GLES2");
+ 		free(renderer);
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+index 9a967eb..a70145e 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+@@ -10,6 +10,8 @@
+ #include <wlr/render/interface.h>
+ #include <wlr/render/wlr_texture.h>
+ #include <wlr/util/log.h>
++#include "config.h"
++#include "render/android.h"
+ #include "render/egl.h"
+ #include "render/gles2.h"
+ #include "render/pixel_format.h"
+@@ -356,9 +358,11 @@ static struct wlr_texture *gles2_texture_from_pixels(
+ 	return &texture->wlr_texture;
+ }
+ 
+-static struct wlr_texture *gles2_texture_from_dmabuf(
++// A texture of a buffer that EGL makes an image of: a DMA-BUF, or a buffer of
++// Android's own.
++static struct wlr_texture *gles2_texture_from_image_buffer(
+ 		struct wlr_gles2_renderer *renderer, struct wlr_buffer *wlr_buffer,
+-		struct wlr_dmabuf_attributes *attribs) {
++		int width, int height, uint32_t format) {
+ 	if (!renderer->procs.glEGLImageTargetTexture2DOES) {
+ 		return NULL;
+ 	}
+@@ -369,7 +373,7 @@ static struct wlr_texture *gles2_texture_from_dmabuf(
+ 	}
+ 
+ 	struct wlr_gles2_texture *texture =
+-		gles2_texture_create(renderer, attribs->width, attribs->height);
++		gles2_texture_create(renderer, width, height);
+ 	if (texture == NULL) {
+ 		return NULL;
+ 	}
+@@ -377,7 +381,7 @@ static struct wlr_texture *gles2_texture_from_dmabuf(
+ 	texture->target = buffer->external_only ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
+ 	texture->buffer = buffer;
+ 	texture->drm_format = DRM_FORMAT_INVALID; // texture can't be written anyways
+-	texture->has_alpha = pixel_format_has_alpha(attribs->format);
++	texture->has_alpha = pixel_format_has_alpha(format);
+ 
+ 	struct wlr_egl_context prev_ctx;
+ 	wlr_egl_make_current(renderer->egl, &prev_ctx);
+@@ -416,8 +420,17 @@ struct wlr_texture *gles2_texture_from_buffer(struct wlr_renderer *wlr_renderer,
+ 	uint32_t format;
+ 	size_t stride;
+ 	struct wlr_dmabuf_attributes dmabuf;
++#if HAVE_ANDROID
++	struct android_buffer *android = android_buffer_from_buffer(buffer);
++#endif
+ 	if (wlr_buffer_get_dmabuf(buffer, &dmabuf)) {
+-		return gles2_texture_from_dmabuf(renderer, buffer, &dmabuf);
++		return gles2_texture_from_image_buffer(renderer, buffer,
++			dmabuf.width, dmabuf.height, dmabuf.format);
++#if HAVE_ANDROID
++	} else if (android != NULL) {
++		return gles2_texture_from_image_buffer(renderer, buffer,
++			buffer->width, buffer->height, android_buffer_get_format(android));
++#endif
+ 	} else if (wlr_buffer_begin_data_ptr_access(buffer,
+ 			WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride)) {
+ 		struct wlr_texture *tex = gles2_texture_from_pixels(wlr_renderer,
+diff --git a/subprojects/wlroots-0.20.x/render/wlr_renderer.c b/subprojects/wlroots-0.20.x/render/wlr_renderer.c
+index e65314c..6bb62d2 100644
+--- a/subprojects/wlroots-0.20.x/render/wlr_renderer.c
++++ b/subprojects/wlroots-0.20.x/render/wlr_renderer.c
+@@ -25,9 +25,14 @@
+ #include <wlr/render/vulkan.h>
+ #endif // WLR_HAS_VULKAN_RENDERER
+ 
++#include "config.h"
+ #include "render/wlr_renderer.h"
+ #include "util/env.h"
+ 
++#if HAVE_ANDROID
++#include "render/android.h"
++#endif
++
+ void wlr_renderer_init(struct wlr_renderer *renderer,
+ 		const struct wlr_renderer_impl *impl, uint32_t render_buffer_caps) {
+ 	assert(impl->begin_buffer_pass);
+@@ -231,6 +236,21 @@ static struct wlr_renderer *renderer_autocreate(struct wlr_backend *backend, int
+ 
+ 	bool own_drm_fd = false;
+ 
++	// A backend that shows Android's buffers has no DRM node to open: the
++	// renderer to draw into them is GLES2 on Android's own EGL.
++	if (backend != NULL && (backend->buffer_caps & WLR_BUFFER_CAP_ANDROID) &&
++			(is_auto || strcmp(renderer_name, "gles2") == 0)) {
++#if HAVE_ANDROID
++		renderer = gles2_renderer_create_android();
++		if (renderer) {
++			goto out;
++		}
++		log_creation_failure(is_auto, "Failed to create a GLES2 renderer on Android's EGL");
++#else
++		log_creation_failure(is_auto, "Cannot create a GLES2 renderer on Android's EGL: disabled at compile-time");
++#endif
++	}
++
+ 	if ((is_auto && WLR_HAS_GLES2_RENDERER) || strcmp(renderer_name, "gles2") == 0) {
+ 		if (!open_preferred_drm_fd(backend, &drm_fd, &own_drm_fd)) {
+ 			log_creation_failure(is_auto, "Cannot create GLES2 renderer: no DRM FD available");

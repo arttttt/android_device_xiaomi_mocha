@@ -1,0 +1,142 @@
+# Forked from Alpine edge (community/phoc, 0.59.0-r0) for Android's display
+# stack, reached through libhybris: phoc's own wlroots, which it embeds,
+# with our patches 0001-0006 on top of phoc's, for a compositor that shows
+# its outputs through Android's composer:
+# - 0001: wlroots takes an EGL display and context from Android's EGL,
+#   which has neither EGL_EXT_platform_base nor EGL_KHR_no_config_context;
+# - 0002-0004: Android's buffers, which gralloc allocates and GLES2 draws
+#   into on Android's EGL, with the fence of the drawing;
+# - 0005-0006: the hwcomposer backend, ported from Droidian's for wlroots
+#   0.17 to 0.20's buffers, and WLR_BACKENDS="hwcomposer,libinput" to pick
+#   it.
+# The 9999. prefix keeps apk from taking Alpine's phoc, which has no
+# hwcomposer backend, in its place, as temp/lxc does. No LTO: lto1 crashes
+# (an internal compiler error in its IPA passes) linking phoc where
+# pmbootstrap builds armv7, under qemu-arm.
+# Contributor: Bart Ribbers <bribbers@disroot.org>
+# Contributor: Danct12 <danct12@disroot.org>
+# Contributor: Clayton Craft <clayton@craftyguy.net>
+# Contributor: Rasmus Thomsen <oss@cogitri.dev>
+maintainer="team/phosh <newbie13xd@gmail.com>"
+pkgname=phoc
+_pkgver=0.59.0
+pkgver=9999.$_pkgver
+pkgrel=0
+pkgdesc="wlroots based Phone compositor for the Phosh shell"
+arch="armv7"
+url="https://gitlab.gnome.org/World/Phosh/phoc"
+license="GPL-3.0-only"
+depends="
+	$pkgname-schemas
+	dbus
+	gsettings-desktop-schemas
+	mutter-schemas
+	"
+_wlrootsmakedepends="
+	android-headers
+	eudev-dev
+	glslang
+	hwdata-dev
+	libcap-dev
+	libdisplay-info-dev
+	libhybris-dev
+	libseat-dev
+	libxcb-dev
+	xcb-util-image-dev
+	xcb-util-renderutil-dev
+	xcb-util-wm-dev
+	xkeyboard-config-dev
+	xwayland-dev
+	"
+makedepends="
+	glib-dev
+	gmobile-dev
+	gnome-desktop-dev
+	json-glib-dev
+	libdrm-dev
+	libinput-dev
+	libxkbcommon-dev
+	mesa-dev
+	meson
+	pixman-dev
+	py3-docutils
+	wayland-dev
+	wayland-protocols
+	$_wlrootsmakedepends
+	"
+subpackages="
+	$pkgname-dbg
+	$pkgname-doc
+	$pkgname-lang
+	$pkgname-schemas::noarch
+	"
+options="!check" # Needs fullblown EGL
+source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
+	0001-render-egl-ask-of-a-display-handed-in-only-what-wlro.patch
+	0002-buffer-a-capability-for-Android-s-buffers.patch
+	0003-render-android-Android-s-buffers-allocated-through-l.patch
+	0004-render-gles2-draw-into-Android-s-buffers.patch
+	0005-backend-hwcomposer-outputs-through-Android-s-compose.patch
+	0006-backend-the-hwcomposer-backend-by-name.patch
+	"
+replaces="wlroots-phosh"
+builddir="$srcdir/$pkgname-$_pkgver"
+
+prepare() {
+	# phoc's own patches to its wlroots first, which ours go on top of;
+	# keep in sync with diff_files in subprojects/wlroots.wrap
+	local p
+	for p in \
+		text-input-v2/0001-text-input-v3-Introduce-version.patch \
+		text-input-v2/0002-text-input-Add-version-2-events.patch \
+		text-input-v2/0003-text-input-v3-Add-version-2-requests.patch \
+		text-input-v2/0004-text-input-v3-Bump-protocol-version-to-2.patch \
+		0001-Revert-layer-shell-error-on-0-dimension-without-anch.patch
+	do
+		patch -Np1 < subprojects/packagefiles/wlroots/$p \
+			-d subprojects/wlroots-0.20.x
+	done
+
+	default_prepare
+}
+
+build() {
+	abuild-meson \
+		-Db_lto=false \
+		-Dembed-wlroots=enabled \
+		-Dman=true \
+		-Dtests=false \
+		-Dwlroots:allocators=auto,android \
+		-Dwlroots:backends=auto,hwcomposer \
+		--default-library=static \
+		. output
+	meson compile -C output
+}
+
+package() {
+	DESTDIR="$pkgdir/" meson install --no-rebuild -C output
+	install -Dm755 tools/scale-to-fit \
+		-t "$pkgdir"/usr/bin
+
+	# remove unneeded wlroots dev. files
+	rm -r "$pkgdir"/usr/include
+	rm -r "$pkgdir"/usr/lib/libwlroots-*.a
+	rm -r "$pkgdir"/usr/lib/pkgconfig
+}
+
+schemas() {
+	pkgdesc="$pkgdesc (schemas)"
+	depends=
+
+	amove usr/share/glib-2.0/schemas
+}
+
+sha512sums="
+da310971e1fc24e20433e7392e63d436b6acf3d87d9fa9857e1a9acd99abaf58b91f2bdfa7e48d8aa2a51b3a39c795d538e9fe1610b4abcaf6855d5aaa67c954  phoc-0.59.0.tar.xz
+394ca300a1ee35dadc1b54ec7cb161a0215a77b549a23fd004a65c3192d6eb8620fabf02d30056ce8c990efbf554edbc004cf8cf23892e9874d920ae81d753b9  0001-render-egl-ask-of-a-display-handed-in-only-what-wlro.patch
+528b85aed9ad45f8f3495cab9ff938b05778d42971d8e6dde051a55a7ca79149e0d1847adbf712112773f3849971de43a11ff7de73d0009eb9168dfee2cbb0e2  0002-buffer-a-capability-for-Android-s-buffers.patch
+16cacc616558c4ce52a719b0ef07c49e21964fd91d9b6fd5d2bada34dc737263c324987f49e86e2011b6ecefc492d8e16afdc80cdbdbdf26610af7e13369b5bb  0003-render-android-Android-s-buffers-allocated-through-l.patch
+13329e46ea3f0a99fd5df04db49402e23ff8f7340c7b026ce99132467c87f9d3af3fd95c8c9d7d30917f9351a92cab13e053ce3375cbc06c0a9170e2f66ba088  0004-render-gles2-draw-into-Android-s-buffers.patch
+fbc7f15aa3885b0cdec18fe3f2dcea13239d722abf4a61d6532d8eaccc3c4dc2b2e3feb3f1fc7bce6e67e2d044c638dc8a00adfe157e283e80b1948626b2f2c3  0005-backend-hwcomposer-outputs-through-Android-s-compose.patch
+065d52618d0a7f8102204d0e4727656085591080b9e28ac1bc71b73b53d6e489d00d09b5abbdb09e9e4b9f2ad7c3245b45c8c8364803bf71d4739d440b0e60fb  0006-backend-the-hwcomposer-backend-by-name.patch
+"

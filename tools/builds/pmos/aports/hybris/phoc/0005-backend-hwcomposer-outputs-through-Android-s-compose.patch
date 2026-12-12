@@ -1,0 +1,1039 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 04:20:32 +0200
+Subject: [PATCH 5/6] backend/hwcomposer: outputs through Android's composer
+
+A backend for devices whose display only Android's composer drives: the
+HWC2 HAL, reached through libhybris' HWC2 compatibility layer, as
+Droidian's hwcomposer backend for wlroots 0.17 reaches it. Its outputs
+are the composer's displays, each with its one active mode.
+
+The backend takes Android's buffers, which the GLES2 renderer draws into
+on Android's EGL, and shows each as the client target of the display's
+one layer of client composition, as SurfaceFlinger does when it composes
+everything itself: validate, set the client target with the fence of
+the drawing, present. The present fence of a frame signals when it
+shows, and the composer no longer reads the buffer of the frame before:
+the backend releases that buffer, reports the presentation and asks for
+the next frame then, as the DRM backend does on a page flip, so it needs
+no vsync from the composer.
+
+The composer calls back from its binder threads, with the displays it
+has as soon as the callbacks are registered; the callbacks only queue
+what they hear, for the event loop to act on. They cannot be
+unregistered, so what they call into outlives the backend.
+
+The backend is the "hwcomposer" one of the backends option, built with
+the GLES2 renderer and the Android allocator, and needs libhybris'
+libhwc2.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/backend.c     | 300 +++++++++++++++++++
+ backend/hwcomposer/meson.build   |  21 ++
+ backend/hwcomposer/output.c      | 474 +++++++++++++++++++++++++++++++
+ backend/meson.build              |   4 +
+ include/backend/hwcomposer.h     |  65 +++++
+ include/meson.build              |   3 +
+ include/wlr/backend/hwcomposer.h |  28 ++
+ include/wlr/config.h.in          |   8 +
+ meson.build                      |   1 +
+ meson.options                    |   2 +-
+ 10 files changed, 905 insertions(+), 1 deletion(-)
+ create mode 100644 backend/hwcomposer/backend.c
+ create mode 100644 backend/hwcomposer/meson.build
+ create mode 100644 backend/hwcomposer/output.c
+ create mode 100644 include/backend/hwcomposer.h
+ create mode 100644 include/wlr/backend/hwcomposer.h
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/backend.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/backend.c
+new file mode 100644
+index 0000000..5662f0b
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/backend.c
+@@ -0,0 +1,300 @@
++#include <assert.h>
++#include <errno.h>
++#include <inttypes.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <sys/eventfd.h>
++#include <unistd.h>
++#include <wayland-util.h>
++#include <wlr/interfaces/wlr_output.h>
++#include <wlr/util/log.h>
++#include "backend/hwcomposer.h"
++
++/*
++ * The composer calls back from its binder threads: with the displays it has
++ * when the callbacks are registered, before that call returns, and later as
++ * displays come and go or want drawing again. The callbacks only queue what
++ * they are told, for the event loop to act on.
++ *
++ * The composer cannot be told to stop calling, so what it calls into is never
++ * freed: once the backend is gone, the callbacks find the queue closed.
++ */
++enum hwcomposer_event_type {
++	HWCOMPOSER_EVENT_HOTPLUG,
++	HWCOMPOSER_EVENT_REFRESH,
++};
++
++struct hwcomposer_event {
++	enum hwcomposer_event_type type;
++	hwc2_display_t display_id;
++	bool connected;
++};
++
++struct hwcomposer_events {
++	HWC2EventListener listener;
++
++	pthread_mutex_t lock;
++	bool closed;
++	struct wl_array queue; // struct hwcomposer_event
++	int fd; // eventfd, readable while the queue is not empty
++};
++
++static void queue_event(HWC2EventListener *listener,
++		const struct hwcomposer_event *event) {
++	struct hwcomposer_events *events =
++		wl_container_of(listener, events, listener);
++
++	pthread_mutex_lock(&events->lock);
++	if (events->closed) {
++		pthread_mutex_unlock(&events->lock);
++		return;
++	}
++	struct hwcomposer_event *queued =
++		wl_array_add(&events->queue, sizeof(*queued));
++	if (queued != NULL) {
++		*queued = *event;
++		uint64_t one = 1;
++		if (write(events->fd, &one, sizeof(one)) < 0) {
++			wlr_log_errno(WLR_ERROR, "Failed to wake the event loop");
++		}
++	} else {
++		wlr_log(WLR_ERROR, "Lost a composer event: out of memory");
++	}
++	pthread_mutex_unlock(&events->lock);
++}
++
++static void handle_vsync(HWC2EventListener *listener, int32_t sequence_id,
++		hwc2_display_t display_id, int64_t timestamp) {
++	// Vsync stays off: frames follow present fences
++}
++
++static void handle_hotplug(HWC2EventListener *listener, int32_t sequence_id,
++		hwc2_display_t display_id, bool connected, bool primary_display) {
++	queue_event(listener, &(struct hwcomposer_event){
++		.type = HWCOMPOSER_EVENT_HOTPLUG,
++		.display_id = display_id,
++		.connected = connected,
++	});
++}
++
++static void handle_refresh(HWC2EventListener *listener, int32_t sequence_id,
++		hwc2_display_t display_id) {
++	queue_event(listener, &(struct hwcomposer_event){
++		.type = HWCOMPOSER_EVENT_REFRESH,
++		.display_id = display_id,
++	});
++}
++
++static struct hwcomposer_events *events_create(void) {
++	struct hwcomposer_events *events = calloc(1, sizeof(*events));
++	if (events == NULL) {
++		return NULL;
++	}
++
++	events->fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
++	if (events->fd < 0) {
++		wlr_log_errno(WLR_ERROR, "Failed to create an eventfd");
++		free(events);
++		return NULL;
++	}
++
++	events->listener = (HWC2EventListener){
++		.on_vsync_received = handle_vsync,
++		.on_hotplug_received = handle_hotplug,
++		.on_refresh_received = handle_refresh,
++	};
++	pthread_mutex_init(&events->lock, NULL);
++	wl_array_init(&events->queue);
++	return events;
++}
++
++// Freed only if the composer was never given it
++static void events_close(struct hwcomposer_events *events, bool registered) {
++	pthread_mutex_lock(&events->lock);
++	events->closed = true;
++	wl_array_release(&events->queue);
++	wl_array_init(&events->queue);
++	close(events->fd);
++	events->fd = -1;
++	pthread_mutex_unlock(&events->lock);
++
++	if (!registered) {
++		pthread_mutex_destroy(&events->lock);
++		free(events);
++	}
++}
++
++static struct wlr_hwcomposer_output *find_output(
++		struct wlr_hwcomposer_backend *backend, hwc2_display_t display_id) {
++	struct wlr_hwcomposer_output *output;
++	wl_list_for_each(output, &backend->outputs, link) {
++		if (output->display_id == display_id) {
++			return output;
++		}
++	}
++	return NULL;
++}
++
++static void handle_display_hotplug(struct wlr_hwcomposer_backend *backend,
++		hwc2_display_t display_id, bool connected) {
++	wlr_log(WLR_INFO, "Composer display %"PRIu64" %s", (uint64_t)display_id,
++		connected ? "connected" : "disconnected");
++
++	hwc2_compat_device_on_hotplug(backend->device, display_id, connected);
++
++	struct wlr_hwcomposer_output *output = find_output(backend, display_id);
++	if (connected && output == NULL) {
++		hwcomposer_output_create(backend, display_id);
++	} else if (!connected && output != NULL) {
++		wlr_output_destroy(&output->wlr_output);
++	}
++}
++
++static void process_events(struct wlr_hwcomposer_backend *backend) {
++	struct hwcomposer_events *events = backend->events;
++
++	pthread_mutex_lock(&events->lock);
++	uint64_t count;
++	if (read(events->fd, &count, sizeof(count)) < 0 && errno != EAGAIN) {
++		wlr_log_errno(WLR_ERROR, "Failed to read the eventfd");
++	}
++	struct wl_array queue = events->queue;
++	wl_array_init(&events->queue);
++	pthread_mutex_unlock(&events->lock);
++
++	struct hwcomposer_event *event;
++	wl_array_for_each(event, &queue) {
++		switch (event->type) {
++		case HWCOMPOSER_EVENT_HOTPLUG:
++			handle_display_hotplug(backend, event->display_id,
++				event->connected);
++			break;
++		case HWCOMPOSER_EVENT_REFRESH: {
++			struct wlr_hwcomposer_output *output =
++				find_output(backend, event->display_id);
++			if (output != NULL) {
++				hwcomposer_output_refresh(output);
++			}
++			break;
++		}
++		}
++	}
++	wl_array_release(&queue);
++}
++
++static int handle_events_readable(int fd, uint32_t mask, void *data) {
++	struct wlr_hwcomposer_backend *backend = data;
++	process_events(backend);
++	return 0;
++}
++
++struct wlr_hwcomposer_backend *hwcomposer_backend_from_backend(
++		struct wlr_backend *wlr_backend) {
++	assert(wlr_backend_is_hwcomposer(wlr_backend));
++	struct wlr_hwcomposer_backend *backend =
++		wl_container_of(wlr_backend, backend, backend);
++	return backend;
++}
++
++static bool backend_start(struct wlr_backend *wlr_backend) {
++	struct wlr_hwcomposer_backend *backend =
++		hwcomposer_backend_from_backend(wlr_backend);
++	wlr_log(WLR_INFO, "Starting hwcomposer backend");
++
++	struct wlr_hwcomposer_output *output;
++	wl_list_for_each(output, &backend->outputs, link) {
++		wl_signal_emit_mutable(&backend->backend.events.new_output,
++			&output->wlr_output);
++	}
++
++	backend->started = true;
++
++	// The displays the composer had when the callbacks were registered
++	process_events(backend);
++
++	return true;
++}
++
++static void backend_destroy(struct wlr_backend *wlr_backend) {
++	if (!wlr_backend) {
++		return;
++	}
++	struct wlr_hwcomposer_backend *backend =
++		hwcomposer_backend_from_backend(wlr_backend);
++
++	wlr_backend_finish(wlr_backend);
++
++	struct wlr_hwcomposer_output *output, *output_tmp;
++	wl_list_for_each_safe(output, output_tmp, &backend->outputs, link) {
++		wlr_output_destroy(&output->wlr_output);
++	}
++
++	wl_event_source_remove(backend->events_source);
++	events_close(backend->events, true);
++	wl_list_remove(&backend->event_loop_destroy.link);
++
++	// libhybris has no way to let go of the composer
++	free(backend);
++}
++
++static const struct wlr_backend_impl backend_impl = {
++	.start = backend_start,
++	.destroy = backend_destroy,
++};
++
++bool wlr_backend_is_hwcomposer(struct wlr_backend *backend) {
++	return backend->impl == &backend_impl;
++}
++
++static void handle_event_loop_destroy(struct wl_listener *listener,
++		void *data) {
++	struct wlr_hwcomposer_backend *backend =
++		wl_container_of(listener, backend, event_loop_destroy);
++	backend_destroy(&backend->backend);
++}
++
++struct wlr_backend *wlr_hwcomposer_backend_create(struct wl_event_loop *loop) {
++	wlr_log(WLR_INFO, "Creating hwcomposer backend");
++
++	struct wlr_hwcomposer_backend *backend = calloc(1, sizeof(*backend));
++	if (backend == NULL) {
++		wlr_log(WLR_ERROR, "Failed to allocate wlr_hwcomposer_backend");
++		return NULL;
++	}
++	wlr_backend_init(&backend->backend, &backend_impl);
++	backend->backend.buffer_caps = WLR_BUFFER_CAP_ANDROID;
++	backend->event_loop = loop;
++	wl_list_init(&backend->outputs);
++
++	backend->events = events_create();
++	if (backend->events == NULL) {
++		goto error_backend;
++	}
++	backend->events_source = wl_event_loop_add_fd(loop, backend->events->fd,
++		WL_EVENT_READABLE, handle_events_readable, backend);
++	if (backend->events_source == NULL) {
++		wlr_log(WLR_ERROR, "Failed to add the composer events to the event loop");
++		goto error_events;
++	}
++
++	backend->device = hwc2_compat_device_new(false);
++	if (backend->device == NULL) {
++		wlr_log(WLR_ERROR, "Failed to reach Android's composer");
++		goto error_events_source;
++	}
++	hwc2_compat_device_register_callback(backend->device,
++		&backend->events->listener, 0);
++
++	backend->event_loop_destroy.notify = handle_event_loop_destroy;
++	wl_event_loop_add_destroy_listener(loop, &backend->event_loop_destroy);
++
++	return &backend->backend;
++
++error_events_source:
++	wl_event_source_remove(backend->events_source);
++error_events:
++	events_close(backend->events, false);
++error_backend:
++	free(backend);
++	return NULL;
++}
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+new file mode 100644
+index 0000000..3c7cf04
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -0,0 +1,21 @@
++# Outputs through Android's composer, the HWC2 HAL that libhybris reaches,
++# showing Android's buffers.
++hwcomposer_required = 'hwcomposer' in backends
++if not features['gles2-renderer'] or not internal_features['android']
++	if hwcomposer_required
++		error('The hwcomposer backend needs the GLES2 renderer and the Android allocator')
++	endif
++	subdir_done()
++endif
++
++libhwc2 = dependency('libhwc2', required: hwcomposer_required)
++if not libhwc2.found()
++	subdir_done()
++endif
++
++wlr_files += files(
++	'backend.c',
++	'output.c',
++)
++wlr_deps += libhwc2
++features += { 'hwcomposer-backend': true }
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+new file mode 100644
+index 0000000..d3483c6
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -0,0 +1,474 @@
++#include <assert.h>
++#include <drm_fourcc.h>
++#include <errno.h>
++#include <inttypes.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++#include <wlr/interfaces/wlr_output.h>
++#include <wlr/util/log.h>
++#include "backend/hwcomposer.h"
++#include "render/android.h"
++#include "types/wlr_output.h"
++
++static const uint32_t SUPPORTED_OUTPUT_STATE =
++	WLR_OUTPUT_STATE_BACKEND_OPTIONAL |
++	WLR_OUTPUT_STATE_BUFFER |
++	WLR_OUTPUT_STATE_ENABLED |
++	WLR_OUTPUT_STATE_MODE;
++
++// How long a commit waits for the frame before it to show, at most
++#define PRESENT_FENCE_TIMEOUT_MS 1000
++
++static struct wlr_hwcomposer_output *hwcomposer_output_from_output(
++		struct wlr_output *wlr_output) {
++	assert(wlr_output_is_hwcomposer(wlr_output));
++	struct wlr_hwcomposer_output *output =
++		wl_container_of(wlr_output, output, wlr_output);
++	return output;
++}
++
++static int frame_delay_ms(struct wlr_hwcomposer_output *output) {
++	int delay = output->refresh_period / 1000000;
++	return delay > 0 ? delay : 1;
++}
++
++static bool mode_is_ours(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_state *state) {
++	switch (state->mode_type) {
++	case WLR_OUTPUT_STATE_MODE_FIXED:
++		return state->mode == &output->mode;
++	case WLR_OUTPUT_STATE_MODE_CUSTOM:
++		return state->custom_mode.width == output->mode.width &&
++			state->custom_mode.height == output->mode.height &&
++			(state->custom_mode.refresh == 0 ||
++			state->custom_mode.refresh == output->mode.refresh);
++	}
++	return false;
++}
++
++static bool buffer_fills_output(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_state *state) {
++	struct wlr_fbox src;
++	output_state_get_buffer_src_box(state, &src);
++	struct wlr_box dst;
++	output_state_get_buffer_dst_box(state, &dst);
++	return src.x == 0 && src.y == 0 &&
++		src.width == state->buffer->width &&
++		src.height == state->buffer->height &&
++		dst.x == 0 && dst.y == 0 &&
++		dst.width == output->mode.width && dst.height == output->mode.height;
++}
++
++static bool output_test(struct wlr_output *wlr_output,
++		const struct wlr_output_state *state) {
++	struct wlr_hwcomposer_output *output =
++		hwcomposer_output_from_output(wlr_output);
++
++	uint32_t unsupported = state->committed & ~SUPPORTED_OUTPUT_STATE;
++	if (unsupported != 0) {
++		wlr_log(WLR_DEBUG, "Unsupported output state fields: 0x%"PRIx32,
++			unsupported);
++		return false;
++	}
++
++	// The composer's display mode is what it is
++	if ((state->committed & WLR_OUTPUT_STATE_MODE) &&
++			!mode_is_ours(output, state)) {
++		wlr_log(WLR_DEBUG, "Only the composer's active mode is supported");
++		return false;
++	}
++
++	// One layer, of client composition, takes whole buffers drawn for it
++	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
++		if (android_buffer_from_buffer(state->buffer) == NULL) {
++			wlr_log(WLR_DEBUG, "Only Android's buffers can be shown");
++			return false;
++		}
++		if (!buffer_fills_output(output, state)) {
++			wlr_log(WLR_DEBUG, "Only buffers that fill the output can be shown");
++			return false;
++		}
++	}
++
++	return true;
++}
++
++static void cancel_present(struct wlr_hwcomposer_output *output) {
++	if (output->present_source != NULL) {
++		wl_event_source_remove(output->present_source);
++		output->present_source = NULL;
++	}
++	if (output->present_fence >= 0) {
++		close(output->present_fence);
++		output->present_fence = -1;
++	}
++	output->presenting = false;
++}
++
++/*
++ * The frame last presented shows: the buffer it took the place of is free,
++ * and the compositor may draw the next one.
++ */
++static void finish_present(struct wlr_hwcomposer_output *output,
++		bool send_frame) {
++	assert(output->presenting);
++	uint32_t commit_seq = output->present_commit_seq;
++	cancel_present(output);
++
++	wlr_buffer_unlock(output->previous);
++	output->previous = NULL;
++
++	struct wlr_output_event_present event = {
++		.commit_seq = commit_seq,
++		.presented = true,
++		.refresh = output->refresh_period,
++		.flags = WLR_OUTPUT_PRESENT_VSYNC | WLR_OUTPUT_PRESENT_HW_COMPLETION,
++	};
++	wlr_output_send_present(&output->wlr_output, &event);
++
++	if (send_frame) {
++		wlr_output_send_frame(&output->wlr_output);
++	}
++}
++
++static int handle_present_fence(int fd, uint32_t mask, void *data) {
++	struct wlr_hwcomposer_output *output = data;
++	finish_present(output, true);
++	return 0;
++}
++
++static int handle_frame_timer(void *data) {
++	struct wlr_hwcomposer_output *output = data;
++	if (output->presenting) {
++		finish_present(output, true);
++	} else {
++		wlr_output_send_frame(&output->wlr_output);
++	}
++	return 0;
++}
++
++// For a frame presented before the one before it showed
++static void wait_present(struct wlr_hwcomposer_output *output) {
++	if (!output->presenting) {
++		return;
++	}
++
++	if (output->present_fence >= 0) {
++		struct pollfd pfd = {
++			.fd = output->present_fence,
++			.events = POLLIN,
++		};
++		int ret;
++		do {
++			ret = poll(&pfd, 1, PRESENT_FENCE_TIMEOUT_MS);
++		} while (ret < 0 && errno == EINTR);
++		if (ret == 0) {
++			wlr_log(WLR_ERROR, "Output %s: the frame before took more "
++				"than %d ms to show", output->wlr_output.name,
++				PRESENT_FENCE_TIMEOUT_MS);
++		} else if (ret < 0) {
++			wlr_log_errno(WLR_ERROR, "Failed to wait for a present fence");
++		}
++	}
++
++	finish_present(output, false);
++}
++
++static bool output_present(struct wlr_hwcomposer_output *output,
++		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
++	struct android_buffer *buffer = android_buffer_from_buffer(wlr_buffer);
++	assert(buffer != NULL);
++
++	wait_present(output);
++
++	uint32_t num_types = 0, num_requests = 0;
++	hwc2_error_t error = hwc2_compat_display_validate(output->display,
++		&num_types, &num_requests);
++	if (error != HWC2_ERROR_NONE && error != HWC2_ERROR_HAS_CHANGES) {
++		wlr_log(WLR_ERROR, "Output %s: validate failed: %d",
++			output->wlr_output.name, error);
++		return false;
++	}
++	if (num_types != 0 || num_requests != 0) {
++		wlr_log(WLR_ERROR, "Output %s: the composer asks for changes to "
++			"the client layer", output->wlr_output.name);
++		return false;
++	}
++	error = hwc2_compat_display_accept_changes(output->display);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: accepting changes failed: %d",
++			output->wlr_output.name, error);
++		return false;
++	}
++
++	// The composer takes the fence, error or not
++	error = hwc2_compat_display_set_client_target(output->display, 0,
++		android_buffer_get_native(buffer),
++		android_buffer_take_acquire_fence(buffer), HAL_DATASPACE_UNKNOWN);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: setting the client target failed: %d",
++			output->wlr_output.name, error);
++		return false;
++	}
++
++	int present_fence = -1;
++	error = hwc2_compat_display_present(output->display, &present_fence);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: present failed: %d",
++			output->wlr_output.name, error);
++		if (present_fence >= 0) {
++			close(present_fence);
++		}
++		return false;
++	}
++
++	// The present fence signals when this frame shows, and the composer no
++	// longer reads the buffer of the frame before.
++	assert(output->previous == NULL);
++	output->previous = output->front;
++	output->front = wlr_buffer_lock(wlr_buffer);
++
++	output->presenting = true;
++	output->present_commit_seq = commit_seq;
++	output->present_fence = present_fence;
++	if (present_fence >= 0) {
++		output->present_source = wl_event_loop_add_fd(
++			output->backend->event_loop, present_fence, WL_EVENT_READABLE,
++			handle_present_fence, output);
++		if (output->present_source != NULL) {
++			return true;
++		}
++		wlr_log(WLR_ERROR, "Failed to watch a present fence");
++	}
++
++	// Without a fence to watch, the frame shows by the next refresh
++	wl_event_source_timer_update(output->frame_timer, frame_delay_ms(output));
++	return true;
++}
++
++static void release_buffers(struct wlr_hwcomposer_output *output) {
++	cancel_present(output);
++	wlr_buffer_unlock(output->previous);
++	output->previous = NULL;
++	wlr_buffer_unlock(output->front);
++	output->front = NULL;
++}
++
++static bool output_set_power(struct wlr_hwcomposer_output *output,
++		bool enabled) {
++	if (!enabled) {
++		wait_present(output);
++	}
++
++	hwc2_error_t error = hwc2_compat_display_set_power_mode(output->display,
++		enabled ? HWC2_POWER_MODE_ON : HWC2_POWER_MODE_OFF);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: setting the power mode failed: %d",
++			output->wlr_output.name, error);
++		return false;
++	}
++
++	if (!enabled) {
++		// The display is off, and nothing on it is read any more
++		release_buffers(output);
++		wl_event_source_timer_update(output->frame_timer, 0);
++	}
++	return true;
++}
++
++static bool output_commit(struct wlr_output *wlr_output,
++		const struct wlr_output_state *state) {
++	struct wlr_hwcomposer_output *output =
++		hwcomposer_output_from_output(wlr_output);
++
++	if (!output_test(wlr_output, state)) {
++		return false;
++	}
++
++	if ((state->committed & WLR_OUTPUT_STATE_ENABLED) &&
++			!output_set_power(output, state->enabled)) {
++		return false;
++	}
++
++	if (!output_pending_enabled(wlr_output, state)) {
++		return true;
++	}
++
++	uint32_t commit_seq = wlr_output->commit_seq + 1;
++	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
++		return output_present(output, state->buffer, commit_seq);
++	}
++
++	// Nothing new to show: the next frame comes after a refresh
++	output_defer_present(wlr_output, (struct wlr_output_event_present){
++		.commit_seq = commit_seq,
++		.presented = false,
++	});
++	if (!output->presenting) {
++		wl_event_source_timer_update(output->frame_timer,
++			frame_delay_ms(output));
++	}
++	return true;
++}
++
++static const struct wlr_drm_format_set *output_get_primary_formats(
++		struct wlr_output *wlr_output, uint32_t buffer_caps) {
++	static const struct wlr_drm_format_set no_formats = {0};
++	if (!(buffer_caps & WLR_BUFFER_CAP_ANDROID)) {
++		return &no_formats;
++	}
++	return android_get_formats();
++}
++
++void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output) {
++	// The composer wants the display drawn again, whether damaged or not
++	wlr_output_schedule_frame(&output->wlr_output);
++}
++
++static void output_destroy(struct wlr_output *wlr_output) {
++	struct wlr_hwcomposer_output *output =
++		hwcomposer_output_from_output(wlr_output);
++
++	wlr_output_finish(wlr_output);
++
++	release_buffers(output);
++	wl_event_source_remove(output->frame_timer);
++	wl_list_remove(&output->link);
++
++	hwc2_compat_display_destroy_layer(output->display, output->layer);
++	hwc2_compat_device_destroy_display(output->backend->device,
++		output->display);
++
++	free(output);
++}
++
++static const struct wlr_output_impl output_impl = {
++	.destroy = output_destroy,
++	.test = output_test,
++	.commit = output_commit,
++	.get_primary_formats = output_get_primary_formats,
++};
++
++bool wlr_output_is_hwcomposer(struct wlr_output *wlr_output) {
++	return wlr_output->impl == &output_impl;
++}
++
++// A layer of client composition over the whole display, as SurfaceFlinger
++// sets up when it composes everything itself.
++static hwc2_compat_layer_t *create_client_layer(hwc2_compat_display_t *display,
++		int width, int height) {
++	hwc2_compat_layer_t *layer = hwc2_compat_display_create_layer(display);
++	if (layer == NULL) {
++		return NULL;
++	}
++	hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_CLIENT);
++	hwc2_compat_layer_set_blend_mode(layer, HWC2_BLEND_MODE_NONE);
++	hwc2_compat_layer_set_source_crop(layer, 0.0f, 0.0f, width, height);
++	hwc2_compat_layer_set_display_frame(layer, 0, 0, width, height);
++	hwc2_compat_layer_set_visible_region(layer, 0, 0, width, height);
++	return layer;
++}
++
++struct wlr_hwcomposer_output *hwcomposer_output_create(
++		struct wlr_hwcomposer_backend *backend, hwc2_display_t display_id) {
++	hwc2_compat_display_t *display =
++		hwc2_compat_device_get_display_by_id(backend->device, display_id);
++	if (display == NULL) {
++		wlr_log(WLR_ERROR, "The composer has no display %"PRIu64,
++			(uint64_t)display_id);
++		return NULL;
++	}
++
++	HWC2DisplayConfig *config = hwc2_compat_display_get_active_config(display);
++	if (config == NULL) {
++		wlr_log(WLR_ERROR, "Composer display %"PRIu64" has no active config",
++			(uint64_t)display_id);
++		goto error_display;
++	}
++
++	struct wlr_hwcomposer_output *output = calloc(1, sizeof(*output));
++	if (output == NULL) {
++		wlr_log(WLR_ERROR, "Failed to allocate wlr_hwcomposer_output");
++		goto error_config;
++	}
++	output->backend = backend;
++	output->display_id = display_id;
++	output->display = display;
++	output->present_fence = -1;
++	output->refresh_period = config->vsyncPeriod > 0 ? config->vsyncPeriod :
++		1000000000000LL / HWCOMPOSER_DEFAULT_REFRESH;
++	output->mode = (struct wlr_output_mode){
++		.width = config->width,
++		.height = config->height,
++		.refresh = 1000000000000LL / output->refresh_period,
++		.preferred = true,
++	};
++
++	output->layer = create_client_layer(display, config->width, config->height);
++	if (output->layer == NULL) {
++		wlr_log(WLR_ERROR, "Failed to create a layer on composer display %"PRIu64,
++			(uint64_t)display_id);
++		goto error_output;
++	}
++
++	output->frame_timer = wl_event_loop_add_timer(backend->event_loop,
++		handle_frame_timer, output);
++	if (output->frame_timer == NULL) {
++		wlr_log(WLR_ERROR, "Failed to create a frame timer");
++		goto error_layer;
++	}
++
++	// What gralloc and the composer take for certain, as SurfaceFlinger's
++	// client target: RGBA_8888, which is DRM's ABGR8888.
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	wlr_output_state_set_mode(&state, &output->mode);
++	wlr_output_state_set_render_format(&state, DRM_FORMAT_ABGR8888);
++
++	struct wlr_output *wlr_output = &output->wlr_output;
++	wlr_output_init(wlr_output, &backend->backend, &output_impl,
++		backend->event_loop, &state);
++	wlr_output_state_finish(&state);
++	wl_list_insert(&wlr_output->modes, &output->mode.link);
++
++	// The composer's DPI is in dots per inch
++	if (config->dpiX > 0 && config->dpiY > 0) {
++		wlr_output->phys_width = config->width / config->dpiX * 25.4f;
++		wlr_output->phys_height = config->height / config->dpiY * 25.4f;
++	}
++	free(config);
++
++	char name[64];
++	snprintf(name, sizeof(name), "HWCOMPOSER-%"PRIu64, (uint64_t)display_id + 1);
++	wlr_output_set_name(wlr_output, name);
++
++	char description[128];
++	snprintf(description, sizeof(description),
++		"Android composer display %"PRIu64, (uint64_t)display_id);
++	wlr_output_set_description(wlr_output, description);
++
++	wl_list_insert(&backend->outputs, &output->link);
++
++	wlr_log(WLR_INFO, "Output %s: %dx%d at %.3f Hz", name, output->mode.width,
++		output->mode.height, output->mode.refresh / 1000.0f);
++
++	if (backend->started) {
++		wl_signal_emit_mutable(&backend->backend.events.new_output, wlr_output);
++	}
++
++	return output;
++
++error_layer:
++	hwc2_compat_display_destroy_layer(display, output->layer);
++error_output:
++	free(output);
++error_config:
++	free(config);
++error_display:
++	hwc2_compat_device_destroy_display(backend->device, display);
++	return NULL;
++}
+diff --git a/subprojects/wlroots-0.20.x/backend/meson.build b/subprojects/wlroots-0.20.x/backend/meson.build
+index ed977d3..a751e6a 100644
+--- a/subprojects/wlroots-0.20.x/backend/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/meson.build
+@@ -24,6 +24,10 @@ foreach backend : all_backends
+ 	endif
+ endforeach
+ 
++if 'hwcomposer' in backends or 'auto' in backends
++	subdir('hwcomposer')
++endif
++
+ subdir('multi')
+ subdir('wayland')
+ subdir('headless')
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+new file mode 100644
+index 0000000..ba5bf57
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -0,0 +1,65 @@
++#ifndef BACKEND_HWCOMPOSER_H
++#define BACKEND_HWCOMPOSER_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <wlr/backend/hwcomposer.h>
++#include <wlr/backend/interface.h>
++#include <wlr/interfaces/wlr_output.h>
++
++#include <android-config.h>
++#include <hybris/hwc2/hwc2_compatibility_layer.h>
++
++#define HWCOMPOSER_DEFAULT_REFRESH (60 * 1000) // 60 Hz
++
++struct hwcomposer_events;
++
++struct wlr_hwcomposer_backend {
++	struct wlr_backend backend;
++	struct wl_event_loop *event_loop;
++	struct wl_listener event_loop_destroy;
++	bool started;
++
++	hwc2_compat_device_t *device;
++	// What the composer reports from its binder threads, for the event loop
++	struct hwcomposer_events *events;
++	struct wl_event_source *events_source;
++
++	struct wl_list outputs; // wlr_hwcomposer_output.link
++};
++
++struct wlr_hwcomposer_output {
++	struct wlr_output wlr_output;
++	struct wlr_hwcomposer_backend *backend;
++	struct wl_list link;
++
++	hwc2_display_t display_id;
++	hwc2_compat_display_t *display;
++	// The one layer, of client composition, that shows what wlroots draws
++	hwc2_compat_layer_t *layer;
++	struct wlr_output_mode mode;
++	int64_t refresh_period; // ns
++
++	// The buffer on screen, and the one it took the place of, which the
++	// composer reads until the present fence of the frame after it signals
++	struct wlr_buffer *front;
++	struct wlr_buffer *previous;
++
++	// The frame last presented, until it shows
++	bool presenting;
++	uint32_t present_commit_seq;
++	int present_fence;
++	struct wl_event_source *present_source;
++
++	// Frames for commits the composer gives no fence for
++	struct wl_event_source *frame_timer;
++};
++
++struct wlr_hwcomposer_backend *hwcomposer_backend_from_backend(
++	struct wlr_backend *wlr_backend);
++
++struct wlr_hwcomposer_output *hwcomposer_output_create(
++	struct wlr_hwcomposer_backend *backend, hwc2_display_t display_id);
++void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output);
++
++#endif
+diff --git a/subprojects/wlroots-0.20.x/include/meson.build b/subprojects/wlroots-0.20.x/include/meson.build
+index 165166c..92d6177 100644
+--- a/subprojects/wlroots-0.20.x/include/meson.build
++++ b/subprojects/wlroots-0.20.x/include/meson.build
+@@ -11,6 +11,9 @@ endif
+ if not features.get('x11-backend')
+ 	exclude_files += 'backend/x11.h'
+ endif
++if not features.get('hwcomposer-backend')
++	exclude_files += 'backend/hwcomposer.h'
++endif
+ if not features.get('xwayland')
+ 	exclude_files += 'xwayland.h'
+ endif
+diff --git a/subprojects/wlroots-0.20.x/include/wlr/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/wlr/backend/hwcomposer.h
+new file mode 100644
+index 0000000..87dc926
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/include/wlr/backend/hwcomposer.h
+@@ -0,0 +1,28 @@
++/*
++ * This an unstable interface of wlroots. No guarantees are made regarding the
++ * future consistency of this API.
++ */
++#ifndef WLR_USE_UNSTABLE
++#error "Add -DWLR_USE_UNSTABLE to enable unstable wlroots features"
++#endif
++
++#ifndef WLR_BACKEND_HWCOMPOSER_H
++#define WLR_BACKEND_HWCOMPOSER_H
++
++#include <wlr/backend.h>
++#include <wlr/types/wlr_output.h>
++
++/**
++ * Creates a backend that shows its outputs through Android's composer, the
++ * HWC2 HAL, reached through libhybris. Its outputs are the composer's
++ * displays, as the composer reports them; it has no inputs.
++ *
++ * It takes Android's buffers only, which the GLES2 renderer draws into on
++ * Android's EGL.
++ */
++struct wlr_backend *wlr_hwcomposer_backend_create(struct wl_event_loop *loop);
++
++bool wlr_backend_is_hwcomposer(struct wlr_backend *backend);
++bool wlr_output_is_hwcomposer(struct wlr_output *output);
++
++#endif
+diff --git a/subprojects/wlroots-0.20.x/include/wlr/config.h.in b/subprojects/wlroots-0.20.x/include/wlr/config.h.in
+index ef18634..bc39793 100644
+--- a/subprojects/wlroots-0.20.x/include/wlr/config.h.in
++++ b/subprojects/wlroots-0.20.x/include/wlr/config.h.in
+@@ -22,6 +22,14 @@
+  * Required for <wlr/backend/x11.h>.
+  */
+ #mesondefine WLR_HAS_X11_BACKEND
++/**
++ * Whether the hwcomposer backend, which shows outputs through Android's
++ * composer, is compile-time enabled. Equivalent to the pkg-config
++ * "have_hwcomposer_backend" variable.
++ *
++ * Required for <wlr/backend/hwcomposer.h>.
++ */
++#mesondefine WLR_HAS_HWCOMPOSER_BACKEND
+ 
+ /**
+  * Whether the GLES2 renderer is compile-time enabled. Equivalent to the
+diff --git a/subprojects/wlroots-0.20.x/meson.build b/subprojects/wlroots-0.20.x/meson.build
+index 2528032..dcc9148 100644
+--- a/subprojects/wlroots-0.20.x/meson.build
++++ b/subprojects/wlroots-0.20.x/meson.build
+@@ -69,6 +69,7 @@ endif
+ features = {
+ 	'drm-backend': false,
+ 	'x11-backend': false,
++	'hwcomposer-backend': false,
+ 	'libinput-backend': false,
+ 	'xwayland': false,
+ 	'gles2-renderer': false,
+diff --git a/subprojects/wlroots-0.20.x/meson.options b/subprojects/wlroots-0.20.x/meson.options
+index 63871c9..258a3b4 100644
+--- a/subprojects/wlroots-0.20.x/meson.options
++++ b/subprojects/wlroots-0.20.x/meson.options
+@@ -3,7 +3,7 @@ option('xwayland', type: 'feature', value: 'auto', yield: true, description: 'En
+ option('examples', type: 'boolean', value: true, description: 'Build example applications')
+ option('icon_directory', description: 'Location used to look for cursors (default: ${datadir}/icons)', type: 'string', value: '')
+ option('renderers', type: 'array', choices: ['auto', 'gles2', 'vulkan'], value: ['auto'], description: 'Select built-in renderers')
+-option('backends', type: 'array', choices: ['auto', 'drm', 'libinput', 'x11'], value: ['auto'], description: 'Select built-in backends')
++option('backends', type: 'array', choices: ['auto', 'drm', 'libinput', 'x11', 'hwcomposer'], value: ['auto'], description: 'Select built-in backends')
+ option('allocators', type: 'array', choices: ['auto', 'gbm', 'udmabuf', 'android'], value: ['auto'],
+ 	description: 'Select built-in allocators')
+ option('session', type: 'feature', value: 'auto', description: 'Enable session support')

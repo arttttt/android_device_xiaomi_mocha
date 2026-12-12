@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 04:03:24 +0200
+Subject: [PATCH 1/6] render/egl: ask of a display handed in only what wlroots
+ uses of it
+
+wlr_egl_create_with_context() takes a display and a context made by
+its caller, but went through the same checks as the display and the
+context wlroots makes itself: EGL_EXT_platform_base, for
+eglGetPlatformDisplayEXT, and EGL_KHR_no_config_context, for a context
+without a config. It uses neither on a display it is handed.
+
+Android's EGL, which libhybris brings to a Linux compositor, has
+neither: its loader offers eglGetPlatformDisplay from EGL 1.5 and
+EGL_KHR_platform_android, and NVIDIA's Tegra driver makes contexts
+from a config.
+
+Check them where wlroots needs them: EGL_EXT_platform_base before it
+gets a platform display, EGL_KHR_no_config_context (or its Mesa
+predecessor) before it makes its context without a config.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ render/egl.c | 35 +++++++++++++++++++++--------------
+ 1 file changed, 21 insertions(+), 14 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/render/egl.c b/subprojects/wlroots-0.20.x/render/egl.c
+index 8673aca..3205bd2 100644
+--- a/subprojects/wlroots-0.20.x/render/egl.c
++++ b/subprojects/wlroots-0.20.x/render/egl.c
+@@ -204,19 +204,18 @@ static struct wlr_egl *egl_create(void) {
+ 
+ 	wlr_log(WLR_INFO, "Supported EGL client extensions: %s", client_exts_str);
+ 
+-	if (!check_egl_ext(client_exts_str, "EGL_EXT_platform_base")) {
+-		wlr_log(WLR_ERROR, "EGL_EXT_platform_base not supported");
+-		return NULL;
+-	}
+-
+ 	struct wlr_egl *egl = calloc(1, sizeof(*egl));
+ 	if (egl == NULL) {
+ 		wlr_log_errno(WLR_ERROR, "Allocation failed");
+ 		return NULL;
+ 	}
+ 
+-	load_egl_proc(&egl->procs.eglGetPlatformDisplayEXT,
+-		"eglGetPlatformDisplayEXT");
++	// Only needed for the displays wlroots gets itself; a display handed to
++	// wlr_egl_create_with_context() may come from a platform without it.
++	if (check_egl_ext(client_exts_str, "EGL_EXT_platform_base")) {
++		load_egl_proc(&egl->procs.eglGetPlatformDisplayEXT,
++			"eglGetPlatformDisplayEXT");
++	}
+ 
+ 	egl->exts.KHR_platform_gbm = check_egl_ext(client_exts_str,
+ 			"EGL_KHR_platform_gbm");
+@@ -339,13 +338,6 @@ static bool egl_init_display(struct wlr_egl *egl, EGLDisplay display,
+ 		}
+ 	}
+ 
+-	if (!check_egl_ext(display_exts_str, "EGL_KHR_no_config_context") &&
+-			!check_egl_ext(display_exts_str, "EGL_MESA_configless_context")) {
+-		wlr_log(WLR_ERROR, "EGL_KHR_no_config_context or "
+-			"EGL_MESA_configless_context not supported");
+-		return false;
+-	}
+-
+ 	if (!check_egl_ext(display_exts_str, "EGL_KHR_surfaceless_context")) {
+ 		wlr_log(WLR_ERROR, "EGL_KHR_surfaceless_context not supported");
+ 		return false;
+@@ -383,6 +375,11 @@ static bool egl_init_display(struct wlr_egl *egl, EGLDisplay display,
+ 
+ static bool egl_init(struct wlr_egl *egl, EGLenum platform,
+ 		void *remote_display, bool allow_software) {
++	if (egl->procs.eglGetPlatformDisplayEXT == NULL) {
++		wlr_log(WLR_ERROR, "EGL_EXT_platform_base not supported");
++		return false;
++	}
++
+ 	EGLint display_attribs[3] = {0};
+ 	size_t display_attribs_len = 0;
+ 
+@@ -408,6 +405,16 @@ static bool egl_init(struct wlr_egl *egl, EGLenum platform,
+ 		return false;
+ 	}
+ 
++	// The context wlroots creates itself has no config; one handed to
++	// wlr_egl_create_with_context() was made by its owner, with or without.
++	const char *display_exts_str = eglQueryString(egl->display, EGL_EXTENSIONS);
++	if (!check_egl_ext(display_exts_str, "EGL_KHR_no_config_context") &&
++			!check_egl_ext(display_exts_str, "EGL_MESA_configless_context")) {
++		wlr_log(WLR_ERROR, "EGL_KHR_no_config_context or "
++			"EGL_MESA_configless_context not supported");
++		return false;
++	}
++
+ 	size_t atti = 0;
+ 	EGLint attribs[7];
+ 	attribs[atti++] = EGL_CONTEXT_CLIENT_VERSION;

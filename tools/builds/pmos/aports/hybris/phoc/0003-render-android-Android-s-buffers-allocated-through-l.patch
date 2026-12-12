@@ -1,0 +1,644 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 04:13:38 +0200
+Subject: [PATCH 3/6] render/android: Android's buffers, allocated through
+ libhybris
+
+An allocator for a backend that shows its buffers through Android's
+composer: gralloc allocates them, through libhybris, for the GPU to draw
+into, the composer to show and the GPU to read again for screen capture.
+Each buffer carries the ANativeWindowBuffer that Android's EGL and its
+composer take, which Android's EGL holds references on with incRef and
+decRef for as long as an image of it lives: the gralloc handle goes back
+once both wlroots and Android have let go. It also carries the sync file
+that tells the composer when the drawing into it is done.
+
+Android's EGL display is the one eglGetPlatformDisplay gives for
+EGL_PLATFORM_ANDROID_KHR, which libhybris hands straight through to
+Android's; its drivers of that age make contexts from a config, so the
+context is made here and handed to wlroots. Images of the buffers are
+made with EGL_ANDROID_image_native_buffer, the way Android's own
+RenderEngine makes them.
+
+The allocator is the "android" one of the allocators option, built only
+with the GLES2 renderer, and needs libhybris' libgralloc and Android's
+headers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/render/android.h     |  76 ++++++++++++
+ include/render/egl.h         |   1 +
+ meson.build                  |   1 +
+ meson.options                |   2 +-
+ render/allocator/allocator.c |  18 +++
+ render/android/allocator.c   |  37 ++++++
+ render/android/buffer.c      | 220 +++++++++++++++++++++++++++++++++++
+ render/android/egl.c         | 101 ++++++++++++++++
+ render/android/meson.build   |  28 +++++
+ render/egl.c                 |   3 +
+ render/meson.build           |   1 +
+ 11 files changed, 487 insertions(+), 1 deletion(-)
+ create mode 100644 include/render/android.h
+ create mode 100644 render/android/allocator.c
+ create mode 100644 render/android/buffer.c
+ create mode 100644 render/android/egl.c
+ create mode 100644 render/android/meson.build
+
+diff --git a/subprojects/wlroots-0.20.x/include/render/android.h b/subprojects/wlroots-0.20.x/include/render/android.h
+new file mode 100644
+index 0000000..dcd470a
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/include/render/android.h
+@@ -0,0 +1,76 @@
++#ifndef RENDER_ANDROID_H
++#define RENDER_ANDROID_H
++
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <wlr/types/wlr_buffer.h>
++
++struct ANativeWindowBuffer;
++struct wlr_allocator;
++struct wlr_drm_format_set;
++struct wlr_egl;
++
++/**
++ * A buffer of Android's graphics stack, reached through libhybris: a gralloc
++ * handle, with the ANativeWindowBuffer around it that Android's EGL and its
++ * composer take.
++ */
++struct android_buffer;
++
++/**
++ * The Android buffer a wlr_buffer is, or NULL if it is some other kind.
++ */
++struct android_buffer *android_buffer_from_buffer(struct wlr_buffer *buffer);
++
++struct wlr_buffer *android_buffer_get_base(struct android_buffer *buffer);
++
++struct ANativeWindowBuffer *android_buffer_get_native(
++	struct android_buffer *buffer);
++
++/**
++ * The buffer's format, as a DRM fourcc.
++ */
++uint32_t android_buffer_get_format(struct android_buffer *buffer);
++
++/**
++ * Hand the buffer a sync file that signals when the GPU has finished drawing
++ * into it, for whoever shows it next. The buffer owns the fd from then on and
++ * closes one it still holds when a new one comes.
++ */
++void android_buffer_set_acquire_fence(struct android_buffer *buffer,
++	int fence_fd);
++
++/**
++ * Take the sync file set last, or -1 if there is none. The caller owns it.
++ */
++int android_buffer_take_acquire_fence(struct android_buffer *buffer);
++
++/**
++ * Allocate a buffer through gralloc for drawing with the GPU and showing
++ * through the composer.
++ */
++struct android_buffer *android_buffer_allocate(int width, int height,
++	uint32_t drm_format);
++
++/**
++ * The DRM formats Android buffers can have here, all with the implicit
++ * modifier: gralloc lays them out as it likes.
++ */
++const struct wlr_drm_format_set *android_get_formats(void);
++
++struct wlr_allocator *wlr_android_allocator_create(void);
++
++/**
++ * Android's own EGL display, with a context for OpenGL ES 2.
++ */
++struct wlr_egl *android_egl_create(void);
++
++/**
++ * An EGL image of the buffer, to draw into or to sample from.
++ */
++EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
++	struct android_buffer *buffer);
++
++#endif
+diff --git a/subprojects/wlroots-0.20.x/include/render/egl.h b/subprojects/wlroots-0.20.x/include/render/egl.h
+index 103ab57..9f15b12 100644
+--- a/subprojects/wlroots-0.20.x/include/render/egl.h
++++ b/subprojects/wlroots-0.20.x/include/render/egl.h
+@@ -16,6 +16,7 @@ struct wlr_egl {
+ 		bool EXT_image_dma_buf_import_modifiers;
+ 		bool IMG_context_priority;
+ 		bool EXT_create_context_robustness;
++		bool ANDROID_image_native_buffer;
+ 
+ 		// Device extensions
+ 		bool EXT_device_drm;
+diff --git a/subprojects/wlroots-0.20.x/meson.build b/subprojects/wlroots-0.20.x/meson.build
+index 41ce1ea..2528032 100644
+--- a/subprojects/wlroots-0.20.x/meson.build
++++ b/subprojects/wlroots-0.20.x/meson.build
+@@ -82,6 +82,7 @@ internal_features = {
+ 	'xcb-errors': false,
+ 	'egl': false,
+ 	'libliftoff': false,
++	'android': false,
+ }
+ internal_config = configuration_data()
+ 
+diff --git a/subprojects/wlroots-0.20.x/meson.options b/subprojects/wlroots-0.20.x/meson.options
+index 5863764..63871c9 100644
+--- a/subprojects/wlroots-0.20.x/meson.options
++++ b/subprojects/wlroots-0.20.x/meson.options
+@@ -4,7 +4,7 @@ option('examples', type: 'boolean', value: true, description: 'Build example app
+ option('icon_directory', description: 'Location used to look for cursors (default: ${datadir}/icons)', type: 'string', value: '')
+ option('renderers', type: 'array', choices: ['auto', 'gles2', 'vulkan'], value: ['auto'], description: 'Select built-in renderers')
+ option('backends', type: 'array', choices: ['auto', 'drm', 'libinput', 'x11'], value: ['auto'], description: 'Select built-in backends')
+-option('allocators', type: 'array', choices: ['auto', 'gbm', 'udmabuf'], value: ['auto'],
++option('allocators', type: 'array', choices: ['auto', 'gbm', 'udmabuf', 'android'], value: ['auto'],
+ 	description: 'Select built-in allocators')
+ option('session', type: 'feature', value: 'auto', description: 'Enable session support')
+ option('color-management', type: 'feature', value: 'auto', description: 'Enable support for color management')
+diff --git a/subprojects/wlroots-0.20.x/render/allocator/allocator.c b/subprojects/wlroots-0.20.x/render/allocator/allocator.c
+index b7dbf3d..e3d8202 100644
+--- a/subprojects/wlroots-0.20.x/render/allocator/allocator.c
++++ b/subprojects/wlroots-0.20.x/render/allocator/allocator.c
+@@ -9,6 +9,7 @@
+ #include <wlr/util/log.h>
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
++#include "config.h"
+ #include "render/allocator/drm_dumb.h"
+ #include "render/allocator/shm.h"
+ #include "render/wlr_renderer.h"
+@@ -21,6 +22,10 @@
+ #include "render/allocator/udmabuf.h"
+ #endif
+ 
++#if HAVE_ANDROID
++#include "render/android.h"
++#endif
++
+ void wlr_allocator_init(struct wlr_allocator *alloc,
+ 		const struct wlr_allocator_interface *impl, uint32_t buffer_caps) {
+ 	assert(impl && impl->destroy && impl->create_buffer);
+@@ -108,6 +113,19 @@ struct wlr_allocator *wlr_allocator_autocreate(struct wlr_backend *backend,
+ 
+ 	struct wlr_allocator *alloc = NULL;
+ 
++	uint32_t android_caps = WLR_BUFFER_CAP_ANDROID;
++	if ((backend_caps & android_caps) && (renderer_caps & android_caps)) {
++#if HAVE_ANDROID
++		wlr_log(WLR_DEBUG, "Trying to create Android allocator");
++		if ((alloc = wlr_android_allocator_create()) != NULL) {
++			return alloc;
++		}
++		wlr_log(WLR_DEBUG, "Failed to create Android allocator");
++#else
++		wlr_log(WLR_DEBUG, "Skipping Android allocator: disabled at compile-time");
++#endif
++	}
++
+ 	uint32_t gbm_caps = WLR_BUFFER_CAP_DMABUF;
+ 	if ((backend_caps & gbm_caps) && (renderer_caps & gbm_caps)
+ 			&& drm_fd >= 0) {
+diff --git a/subprojects/wlroots-0.20.x/render/android/allocator.c b/subprojects/wlroots-0.20.x/render/android/allocator.c
+new file mode 100644
+index 0000000..36687eb
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/render/android/allocator.c
+@@ -0,0 +1,37 @@
++#include <stdlib.h>
++#include <wlr/render/allocator.h>
++#include <wlr/render/drm_format_set.h>
++#include <wlr/util/log.h>
++
++#include "render/android.h"
++
++static struct wlr_buffer *allocator_create_buffer(
++		struct wlr_allocator *allocator, int width, int height,
++		const struct wlr_drm_format *format) {
++	struct android_buffer *buffer =
++		android_buffer_allocate(width, height, format->format);
++	if (buffer == NULL) {
++		return NULL;
++	}
++	return android_buffer_get_base(buffer);
++}
++
++static void allocator_destroy(struct wlr_allocator *allocator) {
++	free(allocator);
++}
++
++static const struct wlr_allocator_interface allocator_impl = {
++	.destroy = allocator_destroy,
++	.create_buffer = allocator_create_buffer,
++};
++
++struct wlr_allocator *wlr_android_allocator_create(void) {
++	struct wlr_allocator *allocator = calloc(1, sizeof(*allocator));
++	if (allocator == NULL) {
++		return NULL;
++	}
++	wlr_allocator_init(allocator, &allocator_impl, WLR_BUFFER_CAP_ANDROID);
++
++	wlr_log(WLR_DEBUG, "Created Android allocator");
++	return allocator;
++}
+diff --git a/subprojects/wlroots-0.20.x/render/android/buffer.c b/subprojects/wlroots-0.20.x/render/android/buffer.c
+new file mode 100644
+index 0000000..a22be09
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/render/android/buffer.c
+@@ -0,0 +1,220 @@
++#include <assert.h>
++#include <drm_fourcc.h>
++#include <inttypes.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <wlr/interfaces/wlr_buffer.h>
++#include <wlr/util/log.h>
++
++#include <android-config.h>
++#include <hardware/gralloc.h>
++#include <hybris/gralloc/gralloc.h>
++#include <system/window.h>
++
++#include "render/android.h"
++#include "render/drm_format_set.h"
++
++/*
++ * The buffer has two owners. wlroots holds it as a wlr_buffer; Android's EGL
++ * may also take references on the ANativeWindowBuffer, with incRef and decRef,
++ * for as long as an EGLImage made from it is alive. The gralloc handle goes
++ * back, and the memory is freed, once both have let go.
++ */
++struct android_buffer {
++	struct wlr_buffer base;
++	struct ANativeWindowBuffer native;
++
++	uint32_t drm_format;
++	int acquire_fence;
++
++	pthread_mutex_t lock;
++	int native_refs;
++	bool base_destroyed;
++};
++
++static const struct {
++	uint32_t drm_format;
++	int hal_format;
++} formats[] = {
++	{ DRM_FORMAT_ABGR8888, HAL_PIXEL_FORMAT_RGBA_8888 },
++	{ DRM_FORMAT_XBGR8888, HAL_PIXEL_FORMAT_RGBX_8888 },
++	{ DRM_FORMAT_ARGB8888, HAL_PIXEL_FORMAT_BGRA_8888 },
++	{ DRM_FORMAT_RGB565, HAL_PIXEL_FORMAT_RGB_565 },
++};
++
++static int hal_format_from_drm(uint32_t drm_format) {
++	for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
++		if (formats[i].drm_format == drm_format) {
++			return formats[i].hal_format;
++		}
++	}
++	return -1;
++}
++
++static struct wlr_drm_format_set format_set = {0};
++
++static void init_format_set(void) {
++	for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
++		wlr_drm_format_set_add(&format_set, formats[i].drm_format,
++			DRM_FORMAT_MOD_INVALID);
++	}
++}
++
++const struct wlr_drm_format_set *android_get_formats(void) {
++	static pthread_once_t once = PTHREAD_ONCE_INIT;
++	pthread_once(&once, init_format_set);
++	return &format_set;
++}
++
++static const struct wlr_buffer_impl buffer_impl;
++
++struct android_buffer *android_buffer_from_buffer(struct wlr_buffer *buffer) {
++	if (buffer->impl != &buffer_impl) {
++		return NULL;
++	}
++	struct android_buffer *android = wl_container_of(buffer, android, base);
++	return android;
++}
++
++struct wlr_buffer *android_buffer_get_base(struct android_buffer *buffer) {
++	return &buffer->base;
++}
++
++struct ANativeWindowBuffer *android_buffer_get_native(
++		struct android_buffer *buffer) {
++	return &buffer->native;
++}
++
++uint32_t android_buffer_get_format(struct android_buffer *buffer) {
++	return buffer->drm_format;
++}
++
++void android_buffer_set_acquire_fence(struct android_buffer *buffer,
++		int fence_fd) {
++	if (buffer->acquire_fence >= 0) {
++		close(buffer->acquire_fence);
++	}
++	buffer->acquire_fence = fence_fd;
++}
++
++int android_buffer_take_acquire_fence(struct android_buffer *buffer) {
++	int fence_fd = buffer->acquire_fence;
++	buffer->acquire_fence = -1;
++	return fence_fd;
++}
++
++// Called with the lock held; unlocks it.
++static void release_if_unused(struct android_buffer *buffer) {
++	bool unused = buffer->base_destroyed && buffer->native_refs == 0;
++	pthread_mutex_unlock(&buffer->lock);
++	if (!unused) {
++		return;
++	}
++
++	hybris_gralloc_release(buffer->native.handle, 1);
++	pthread_mutex_destroy(&buffer->lock);
++	free(buffer);
++}
++
++static struct android_buffer *buffer_from_native_base(
++		struct android_native_base_t *base) {
++	struct ANativeWindowBuffer *native =
++		wl_container_of(base, native, common);
++	struct android_buffer *buffer = wl_container_of(native, buffer, native);
++	return buffer;
++}
++
++static void native_inc_ref(struct android_native_base_t *base) {
++	struct android_buffer *buffer = buffer_from_native_base(base);
++	pthread_mutex_lock(&buffer->lock);
++	buffer->native_refs++;
++	pthread_mutex_unlock(&buffer->lock);
++}
++
++static void native_dec_ref(struct android_native_base_t *base) {
++	struct android_buffer *buffer = buffer_from_native_base(base);
++	pthread_mutex_lock(&buffer->lock);
++	assert(buffer->native_refs > 0);
++	buffer->native_refs--;
++	release_if_unused(buffer);
++}
++
++static void buffer_destroy(struct wlr_buffer *wlr_buffer) {
++	struct android_buffer *buffer = android_buffer_from_buffer(wlr_buffer);
++
++	// Destroys what renderers made of it, EGLImages among them, first.
++	wlr_buffer_finish(wlr_buffer);
++
++	if (buffer->acquire_fence >= 0) {
++		close(buffer->acquire_fence);
++		buffer->acquire_fence = -1;
++	}
++
++	pthread_mutex_lock(&buffer->lock);
++	buffer->base_destroyed = true;
++	release_if_unused(buffer);
++}
++
++static const struct wlr_buffer_impl buffer_impl = {
++	.destroy = buffer_destroy,
++};
++
++static void gralloc_init(void) {
++	hybris_gralloc_initialize(0);
++}
++
++struct android_buffer *android_buffer_allocate(int width, int height,
++		uint32_t drm_format) {
++	static pthread_once_t gralloc_once = PTHREAD_ONCE_INIT;
++	pthread_once(&gralloc_once, gralloc_init);
++
++	int hal_format = hal_format_from_drm(drm_format);
++	if (hal_format < 0) {
++		wlr_log(WLR_ERROR, "No gralloc format for DRM format 0x%08"PRIX32,
++			drm_format);
++		return NULL;
++	}
++
++	// Drawn into by the GPU, read by the composer, and maybe by the GPU
++	// again as a texture, for screen capture.
++	const int usage = GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_TEXTURE |
++		GRALLOC_USAGE_HW_COMPOSER;
++
++	buffer_handle_t handle = NULL;
++	uint32_t stride = 0;
++	int ret = hybris_gralloc_allocate(width, height, hal_format, usage,
++		&handle, &stride);
++	if (ret != 0 || handle == NULL) {
++		wlr_log(WLR_ERROR, "gralloc failed to allocate a %dx%d buffer: %d",
++			width, height, ret);
++		return NULL;
++	}
++
++	struct android_buffer *buffer = calloc(1, sizeof(*buffer));
++	if (buffer == NULL) {
++		wlr_log_errno(WLR_ERROR, "Allocation failed");
++		hybris_gralloc_release(handle, 1);
++		return NULL;
++	}
++	wlr_buffer_init(&buffer->base, &buffer_impl, width, height);
++	buffer->drm_format = drm_format;
++	buffer->acquire_fence = -1;
++	pthread_mutex_init(&buffer->lock, NULL);
++
++	struct ANativeWindowBuffer *native = &buffer->native;
++	native->common.magic = ANDROID_NATIVE_BUFFER_MAGIC;
++	native->common.version = sizeof(*native);
++	native->common.incRef = native_inc_ref;
++	native->common.decRef = native_dec_ref;
++	native->width = width;
++	native->height = height;
++	native->stride = stride;
++	native->format = hal_format;
++	native->usage_deprecated = usage;
++	native->usage = usage;
++	native->layerCount = 1;
++	native->handle = handle;
++
++	return buffer;
++}
+diff --git a/subprojects/wlroots-0.20.x/render/android/egl.c b/subprojects/wlroots-0.20.x/render/android/egl.c
+new file mode 100644
+index 0000000..86be718
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/render/android/egl.c
+@@ -0,0 +1,101 @@
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <wlr/util/log.h>
++
++#include "render/android.h"
++#include "render/egl.h"
++
++/*
++ * Android's EGL, which libhybris loads from the Android system: its loader
++ * offers EGL 1.5's eglGetPlatformDisplay with EGL_KHR_platform_android, and
++ * vendor drivers of its age make contexts from a config.
++ */
++struct wlr_egl *android_egl_create(void) {
++	EGLDisplay display = eglGetPlatformDisplay(EGL_PLATFORM_ANDROID_KHR,
++		EGL_DEFAULT_DISPLAY, NULL);
++	if (display == EGL_NO_DISPLAY) {
++		wlr_log(WLR_ERROR, "Failed to get Android's EGL display: 0x%x",
++			eglGetError());
++		return NULL;
++	}
++
++	if (!eglInitialize(display, NULL, NULL)) {
++		wlr_log(WLR_ERROR, "Failed to initialize Android's EGL: 0x%x",
++			eglGetError());
++		return NULL;
++	}
++
++	if (!eglBindAPI(EGL_OPENGL_ES_API)) {
++		wlr_log(WLR_ERROR, "Failed to bind to the OpenGL ES API");
++		goto error_display;
++	}
++
++	const EGLint config_attribs[] = {
++		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++		EGL_RED_SIZE, 8,
++		EGL_GREEN_SIZE, 8,
++		EGL_BLUE_SIZE, 8,
++		EGL_ALPHA_SIZE, 8,
++		EGL_NONE,
++	};
++	EGLConfig config;
++	EGLint configs_len = 0;
++	if (!eglChooseConfig(display, config_attribs, &config, 1, &configs_len) ||
++			configs_len < 1) {
++		wlr_log(WLR_ERROR, "No EGL config for OpenGL ES 2 in RGBA8888");
++		goto error_display;
++	}
++
++	const EGLint context_attribs[] = {
++		EGL_CONTEXT_CLIENT_VERSION, 2,
++		EGL_NONE,
++	};
++	EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT,
++		context_attribs);
++	if (context == EGL_NO_CONTEXT) {
++		wlr_log(WLR_ERROR, "Failed to create an EGL context: 0x%x",
++			eglGetError());
++		goto error_display;
++	}
++
++	struct wlr_egl *egl = wlr_egl_create_with_context(display, context);
++	if (egl == NULL) {
++		eglDestroyContext(display, context);
++		goto error_display;
++	}
++
++	if (!egl->exts.KHR_image_base || !egl->exts.ANDROID_image_native_buffer) {
++		wlr_log(WLR_ERROR, "EGL_KHR_image_base and "
++			"EGL_ANDROID_image_native_buffer are needed for Android buffers");
++		wlr_egl_destroy(egl);
++		eglTerminate(display);
++		return NULL;
++	}
++
++	return egl;
++
++error_display:
++	eglTerminate(display);
++	return NULL;
++}
++
++EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
++		struct android_buffer *buffer) {
++	if (!egl->exts.KHR_image_base || !egl->exts.ANDROID_image_native_buffer) {
++		wlr_log(WLR_ERROR, "EGL can't make images of Android buffers");
++		return EGL_NO_IMAGE_KHR;
++	}
++
++	const EGLint attribs[] = {
++		EGL_IMAGE_PRESERVED_KHR, EGL_TRUE,
++		EGL_NONE,
++	};
++	EGLImageKHR image = egl->procs.eglCreateImageKHR(egl->display,
++		EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
++		(EGLClientBuffer)android_buffer_get_native(buffer), attribs);
++	if (image == EGL_NO_IMAGE_KHR) {
++		wlr_log(WLR_ERROR, "Failed to make an EGL image of an Android "
++			"buffer: 0x%x", eglGetError());
++	}
++	return image;
++}
+diff --git a/subprojects/wlroots-0.20.x/render/android/meson.build b/subprojects/wlroots-0.20.x/render/android/meson.build
+new file mode 100644
+index 0000000..680c46f
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/render/android/meson.build
+@@ -0,0 +1,28 @@
++# Android's buffers, which libhybris' gralloc allocates and GLES2 on
++# Android's EGL draws into, for a backend that shows them through Android's
++# composer.
++if not ('android' in allocators or 'auto' in allocators)
++	subdir_done()
++endif
++
++android_required = 'android' in allocators
++if not features['gles2-renderer']
++	if android_required
++		error('The Android allocator needs the GLES2 renderer')
++	endif
++	subdir_done()
++endif
++
++gralloc = dependency('libgralloc', required: android_required)
++android_headers = dependency('android-headers', required: android_required)
++if not (gralloc.found() and android_headers.found())
++	subdir_done()
++endif
++
++wlr_deps += [gralloc, android_headers]
++wlr_files += files(
++	'allocator.c',
++	'buffer.c',
++	'egl.c',
++)
++internal_features += { 'android': true }
+diff --git a/subprojects/wlroots-0.20.x/render/egl.c b/subprojects/wlroots-0.20.x/render/egl.c
+index 3205bd2..019c193 100644
+--- a/subprojects/wlroots-0.20.x/render/egl.c
++++ b/subprojects/wlroots-0.20.x/render/egl.c
+@@ -295,6 +295,9 @@ static bool egl_init_display(struct wlr_egl *egl, EGLDisplay display,
+ 	egl->exts.EXT_create_context_robustness =
+ 		check_egl_ext(display_exts_str, "EGL_EXT_create_context_robustness");
+ 
++	egl->exts.ANDROID_image_native_buffer =
++		check_egl_ext(display_exts_str, "EGL_ANDROID_image_native_buffer");
++
+ 	const char *device_exts_str = NULL, *driver_name = NULL;
+ 	if (egl->exts.EXT_device_query) {
+ 		EGLAttrib device_attrib;
+diff --git a/subprojects/wlroots-0.20.x/render/meson.build b/subprojects/wlroots-0.20.x/render/meson.build
+index 517d76b..6dde9a9 100644
+--- a/subprojects/wlroots-0.20.x/render/meson.build
++++ b/subprojects/wlroots-0.20.x/render/meson.build
+@@ -63,6 +63,7 @@ endif
+ subdir('pixman')
+ 
+ subdir('allocator')
++subdir('android')
+ 
+ lcms2 = dependency('lcms2', required: get_option('color-management'))
+ if lcms2.found()
