@@ -69,6 +69,9 @@ never with abuild in `aports/`.
   the touch keys below the screen as LineageOS has them, with the OpenRC
   service and Phosh's overview on home and on a long press of menu. The
   device package depends on it.
+- `device/downstream/mocha-vibrator` packages `../common/mocha-vibrator`,
+  the vibrator as a force feedback device that feedbackd drives, with the
+  OpenRC service. The device package depends on it.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's

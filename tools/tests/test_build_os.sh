@@ -682,7 +682,8 @@ sums_follow_sources() {
     [ -n "$sums" ] && [ "$sums" = "$sources" ]
 }
 for a in hybris/android-headers main/hello main/hello-inline main/both \
-         device/downstream/mocha-touchkeys device/downstream/device-xiaomi-mocha-downstream; do
+         device/downstream/mocha-touchkeys device/downstream/mocha-vibrator \
+         device/downstream/device-xiaomi-mocha-downstream; do
     check "aports: $a's sums in the order of its sources" sums_follow_sources "$W/$a/APKBUILD"
 done
 HA="$W/main/hello"
@@ -710,6 +711,11 @@ check "aports: mocha-touchkeys gets its program from common/" \
     in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/meson.build
 check "aports: ...summed" \
     grep -qx "$(sha512 "$TK/mocha-touchkeys.tar")  mocha-touchkeys.tar" "$TK/APKBUILD"
+VB="$W/device/downstream/mocha-vibrator"
+check "aports: mocha-vibrator gets its program from common/" \
+    in_tar "$VB/mocha-vibrator.tar" mocha-vibrator/meson.build
+check "aports: ...summed" \
+    grep -qx "$(sha512 "$VB/mocha-vibrator.tar")  mocha-vibrator.tar" "$VB/APKBUILD"
 
 # The Halium container as its package installs it: the config and the
 # pre-start hook from common/, in the tarball aports made and abuild

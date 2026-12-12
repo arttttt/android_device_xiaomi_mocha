@@ -1,0 +1,50 @@
+# The Mi Pad's vibrator, for Linux, as Linux has vibrators: a force feedback
+# input device, which feedbackd drives as any other. The motor is behind
+# Android's vibrator HAL, in the Android container: mocha-vibrator makes
+# the device with uinput and turns its effects into the HAL's calls.
+#
+# The program is tools/builds/common/mocha-vibrator, which build_os.sh
+# pmos aports packs as mocha-vibrator.tar and sums here. What is
+# postmarketOS's is here: the OpenRC service.
+pkgname=mocha-vibrator
+pkgver=1
+pkgrel=0
+pkgdesc="Vibrator of the Xiaomi Mi Pad for Linux"
+url="https://github.com/arttttt/android_device_xiaomi_mocha"
+license="MIT"
+arch="armv7"
+makedepends="glib-dev libgbinder-dev linux-headers meson"
+subpackages="$pkgname-openrc"
+source="
+	mocha-vibrator.tar
+	mocha-vibrator.initd
+	"
+builddir="$srcdir/mocha-vibrator"
+
+build() {
+	abuild-meson . output
+	meson compile -C output
+}
+
+check() {
+	meson test --no-rebuild --print-errorlogs -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+
+# The service on in the default runlevel: the vibrator is the tablet's,
+# whatever the UI.
+openrc() {
+	pkgdesc="$pkgdesc (OpenRC service)"
+	install_if="$pkgname=$pkgver-r$pkgrel openrc"
+	install="$subpkgname.post-install $subpkgname.pre-deinstall"
+
+	install -Dm755 "$srcdir"/mocha-vibrator.initd \
+		"$subpkgdir"/etc/init.d/mocha-vibrator
+}
+
+sha512sums="
+6dd07aff8a5cd364e027fd7315ba0971de435b1d5d855a3b4491a668803a444cb2efa7d22450da58e245d24079ab020adea809279c02f7be1382c8b4844702dd  mocha-vibrator.initd
+"

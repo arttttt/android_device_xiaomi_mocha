@@ -1,0 +1,3 @@
+#!/bin/sh
+rc-update -q del mocha-vibrator default
+exit 0
