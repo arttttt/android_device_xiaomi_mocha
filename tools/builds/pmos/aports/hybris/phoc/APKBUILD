@@ -16,6 +16,11 @@
 # - 0011, to phoc itself: a keyboard with Back gives the seat a keyboard, for
 #   the touch keys below the screen: apps get Back from the start of the
 #   session, not once squeekboard's virtual keyboard comes.
+# It runs on libhybris' EGL and GLES, Android's, while its clients keep
+# Mesa's: the binary finds them through its RUNPATH, so nothing in the
+# environment passes them on to what phoc starts. Its wlroots renders with
+# GLES2 alone, which leaves phoc no need of a libvulkan, whose name
+# libhybris' Vulkan has there too.
 # The 9999. prefix keeps apk from taking Alpine's phoc, which has no
 # hwcomposer backend, in its place, as temp/lxc does. No LTO: lto1 crashes
 # (an internal compiler error in its IPA passes) linking phoc where
@@ -28,7 +33,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=3
+pkgrel=4
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -37,12 +42,13 @@ depends="
 	$pkgname-schemas
 	dbus
 	gsettings-desktop-schemas
+	libhybris-egl
+	libhybris-gles
 	mutter-schemas
 	"
 _wlrootsmakedepends="
 	android-headers
 	eudev-dev
-	glslang
 	hwdata-dev
 	libcap-dev
 	libdisplay-info-dev
@@ -113,6 +119,7 @@ prepare() {
 }
 
 build() {
+	export LDFLAGS="$LDFLAGS -Wl,-rpath,/usr/lib/libhybris-egl"
 	abuild-meson \
 		-Db_lto=false \
 		-Dembed-wlroots=enabled \
@@ -120,6 +127,7 @@ build() {
 		-Dtests=false \
 		-Dwlroots:allocators=auto,android \
 		-Dwlroots:backends=auto,hwcomposer \
+		-Dwlroots:renderers=gles2 \
 		--default-library=static \
 		. output
 	meson compile -C output

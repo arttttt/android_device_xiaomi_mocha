@@ -63,8 +63,9 @@ never with abuild in `aports/`.
 - `hybris/phoc` is Alpine's phoc with our patches to the wlroots it
   embeds: Android's EGL and gralloc buffers, the hwcomposer backend
   (`WLR_BACKENDS=hwcomposer,libinput`), and reading pixels back as
-  NVIDIA's GLES can, for Phosh's window thumbnails. The `9999.` version
-  keeps apk on it.
+  NVIDIA's GLES can, for Phosh's window thumbnails. It finds libhybris'
+  EGL and GLES through its RUNPATH, so its clients keep Mesa's, and its
+  wlroots renders with GLES2 alone. The `9999.` version keeps apk on it.
 - `hybris/pulseaudio-pulsecore-dev` is PulseAudio's core headers and
   `pulsecore.pc`, from the release Alpine's pulseaudio is built from.
   Upstream does not install them, for modules built outside PulseAudio;
