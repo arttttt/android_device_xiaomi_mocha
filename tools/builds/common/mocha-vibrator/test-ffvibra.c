@@ -269,6 +269,13 @@ static void test_last_played_waits(void)
 	is_nothing(ffvibra_erase(&v, 1, 200));
 	is_nothing(ffvibra_tick(&v, 300));
 	assert(ffvibra_timeout(&v, 300) == -1);
+
+	/* the same one played again: its play so far stops, as another's */
+	v = loaded(rumble(0, 0xffff, 0, 1000, 200));
+	ffvibra_play(&v, 0, 1, 0);
+	is(ffvibra_tick(&v, 200), FFVIBRA_ON, 1000, 255);
+	is_off(ffvibra_play(&v, 0, 1, 500));
+	is(ffvibra_tick(&v, 700), FFVIBRA_ON, 1000, 255);
 }
 
 /* An effect of no length plays for FFVIBRA_ENDLESS_MS at most */
