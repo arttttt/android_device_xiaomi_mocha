@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -75,8 +74,9 @@ static void *work(void *arg)
 		if (retry > w->retry_most_ms)
 			retry = w->retry_most_ms;
 		deadline(&until, retry);
+		/* woken (0) only to look at quit; the time up, or a failure, ends it */
 		while (!w->quit &&
-		       pthread_cond_timedwait(&w->changed, &w->lock, &until) != ETIMEDOUT)
+		       pthread_cond_timedwait(&w->changed, &w->lock, &until) == 0)
 			;
 	}
 	w->done = true;
@@ -101,11 +101,23 @@ struct light_worker *light_worker_start(light_set_fn set, void *ctx,
 	w->retry_first_ms = retry_first_ms;
 	w->retry_most_ms = retry_most_ms;
 
-	pthread_mutex_init(&w->lock, NULL);
-	pthread_condattr_init(&attr);
-	pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-	pthread_cond_init(&w->changed, &attr);
-	pthread_condattr_destroy(&attr);
+	if (pthread_mutex_init(&w->lock, NULL) != 0) {
+		free(w);
+		return NULL;
+	}
+	/* the condition on the clock deadline() reckons on, or no worker */
+	rc = pthread_condattr_init(&attr);
+	if (rc == 0) {
+		rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+		if (rc == 0)
+			rc = pthread_cond_init(&w->changed, &attr);
+		pthread_condattr_destroy(&attr);
+	}
+	if (rc != 0) {
+		pthread_mutex_destroy(&w->lock);
+		free(w);
+		return NULL;
+	}
 
 	/*
 	 * The worker, and the threads the light makes from it, take no
@@ -146,7 +158,7 @@ bool light_worker_stop(struct light_worker *w, unsigned int wait_ms)
 	pthread_cond_broadcast(&w->changed);
 	deadline(&until, wait_ms);
 	while (!w->done &&
-	       pthread_cond_timedwait(&w->changed, &w->lock, &until) != ETIMEDOUT)
+	       pthread_cond_timedwait(&w->changed, &w->lock, &until) == 0)
 		;
 	done = w->done;
 	pthread_mutex_unlock(&w->lock);
