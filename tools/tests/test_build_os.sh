@@ -604,6 +604,24 @@ $(printf 'a%.0s' $(seq 128))  hello.tar
 $INITD_SUM  hello.initd
 "
 EOF
+# The same program for a second aport, whose source= is one line, names it
+# through a variable, and has sources from URLs: one under a name of its
+# own (name::url), one by the URL's last part.
+mkdir -p "$TOOLS/builds/pmos/aports/main/hello-inline"
+cat > "$TOOLS/builds/pmos/aports/main/hello-inline/APKBUILD" <<EOF
+pkgname=hello-inline
+_program=hello
+source="\$pkgname.initd \$_program.tar x-1.tar.gz::https://example.org/x/1.tar.gz https://example.org/y-2.tar.gz"
+sha512sums="
+$(printf 'c%.0s' $(seq 128))  y-2.tar.gz
+$(printf 'd%.0s' $(seq 128))  x-1.tar.gz
+$(printf 'e%.0s' $(seq 128))  hello-inline.initd
+"
+EOF
+# A second program, and an aport that takes both, with no sums at all yet.
+mkdir -p "$TOOLS/builds/common/world" "$TOOLS/builds/pmos/aports/main/both"
+echo world > "$TOOLS/builds/common/world/world.c"
+printf '%s\n' 'source="hello.tar world.tar"' 'sha512sums=""' > "$TOOLS/builds/pmos/aports/main/both/APKBUILD"
 git_q init -q "$TREE/device/xiaomi/mocha"
 git_q -C "$TREE/device/xiaomi/mocha" add tools/builds/common
 echo log > "$CM/build.log"
@@ -646,21 +664,27 @@ check "aports: ...and their sum" \
 
 # abuild checks the n-th sum against the n-th source, whatever file the
 # sum's line names: the sums aports puts in follow source=.
+# Each source named as abuild saves it: a name:: before a URL, else the
+# URL's last part.
 sums_follow_sources() {
     local sources sums
     # shellcheck disable=SC1090,SC2154 # the APKBUILD, and its source
-    sources="$(set +eu; . "$1" >/dev/null 2>&1; for s in $source; do echo "${s##*/}"; done)"
+    sources="$(set +eu; . "$1" >/dev/null 2>&1
+        for s in $source; do
+            case "$s" in (*::*) echo "${s%%::*}" ;; (*) echo "${s##*/}" ;; esac
+        done)"
     sums="$(sed -n '/^sha512sums="/,/^"/p' "$1" | grep -E '^[0-9a-f]{128}  ' | sed 's/^[0-9a-f]*  //')"
     [ -n "$sums" ] && [ "$sums" = "$sources" ]
 }
-for a in hybris/android-headers main/hello device/downstream/mocha-touchkeys \
-         device/downstream/device-xiaomi-mocha-downstream; do
+for a in hybris/android-headers main/hello main/hello-inline main/both \
+         device/downstream/mocha-touchkeys device/downstream/device-xiaomi-mocha-downstream; do
     check "aports: $a's sums in the order of its sources" sums_follow_sources "$W/$a/APKBUILD"
 done
 HA="$W/main/hello"
 tar -tf "$HA/hello.tar" > "$SCRATCH/hello.list"
 in_hello() { grep -qx -- "$1" "$SCRATCH/hello.list"; }
 not_in_hello() { ! in_hello "$1"; }
+in_tar() { tar -tf "$1" | grep -qx -- "$2"; }
 check "aports: a program in common/ packed for the aport that takes it" in_hello hello/meson.build
 check "aports: ...all of it" in_hello hello/src/hello.c
 check "aports: ...and nothing git does not track" not_in_hello hello/build.log
@@ -668,8 +692,14 @@ check "aports: its sum in place of the stale one" \
     grep -qx "$(sha512 "$HA/hello.tar")  hello.tar" "$HA/APKBUILD"
 check "aports: ...only once" [ "$(grep -c '  hello\.tar$' "$HA/APKBUILD")" = 1 ]
 check "aports: the other sums kept" grep -qx "$INITD_SUM  hello.initd" "$HA/APKBUILD"
+check "aports: a program for a second aport, named on one line through a variable" \
+    in_tar "$W/main/hello-inline/hello.tar" hello/meson.build
+check "aports: ...the sums of its sources from URLs kept" \
+    grep -qx "$(printf 'd%.0s' $(seq 128))  x-1.tar.gz" "$W/main/hello-inline/APKBUILD"
+check "aports: two programs for one aport" in_tar "$W/main/both/world.tar" world/world.c
+check "aports: ...both summed, from sha512sums=\"\"" \
+    grep -qx "$(sha512 "$W/main/both/hello.tar")  hello.tar" "$W/main/both/APKBUILD"
 TK="$W/device/downstream/mocha-touchkeys"
-in_tar() { tar -tf "$1" | grep -qx -- "$2"; }
 check "aports: mocha-touchkeys gets its program from common/" \
     in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/meson.build
 check "aports: ...summed" \

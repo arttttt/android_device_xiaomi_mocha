@@ -27,6 +27,12 @@ result, packs into each what it takes from `../common/` (`<name>.tar` in its
 `origin/main` at the pin: pmbootstrap finds its pmaports remote by URL and
 reads `channels.cfg` from that branch. Nothing is fetched.
 
+An aport that takes a program from `../common/` is whole only in the
+working pmaports: in `aports/` it has neither the tarball nor its sum, and
+`aports` writes its sums anew in the order of `source=`, which is how
+abuild checks them. Build it with `build_os.sh pmos pmbootstrap build`,
+never with abuild in `aports/`.
+
 ## Packages
 
 - `device-xiaomi-mocha-downstream` describes the tablet. Its boot.img has

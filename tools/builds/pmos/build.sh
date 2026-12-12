@@ -12,11 +12,11 @@ SYSTEM_DESC="postmarketOS, with the kernel from the halium-12.0 tree"
 # kernel needs nothing here: build_os.sh halium-12.0 kernel checks its own.
 REQUIRED_CMDS_docker="docker"
 REQUIRED_CMDS_init="docker"
-REQUIRED_CMDS_aports="git"
+REQUIRED_CMDS_aports="git tar sha512sum"
 REQUIRED_VARS_image="PMOS_PASSWORD PMOS_DEBUG"
-REQUIRED_CMDS_image="docker git"
+REQUIRED_CMDS_image="docker git tar sha512sum"
 REQUIRED_VARS_full="PMOS_PASSWORD PMOS_DEBUG"
-REQUIRED_CMDS_full="docker git"
+REQUIRED_CMDS_full="docker git tar sha512sum"
 REQUIRED_CMDS_pmbootstrap="docker"
 ACTIONS=(
     "kernel|build the kernel in the halium-12.0 tree"
@@ -150,33 +150,46 @@ print(path.read_text().strip())
 EOF
 }
 
-# The sha512 of <file>, a source made here and lying next to <apkbuild>,
-# put into the APKBUILD's sha512sums in place of any it had for it.
+# The file names of the APKBUILD's sources, in order, one a line: the
+# APKBUILD sourced in a subshell, as abuild reads it, each source named as
+# abuild saves it (a name:: before a URL, else the URL's last part).
+apkbuild_sources() (
+    set +eu
+    # shellcheck disable=SC1090 # the APKBUILD
+    . "$1" >/dev/null 2>&1
+    # shellcheck disable=SC2154 # set by the APKBUILD
+    for s in $source; do
+        case "$s" in
+        (*::*) echo "${s%%::*}" ;;
+        (*) echo "${s##*/}" ;;
+        esac
+    done
+)
+
+# The sha512 of each <file>, sources made here and lying next to
+# <apkbuild>, put into its sha512sums in place of any it had for them.
 # sha512sums is written anew in the order of source=: abuild checks the
-# n-th sum against the n-th source, whatever file the sum's line names.
-# The sources come from the APKBUILD sourced in a subshell, as abuild
-# reads them, each named as abuild saves it (a name:: before a URL, else
-# the URL's last part). A source with no sum stops it.
+# n-th sum against the n-th source, whatever file the sum's line names. A
+# source with no sum stops it.
 put_sum() {
-    local apkbuild="$1" file="$2" sum names
-    sum="$(sha512sum "$(dirname "$apkbuild")/$file" | cut -d' ' -f1)" || return 1
-    # shellcheck disable=SC1090,SC2154 # the APKBUILD, and its source
-    names="$(
-        set +eu
-        . "$apkbuild" >/dev/null 2>&1
-        for s in $source; do
-            case "$s" in
-            (*::*) echo "${s%%::*}" ;;
-            (*) echo "${s##*/}" ;;
-            esac
-        done
-    )" || return 1
-    # The names through the environment: awk -v takes no newline on macOS.
-    if ! SOURCES="$names" awk -v file="$file" -v line="$sum  $file" '
+    local apkbuild="$1" dir f s sums="" names
+    shift
+    dir="$(dirname "$apkbuild")"
+    for f in "$@"; do
+        s="$(sha512sum "$dir/$f")" || return 1
+        sums="$sums${s%% *}  $f"$'\n'
+    done
+    names="$(apkbuild_sources "$apkbuild")" || return 1
+    # Through the environment: awk -v takes no newline on macOS.
+    if ! SOURCES="$names" SUMS="$sums" awk '
         function keep(s,   k) {
             if (s ~ /^[0-9a-f]+  /) { k = index(s, "  "); sums[substr(s, k + 2)] = s }
         }
-        BEGIN { n = split(ENVIRON["SOURCES"], src, "\n"); start = "sha512sums=\"" }
+        BEGIN {
+            n = split(ENVIRON["SOURCES"], src, "\n")
+            m = split(ENVIRON["SUMS"], made, "\n")
+            start = "sha512sums=\""
+        }
         # The sums there are, by file.
         FNR == NR {
             if (!open && index($0, start) == 1) { open = 1; seen = 1; $0 = substr($0, 13) }
@@ -188,7 +201,7 @@ put_sum() {
         }
         FNR == 1 {
             if (!seen) { print "no sha512sums=\"" > "/dev/stderr"; exit 1 }
-            sums[file] = line
+            for (j = 1; j <= m; j++) keep(made[j])
             for (i = 1; i <= n; i++)
                 if (!(src[i] in sums)) { print "no sum for " src[i] > "/dev/stderr"; exit 1 }
         }
@@ -204,37 +217,42 @@ put_sum() {
         { print }
     ' "$apkbuild" "$apkbuild" > "$apkbuild.new"; then
         rm -f "$apkbuild.new"
-        echo "==> ERROR: $apkbuild: cannot put in $file's sum" >&2
+        echo "==> ERROR: $apkbuild: cannot put in the sums of $*" >&2
         return 1
     fi
     mv "$apkbuild.new" "$apkbuild"
 }
 
 # tools/builds/common is no one system's (see its README). An aport takes
-# common/<name> the way it takes anyone's program, as a release tarball in
-# its source=, <name>.tar, which abuild unpacks into $srcdir/<name>. It is
-# made here, of the files git tracks there as they are in the work tree,
-# for every aport in <dst> that takes it, and its sum put in.
+# common/<name> the way it takes anyone's program, as a release tarball:
+# <name>.tar among its sources, however source= names it, which abuild
+# unpacks into $srcdir/<name>. Made here for every aport in <dst> that
+# takes it, of the files git tracks in common/<name> as they are in the
+# work tree, and the sums put in.
 pack_common() {
-    local dst="$1" common c name apkbuild aport
+    local dst="$1" common apkbuild aport s name taken
     common="$(dirname "$SYSTEM_DIR")/common"
-    for c in "$common"/*/; do
-        [ -d "$c" ] || continue
-        name="$(basename "$c")"
-        while IFS= read -r apkbuild; do
-            aport="$(dirname "$dst/${apkbuild#"$SYSTEM_DIR/aports/"}")"
+    while IFS= read -r apkbuild; do
+        aport="$(dirname "$dst/${apkbuild#"$SYSTEM_DIR/aports/"}")"
+        taken=()
+        while IFS= read -r s; do
+            name="${s%.tar}"
+            if [ "$name" = "$s" ] || [ -z "$name" ] || [ ! -d "$common/$name" ]; then
+                continue
+            fi
             if [ -z "$(git -C "$common" ls-files -- "$name")" ]; then
-                echo "==> ERROR: git tracks nothing in $c, which $aport takes" >&2
+                echo "==> ERROR: git tracks nothing in $common/$name, which $aport takes" >&2
                 return 1
             fi
             git -C "$common" ls-files -z -- "$name" \
-                | tar -cf "$aport/$name.tar" -C "$common" --null -T - \
+                | tar -cf "$aport/$s" -C "$common" --null -T - \
                 || return 1
-            put_sum "$aport/APKBUILD" "$name.tar" || return 1
-            echo "  $name.tar in $(basename "$aport")"
-        done < <(grep -rlxE --include=APKBUILD "[[:space:]]*${name//./\\.}\.tar" \
-                     "$SYSTEM_DIR/aports")
-    done
+            taken+=("$s")
+        done < <(apkbuild_sources "$apkbuild")
+        [ "${#taken[@]}" -gt 0 ] || continue
+        put_sum "$aport/APKBUILD" "${taken[@]}" || return 1
+        echo "  ${taken[*]} in $(basename "$aport")"
+    done < <(find "$SYSTEM_DIR/aports" -name APKBUILD)
 }
 
 # The pmaports pmbootstrap works on, made anew each time:
