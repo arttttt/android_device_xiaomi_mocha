@@ -13,7 +13,7 @@ manifest pins pmaports and pmbootstrap.
 | `kernel/xiaomi/mocha` in the tree | the kernel, branch `SmokeR24.1-linux` |
 | `pmos/pmaports`, `pmos/pmbootstrap` in the tree | upstream, pinned by the manifest; never written to |
 | `aports/` here | our packages, laid out as in pmaports |
-| `../common/` | what our packages take from what no one system owns: programs with a build of their own |
+| `../common/` | what our packages take from what no one system owns: programs and files |
 | `patches/pmaports/` here | our changes to upstream packages |
 | `docker/` here | the image pmbootstrap runs in |
 | `PMOS_WORK` in `tools/build.conf`, default `out/pmos` in the tree | the working pmaports, pmbootstrap's config, chroots and images |

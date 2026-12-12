@@ -1,12 +1,14 @@
 # What no one system owns
 
-What is here serves any Linux that runs on mocha over Halium, whatever its
-packaging, init system, libc or shell. A program has a build of its own
-(meson) and its tests; files that need no build are installed as they are.
+What is here can serve any Linux that runs on mocha over Halium, whatever
+its packaging, init system or libc: whole programs, each with a build of
+its own (meson) and its tests, and files that need no build, installed as
+they are. A system takes what it wants of it, the way it takes anyone's
+program.
 
-A system under `tools/builds/` packages these as it packages anyone's
-program. What is that system's alone stays with it: its init scripts, a
-shell's settings, patches for its libc.
+What is a system's alone stays under `tools/builds/<system>/`: its init
+scripts, the settings of its desktop, and its patches, to its libc or to
+the programs it packages from elsewhere.
 
 postmarketOS takes `<name>` as the source `<name>.tar`, with `<name>/` at
 its top. `build_os.sh pmos aports` makes it with `git archive` of the last
