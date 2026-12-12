@@ -1,0 +1,6 @@
+# The GPU's nodes, which NVIDIA's GLES opens, through libhybris, in the
+# process that draws: phoc, run by the session's user, the greeter's or
+# the one logged in. Like DRM's card nodes, they go to whoever has the
+# active session on the seat. Android's own are its container's, which
+# its ueventd makes.
+KERNEL=="nvhost-ctrl|nvhost-ctrl-gpu|nvhost-gpu|nvmap", TAG+="uaccess"

@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=10
+pkgrel=11
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -29,6 +29,7 @@ source="
 	debug-rc.conf
 	halium-lxc.tar
 	halium-lxc.initd
+	halium-gpu.rules
 	"
 
 build() {
@@ -80,7 +81,8 @@ debug() {
 # with LineageOS in APP the container must not start. The container's
 # config and pre-start script are any system's, tools/builds/common/
 # halium-lxc, which build_os.sh pmos aports packs as halium-lxc.tar; the
-# OpenRC service is postmarketOS's.
+# OpenRC service is postmarketOS's. The GPU's nodes go to the session's
+# user: libhybris' GLES opens them in the compositor.
 halium() {
 	pkgdesc="$pkgdesc: the Halium Android container"
 	depends="lxc>=9999.6.0.5 openrc"
@@ -93,6 +95,8 @@ halium() {
 	install -dm755 "$subpkgdir"/var/lib/lxc/android/rootfs
 	install -Dm755 "$srcdir"/halium-lxc.initd \
 		"$subpkgdir"/etc/init.d/lxc-android
+	install -Dm644 "$srcdir"/halium-gpu.rules \
+		"$subpkgdir"/usr/lib/udev/rules.d/71-mocha-gpu.rules
 }
 
 sha512sums="
@@ -105,4 +109,5 @@ a7951688116eb4dba9d293aaaec9be6e8b96cea375f662286a6b67279b5bdec9e552bf99690034ff
 c54e3216b64eef0cea619268befee9fa5a3223e5690dc2a2d992edc606776a481f8550c8196388fccead50fb3d6fb2dde6c06698bf923512429aabdcf3d138e5  debug-telnetd.initd
 07bfe12299f8e82ccfbe4cf20ba66494c78ec40e5304f14f6c14f095e4a667bcde26d1164c76c47c948c7e3826810a77dd979bf7fcaa9303bfc221717a051b69  debug-rc.conf
 c310c0b745f1f5058b4e430ce38dd680840c92e7a5fdd36e6a3b401bb3443aea49d6009ddfa0598b65a4fa9eb6027863857fdf19d16621ed56042fdccc57ea88  halium-lxc.initd
+c6cdc09e962184c26083843a64b67026d86ced641a732501324e209dfb88c93e92225d6850a8a19e15bee4e1e2ba1c2a6625e5209344c3c3d977e047470eee1e  halium-gpu.rules
 "

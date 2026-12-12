@@ -719,14 +719,14 @@ check "aports: ...summed" \
 
 # The Halium container as its package installs it: the config and the
 # pre-start hook from common/, in the tarball aports made and abuild
-# unpacks, and the OpenRC service from aports/.
+# unpacks, and the OpenRC service and the GPU's udev rule from aports/.
 DPW="$W/device/downstream/device-xiaomi-mocha-downstream"
 DSRC="$SCRATCH/dsrc"
 HAL="$SCRATCH/halium"
 LXC="$HAL/var/lib/lxc/android"
 mkdir -p "$DSRC"
 tar -xf "$DPW/halium-lxc.tar" -C "$DSRC"
-cp "$DPW/halium-lxc.initd" "$DSRC/"
+cp "$DPW/halium-lxc.initd" "$DPW/halium-gpu.rules" "$DSRC/"
 halium_pkg() {
     srcdir="$DSRC" subpkgdir="$HAL" subpkgname=device-xiaomi-mocha-downstream-halium \
         apkbuild_run "$DPW" halium
@@ -739,6 +739,13 @@ check "halium package: ...the one the config runs" \
 check "halium package: the root the config names" [ -d "$LXC/rootfs" ]
 check "halium package: ...and named so" grep -qx 'lxc.rootfs.path = /var/lib/lxc/android/rootfs' "$LXC/config"
 check "halium package: the service" [ -x "$HAL/etc/init.d/lxc-android" ]
+GPU_RULE="$HAL/usr/lib/udev/rules.d/71-mocha-gpu.rules"
+check "halium package: the GPU's rule, before elogind's 73-seat-late" [ -f "$GPU_RULE" ]
+gpu_nodes_uaccess() {
+    grep -qx 'KERNEL=="nvhost-ctrl|nvhost-ctrl-gpu|nvhost-gpu|nvmap", TAG+="uaccess"' "$GPU_RULE"
+}
+check "halium package: ...the four nodes NVIDIA's GLES opens, to the seat's session" \
+    gpu_nodes_uaccess
 KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
 check "aports: starts at the pin" [ "$(git -C "$W" rev-parse HEAD~1)" = "$pin" ]
 check "aports: our patch as a commit" [ "$(git -C "$W" log -1 --format=%s)" = "main/foo: a change of ours" ]
