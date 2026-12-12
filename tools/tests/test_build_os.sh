@@ -568,6 +568,13 @@ check "container: the host's /dev" logged /dev:/dev
 check "container: the pinned pmbootstrap, read-only" logged "$TREE/pmos/pmbootstrap:/pmbootstrap:ro"
 check "container: the work directory" logged "$WORK:/work"
 check "container: HOME in it" logged HOME=/work/home
+check "container: our DNS, read-only, the one pmbootstrap copies into the image" \
+    logged "$TOOLS/builds/pmos/docker/resolv.conf:/etc/resolv.conf:ro"
+check "container DNS: a nameserver" \
+    grep -qx 'nameserver 9.9.9.9' "$TOOLS/builds/pmos/docker/resolv.conf"
+no_search() { ! grep -q '^search' "$1"; }
+check "container DNS: no search domain of the build host's" \
+    no_search "$TOOLS/builds/pmos/docker/resolv.conf"
 check "container: the arguments as given" logged zap
 not_logged() { ! logged "$1"; }
 check "container: no --aports, so zap works before aports" not_logged --aports

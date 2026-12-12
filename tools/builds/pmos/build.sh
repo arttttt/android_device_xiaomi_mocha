@@ -60,7 +60,9 @@ need_docker() {
 # in the host's binfmt_misc and mounts inside its chroots. /dev from the
 # host: the loop partitions of the image appear there after the container
 # has started. HOME in the work directory: pmbootstrap's config and its work
-# directory default to it, so all of its state stays in one place.
+# directory default to it, so all of its state stays in one place. DNS from
+# docker/resolv.conf, not Docker's copy of the host's: pmbootstrap copies
+# it into the image.
 in_container() {
     local tty=(-i) work
     work="$(pmos_work)"
@@ -70,6 +72,7 @@ in_container() {
         -v /dev:/dev \
         -v "$TOP/pmos/pmbootstrap:/pmbootstrap:ro" \
         -v "$work:/work" \
+        -v "$SYSTEM_DIR/docker/resolv.conf:/etc/resolv.conf:ro" \
         -e HOME=/work/home \
         -e PYTHONDONTWRITEBYTECODE=1 \
         -w /work \
