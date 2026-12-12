@@ -51,11 +51,79 @@ reads `channels.cfg` from that branch. Nothing is fetched.
   `setBufferCount` for droidian/wlroots and AlpHybris's musl patches
   rebased onto it. EGL, GLES and Vulkan go to `/usr/lib/libhybris-egl`,
   out of the way of Mesa's and the Vulkan loader's.
+- `hybris/phoc` is Alpine's phoc with our patches to the wlroots it
+  embeds: Android's EGL and gralloc buffers, the hwcomposer backend
+  (`WLR_BACKENDS=hwcomposer,libinput`), and reading pixels back as
+  NVIDIA's GLES can, for Phosh's window thumbnails. The `9999.` version
+  keeps apk on it.
+- `device/downstream/mocha-touchkeys` makes the home key below the screen
+  the home key. The touch screen reports it as `KEY_HOME`, a keyboard's
+  Home key; the service passes the touch screen on through a uinput copy
+  with `KEY_HOMEPAGE` in its place, and puts Phosh's overview on the home
+  and menu keys. The device package depends on it.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's
   `pkgrel`, so pmbootstrap builds it here instead of taking the
   repository's.
+
+## Versions
+
+What runs on the tablet next to the latest stable release, as of
+2026-12-12. "In use" is what `apk` has installed on the tablet; `-rN` is a
+package revision, not an upstream version. Development releases (GTK 4.25,
+GLib 2.91, Xwayland 26.0.99, ModemManager 1.25) are left out.
+
+Kernel, base system, Android side:
+
+| Component | In use | Latest stable | Notes |
+|---|---|---|---|
+| Linux kernel | 3.10.108 (SmokeR24.1-V3.5.3) | 7.3.8; LTS 6.18.67 | ours, branch `SmokeR24.1-linux`, with backports (OFD locks, statx, faccessat2, pidfd) |
+| Halium / Android | Halium 12.0, Android 12 | Halium 16.0, Android 16 | `system.img` built from this tree |
+| LineageOS base of the tree | lineage-19.1 | lineage-24.2 | |
+| NVIDIA userspace (GLES 361.00) | 361.00 | 361.00 | the last for Tegra K1 |
+| libhybris | git 7079712a (2026-06-24) | master 7079712a | plus Droidian's `setBufferCount`, AlpHybris's musl patches, ours |
+| LXC | 6.0.5 (`9999.6.0.5`) | 7.0.0; 6.0.6 | 7.0 needs clone3 and the new mount API |
+| postmarketOS | edge | edge | pmaports pinned at f7752d81, main is at e29cf33e |
+| pmbootstrap | 3.13.0 (50ced16d) | 3.13.0 | |
+| musl | 1.2.6 | 1.2.6 | |
+| BusyBox | 1.38.0 | 1.38.0 | |
+| OpenRC | 0.64.3 | 0.64.4 | Alpine edge has 0.64.3 |
+| eudev | 3.2.14 (`9999.`, pmOS's) | 3.3.2 | |
+| elogind | 255.24 | 257.16 | Alpine edge has 255.24 |
+| polkit | 128 | 128 | |
+| seatd | 0.9.3 | 0.9.3 | |
+
+Graphics and Phosh:
+
+| Component | In use | Latest stable | Notes |
+|---|---|---|---|
+| Phosh | 0.59.0 | 0.59.0 | |
+| phoc | 0.59.0 (`9999.`, ours) | 0.59.0 | see `hybris/phoc` above |
+| wlroots, in phoc | 0.20.2 | 0.20.2 | |
+| Squeekboard | 1.43.1 | 1.43.1 | |
+| feedbackd | 0.8.11 | 0.8.11 | |
+| gnome-session | 48.0 | 48.0 | |
+| GNOME Settings | 51.2.1 | 51.2.1 | |
+| GTK 4 / GTK 3 | 4.24.2 / 3.24.52 | 4.24.2 / 3.24.52 | |
+| libadwaita | 1.10.0 | 1.10.0 | |
+| GLib | 2.90.2 | 2.90.2 | |
+| Mesa | 26.3.2 | 26.3.2 | apps draw with llvmpipe until android_wlegl |
+| Xwayland | 24.1.15 | 24.1.15 | |
+| foot | 1.28.0 | 1.28.0 | |
+| bubblewrap | 0.13.1 | 0.13.1 | |
+
+Sound and network:
+
+| Component | In use | Latest stable | Notes |
+|---|---|---|---|
+| PipeWire | 1.6.12 | 1.6.12 | |
+| WirePlumber | 0.5.20 | 0.5.21 | Alpine edge has 0.5.21 |
+| PulseAudio | 17.0 | 17.0 | |
+| NetworkManager | 1.58.1 | 1.58.1 | |
+
+Not installed yet: BlueZ 5.88, ModemManager 1.24.2, Phrog 0.53.0 with
+greetd 0.10.3, Stevia 0.59.0.
 
 ## Building
 
