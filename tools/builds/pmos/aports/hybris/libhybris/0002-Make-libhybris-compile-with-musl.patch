@@ -1,0 +1,466 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NeKit <nekit1000@gmail.com>
+Date: Wed, 1 Nov 2017 15:39:45 +0300
+Subject: [PATCH 2/4] Make libhybris compile with musl
+
+Hooks for some functions had to be disabled due to musl not having/exposing
+them, which might lead to problems depending on how musl/bionic are
+(in)compatible.
+
+[mocha: as AlpHybris/libhybris 555b853b has it, rebased onto libhybris
+ 7079712a. The jb/dlfcn.c hunk taken over by hand: upstream has added
+ the WANT_ARM_TRACING block after the includes it was written against.]
+---
+ hybris/common/hooks_shm.c                     |  4 ++++
+ hybris/common/jb/dlfcn.c                      |  4 ++++
+ hybris/common/legacy_properties/properties.c  |  3 +++
+ hybris/common/mm/bionic/libc/include/link.h   |  1 +
+ .../mm/bionic/libc/private/libc_logging.h     | 13 +++++++++++
+ hybris/common/mm/dlfcn.cpp                    |  4 ++++
+ hybris/common/mm/hybris_compat.h              | 11 ++++++++++
+ hybris/common/mm/linker.cpp                   | 11 ++++++++++
+ hybris/common/n/bionic/libc/include/dlfcn.h   |  4 ++--
+ hybris/common/n/bionic/libc/include/link.h    |  1 +
+ .../n/bionic/libc/private/libc_logging.h      | 15 ++++++++++++-
+ hybris/common/n/dlfcn.cpp                     |  4 ++++
+ hybris/common/n/hybris_compat.cpp             |  8 +++++++
+ hybris/common/n/hybris_compat.h               | 22 +++++++++++++++++++
+ hybris/common/o/bionic/libc/include/dlfcn.h   |  8 +++----
+ hybris/common/o/dlfcn.cpp                     |  4 ++++
+ hybris/common/o/hybris_compat.cpp             |  8 +++++++
+ hybris/common/o/hybris_compat.h               | 22 +++++++++++++++++++
+ hybris/include/hybris/common/musl_compat.h    | 10 +++++++++
+ hybris/libsync/sync.c                         |  1 +
+ hybris/tests/test_camera.cpp                  |  4 ++++
+ 21 files changed, 155 insertions(+), 7 deletions(-)
+ create mode 100644 hybris/include/hybris/common/musl_compat.h
+
+diff --git a/hybris/common/hooks_shm.c b/hybris/common/hooks_shm.c
+index c90cee5..27dfeef 100644
+--- a/hybris/common/hooks_shm.c
++++ b/hybris/common/hooks_shm.c
+@@ -33,6 +33,10 @@
+ #include <sys/shm.h>
+ #include <sys/mman.h>
+ 
++#ifndef __GLIBC__
++#include <hybris/common/musl_compat.h>
++#endif
++
+ /* Debug */
+ #include "logging.h"
+ #define LOGD(message, ...) HYBRIS_DEBUG_LOG(HOOKS, message, ##__VA_ARGS__)
+diff --git a/hybris/common/jb/dlfcn.c b/hybris/common/jb/dlfcn.c
+index 248bed9..5c6104c 100644
+--- a/hybris/common/jb/dlfcn.c
++++ b/hybris/common/jb/dlfcn.c
+@@ -23,6 +23,10 @@
+ #include "linker.h"
+ #include "linker_format.h"
+ 
++#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{PTHREAD_MUTEX_RECURSIVE}}
++#endif
++
+ #ifdef WANT_ARM_TRACING
+ #include "../wrappers.h"
+ 
+diff --git a/hybris/common/legacy_properties/properties.c b/hybris/common/legacy_properties/properties.c
+index 0191e7c..c96bd59 100644
+--- a/hybris/common/legacy_properties/properties.c
++++ b/hybris/common/legacy_properties/properties.c
+@@ -36,6 +36,9 @@
+ #include <poll.h>
+ 
+ #include <hybris/properties/properties.h>
++#ifndef __GLIBC__
++#include <hybris/common/musl_compat.h>
++#endif
+ #include "properties_p.h"
+ 
+ static const char property_service_socket[] = "/dev/socket/" PROP_SERVICE_NAME;
+diff --git a/hybris/common/mm/bionic/libc/include/link.h b/hybris/common/mm/bionic/libc/include/link.h
+index cb8e139..10d105d 100644
+--- a/hybris/common/mm/bionic/libc/include/link.h
++++ b/hybris/common/mm/bionic/libc/include/link.h
+@@ -29,6 +29,7 @@
+ #define _LINK_H_
+ 
+ #include <sys/types.h>
++#include <sys/cdefs.h>
+ #include <elf.h>
+ 
+ __BEGIN_DECLS
+diff --git a/hybris/common/mm/bionic/libc/private/libc_logging.h b/hybris/common/mm/bionic/libc/private/libc_logging.h
+index 6beb47e..e526c03 100644
+--- a/hybris/common/mm/bionic/libc/private/libc_logging.h
++++ b/hybris/common/mm/bionic/libc/private/libc_logging.h
+@@ -33,6 +33,8 @@
+ #include <stdarg.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ __BEGIN_DECLS
+ 
+@@ -73,7 +75,18 @@ struct abort_msg_t {
+ // Formats a message to the log (priority 'fatal'), then aborts.
+ //
+ 
++#ifdef __GLIBC__
+  void __libc_fatal(const char* format, ...);
++#else
++void inline __libc_fatal(const char* format, ...)
++{
++  va_list ap;
++  va_start(ap, format);
++  vfprintf(stderr, format, ap);
++  va_end(ap);
++  abort();
++}
++#endif
+ 
+ //
+ // Formats a message to the log (priority 'fatal'), but doesn't abort.
+diff --git a/hybris/common/mm/dlfcn.cpp b/hybris/common/mm/dlfcn.cpp
+index b1ca517..e11fd1c 100644
+--- a/hybris/common/mm/dlfcn.cpp
++++ b/hybris/common/mm/dlfcn.cpp
+@@ -31,6 +31,10 @@
+ 
+ #include "hybris_compat.h"
+ 
++#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{PTHREAD_MUTEX_RECURSIVE}}
++#endif
++
+ #ifdef WANT_ARM_TRACING
+ #include "../wrappers.h"
+ #endif
+diff --git a/hybris/common/mm/hybris_compat.h b/hybris/common/mm/hybris_compat.h
+index 2e10383..de1d852 100644
+--- a/hybris/common/mm/hybris_compat.h
++++ b/hybris/common/mm/hybris_compat.h
+@@ -32,6 +32,9 @@
+ 
+ #include <string.h>
+ #include <memory.h>
++#ifndef __GLIBC__
++#include <hybris/common/musl_compat.h>
++#endif
+ 
+ extern "C" size_t strlcpy(char *dest, const char *src, size_t size);
+ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+@@ -55,4 +58,12 @@ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+ #define DT_ANDROID_RELA (DT_LOOS + 4)
+ #define DT_ANDROID_RELASZ (DT_LOOS + 5)
+ 
++#if defined (__aarch64__)
++
++#ifndef R_AARCH64_IRELATIVE
++#define R_AARCH64_IRELATIVE 1032
++#endif
++
++#endif
++
+ #endif
+diff --git a/hybris/common/mm/linker.cpp b/hybris/common/mm/linker.cpp
+index c09d482..844e6ec 100644
+--- a/hybris/common/mm/linker.cpp
++++ b/hybris/common/mm/linker.cpp
+@@ -38,6 +38,9 @@
+ #include <sys/mman.h>
+ #include <sys/param.h>
+ #include <unistd.h>
++#ifndef __GLIBC__
++#include <libgen.h>
++#endif
+ 
+ #include <new>
+ #include <string>
+@@ -1221,7 +1224,11 @@ static const char* fix_dt_needed(const char* dt_needed, const char* sopath) {
+ #if !defined(__LP64__)
+   // Work around incorrect DT_NEEDED entries for old apps: http://b/21364029
+   if (get_application_target_sdk_version() <= 22) {
++#ifdef __GLIBC__
+     const char* bname = basename(dt_needed);
++#else
++    const char* bname = (const char*) basename((char*)dt_needed);
++#endif
+     if (bname != dt_needed) {
+       DL_WARN("'%s' library has invalid DT_NEEDED entry '%s'", sopath, dt_needed);
+     }
+@@ -2956,7 +2963,11 @@ bool soinfo::prelink_image() {
+   // the main executable and linker; they do not need to have dt_soname
+   if (soname_ == nullptr && this != somain && (flags_ & FLAG_LINKER) == 0 &&
+       get_application_target_sdk_version() <= 22) {
++#ifdef __GLIBC__
+     soname_ = basename(realpath_.c_str());
++#else
++    soname_ = (const char*) basename((char*) realpath_.c_str());
++#endif
+     DL_WARN("%s: is missing DT_SONAME will use basename as a replacement: \"%s\"",
+         get_realpath(), soname_);
+   }
+diff --git a/hybris/common/n/bionic/libc/include/dlfcn.h b/hybris/common/n/bionic/libc/include/dlfcn.h
+index c2e8980..692ce52 100644
+--- a/hybris/common/n/bionic/libc/include/dlfcn.h
++++ b/hybris/common/n/bionic/libc/include/dlfcn.h
+@@ -46,8 +46,8 @@ typedef struct {
+ extern void* dlopen(const char*  filename, int flag);
+ extern int dlclose(void*  handle);
+ extern const char* dlerror(void);
+-extern void* dlsym(void* handle, const char* symbol) __nonnull((2));
+-extern void* dlvsym(void* handle, const char* symbol, const char* version) __nonnull((2, 3));
++extern void* dlsym(void* handle, const char* symbol) __attribute__((nonnull((2))));
++extern void* dlvsym(void* handle, const char* symbol, const char* version) __attribute__((nonnull((2, 3))));
+ extern int dladdr(const void* addr, Dl_info *info);
+ 
+ enum {
+diff --git a/hybris/common/n/bionic/libc/include/link.h b/hybris/common/n/bionic/libc/include/link.h
+index cb8e139..10d105d 100644
+--- a/hybris/common/n/bionic/libc/include/link.h
++++ b/hybris/common/n/bionic/libc/include/link.h
+@@ -29,6 +29,7 @@
+ #define _LINK_H_
+ 
+ #include <sys/types.h>
++#include <sys/cdefs.h>
+ #include <elf.h>
+ 
+ __BEGIN_DECLS
+diff --git a/hybris/common/n/bionic/libc/private/libc_logging.h b/hybris/common/n/bionic/libc/private/libc_logging.h
+index a696cec..2da0238 100644
+--- a/hybris/common/n/bionic/libc/private/libc_logging.h
++++ b/hybris/common/n/bionic/libc/private/libc_logging.h
+@@ -33,6 +33,8 @@
+ #include <stdarg.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ __BEGIN_DECLS
+ 
+@@ -73,7 +75,18 @@ struct abort_msg_t {
+ // Formats a message to the log (priority 'fatal'), then aborts.
+ //
+ 
+-void __libc_fatal(const char* format, ...);
++#ifdef __GLIBC__
++ void __libc_fatal(const char* format, ...);
++#else
++void inline __libc_fatal(const char* format, ...)
++{
++  va_list ap;
++  va_start(ap, format);
++  vfprintf(stderr, format, ap);
++  va_end(ap);
++  abort();
++}
++#endif
+ 
+ //
+ // Formats a message to the log (priority 'fatal'), but doesn't abort.
+diff --git a/hybris/common/n/dlfcn.cpp b/hybris/common/n/dlfcn.cpp
+index 92c1349..bfdbb9c 100644
+--- a/hybris/common/n/dlfcn.cpp
++++ b/hybris/common/n/dlfcn.cpp
+@@ -30,6 +30,10 @@
+ 
+ #include "hybris_compat.h"
+ 
++#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{PTHREAD_MUTEX_RECURSIVE}}
++#endif
++
+ /* This file hijacks the symbols stubbed out in libdl.so. */
+ 
+ static pthread_mutex_t g_dl_mutex = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+diff --git a/hybris/common/n/hybris_compat.cpp b/hybris/common/n/hybris_compat.cpp
+index cfe1e78..5238409 100644
+--- a/hybris/common/n/hybris_compat.cpp
++++ b/hybris/common/n/hybris_compat.cpp
+@@ -27,3 +27,11 @@
+  */
+ 
+ #include "hybris_compat.h"
++
++#ifndef __GLIBC__
++const char *gnu_basename(const char *path)
++{
++    char *base = strrchr(path, '/');
++    return base ? base + 1 : path;
++}
++#endif
+diff --git a/hybris/common/n/hybris_compat.h b/hybris/common/n/hybris_compat.h
+index 2e10383..77a0919 100644
+--- a/hybris/common/n/hybris_compat.h
++++ b/hybris/common/n/hybris_compat.h
+@@ -32,6 +32,9 @@
+ 
+ #include <string.h>
+ #include <memory.h>
++#ifndef __GLIBC__
++#include <hybris/common/musl_compat.h>
++#endif
+ 
+ extern "C" size_t strlcpy(char *dest, const char *src, size_t size);
+ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+@@ -55,4 +58,23 @@ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+ #define DT_ANDROID_RELA (DT_LOOS + 4)
+ #define DT_ANDROID_RELASZ (DT_LOOS + 5)
+ 
++#if defined (__aarch64__)
++
++#ifndef R_AARCH64_TLS_DTPREL32
++#define R_AARCH64_TLS_DTPREL32 1031
++#endif
++
++#ifndef R_AARCH64_IRELATIVE
++#define R_AARCH64_IRELATIVE 1032
++#endif
++
++#endif
++
++#ifndef __GLIBC__
++#ifndef basename
++const char *gnu_basename(const char *path);
++#define basename gnu_basename
++#endif
++#endif
++
+ #endif
+diff --git a/hybris/common/o/bionic/libc/include/dlfcn.h b/hybris/common/o/bionic/libc/include/dlfcn.h
+index acec4a2..3943882 100644
+--- a/hybris/common/o/bionic/libc/include/dlfcn.h
++++ b/hybris/common/o/bionic/libc/include/dlfcn.h
+@@ -57,11 +57,11 @@ typedef struct {
+ } Dl_info;
+ 
+ void* dlopen(const char* filename, int flag);
+-int dlclose(void* handle) __nonnull((1));
++int dlclose(void* handle) __attribute__((nonnull((1))));
+ char* dlerror(void);
+-void* dlsym(void* handle, const char* symbol) __nonnull((2));
+-void* dlvsym(void* handle, const char* symbol, const char* version) __nonnull((2, 3));
+-int dladdr(const void* addr, Dl_info* info) __nonnull((2));
++void* dlsym(void* handle, const char* symbol) __attribute__((nonnull((2))));
++void* dlvsym(void* handle, const char* symbol, const char* version) __attribute__((nonnull((2, 3))));
++int dladdr(const void* addr, Dl_info* info) __attribute__((nonnull((2))));
+ 
+ #define RTLD_LOCAL    0
+ #define RTLD_LAZY     0x00001
+diff --git a/hybris/common/o/dlfcn.cpp b/hybris/common/o/dlfcn.cpp
+index 6fddbbb..f98f4d2 100644
+--- a/hybris/common/o/dlfcn.cpp
++++ b/hybris/common/o/dlfcn.cpp
+@@ -42,6 +42,10 @@
+ #include "private/bionic_tls.h"
+ #include "private/ScopedPthreadMutexLocker.h"
+ 
++#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{PTHREAD_MUTEX_RECURSIVE}}
++#endif
++
+ static pthread_mutex_t g_dl_mutex = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+ 
+ static __thread char *dl_err_str;
+diff --git a/hybris/common/o/hybris_compat.cpp b/hybris/common/o/hybris_compat.cpp
+index cfe1e78..5238409 100644
+--- a/hybris/common/o/hybris_compat.cpp
++++ b/hybris/common/o/hybris_compat.cpp
+@@ -27,3 +27,11 @@
+  */
+ 
+ #include "hybris_compat.h"
++
++#ifndef __GLIBC__
++const char *gnu_basename(const char *path)
++{
++    char *base = strrchr(path, '/');
++    return base ? base + 1 : path;
++}
++#endif
+diff --git a/hybris/common/o/hybris_compat.h b/hybris/common/o/hybris_compat.h
+index 2e10383..77a0919 100644
+--- a/hybris/common/o/hybris_compat.h
++++ b/hybris/common/o/hybris_compat.h
+@@ -32,6 +32,9 @@
+ 
+ #include <string.h>
+ #include <memory.h>
++#ifndef __GLIBC__
++#include <hybris/common/musl_compat.h>
++#endif
+ 
+ extern "C" size_t strlcpy(char *dest, const char *src, size_t size);
+ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+@@ -55,4 +58,23 @@ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+ #define DT_ANDROID_RELA (DT_LOOS + 4)
+ #define DT_ANDROID_RELASZ (DT_LOOS + 5)
+ 
++#if defined (__aarch64__)
++
++#ifndef R_AARCH64_TLS_DTPREL32
++#define R_AARCH64_TLS_DTPREL32 1031
++#endif
++
++#ifndef R_AARCH64_IRELATIVE
++#define R_AARCH64_IRELATIVE 1032
++#endif
++
++#endif
++
++#ifndef __GLIBC__
++#ifndef basename
++const char *gnu_basename(const char *path);
++#define basename gnu_basename
++#endif
++#endif
++
+ #endif
+diff --git a/hybris/include/hybris/common/musl_compat.h b/hybris/include/hybris/common/musl_compat.h
+new file mode 100644
+index 0000000..c5f86f2
+--- /dev/null
++++ b/hybris/include/hybris/common/musl_compat.h
+@@ -0,0 +1,10 @@
++#include <unistd.h>
++/* taken from glibc unistd.h and fixes musl */
++#ifndef TEMP_FAILURE_RETRY
++#define TEMP_FAILURE_RETRY(expression) \
++  (__extension__                                                              \
++    ({ long int __result;                                                     \
++       do __result = (long int) (expression);                                 \
++       while (__result == -1L && errno == EINTR);                             \
++       __result; }))
++#endif
+diff --git a/hybris/libsync/sync.c b/hybris/libsync/sync.c
+index e858ba0..6b4ca42 100644
+--- a/hybris/libsync/sync.c
++++ b/hybris/libsync/sync.c
+@@ -41,6 +41,7 @@ void sync_file_info_free(struct sync_file_info* info);
+ #include <linux/sync.h>
+ #include <linux/sw_sync.h>
+ #else
++#include <sys/cdefs.h>
+ #include <sync/sync.h>
+ #endif
+ 
+diff --git a/hybris/tests/test_camera.cpp b/hybris/tests/test_camera.cpp
+index 1a9c62e..256ce94 100644
+--- a/hybris/tests/test_camera.cpp
++++ b/hybris/tests/test_camera.cpp
+@@ -45,6 +45,10 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ 
++#ifndef __GLIBC__
++#include <hybris/common/musl_compat.h>
++#endif
++
+ #include "test_common.h"
+ 
+ int shot_counter = 1;

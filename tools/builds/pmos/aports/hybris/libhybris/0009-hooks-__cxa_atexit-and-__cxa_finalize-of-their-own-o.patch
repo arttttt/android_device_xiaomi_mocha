@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 03:33:44 +0200
+Subject: [PATCH] hooks: __cxa_atexit and __cxa_finalize of their own on musl
+
+A bionic library registers its destructors with __cxa_atexit, and its
+crtbegin_so calls __cxa_finalize on the library's own __dso_handle when
+it is unloaded. Both are hooked straight to the host's: glibc's
+__cxa_finalize runs that library's handlers and forgets them, musl's
+does nothing at all, and musl calls every handler at exit. A program
+that loaded and unloaded a bionic library died at exit calling into
+where the library had been; getprop did, after printing the property.
+
+On musl the hooks now keep bionic's handlers themselves: __cxa_finalize
+runs those of the library it is given, latest first, and drops them,
+NULL running all; what is left runs at exit, from one handler
+registered with musl's atexit by the first registration.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/common/hooks.c | 87 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 87 insertions(+)
+
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index dcf9192..c7c9331 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -2442,6 +2442,88 @@ extern void __cxa_finalize(void * d);
+ extern int __cxa_thread_atexit(void (*dtor)(void *), void *obj,
+                                void *dso_symbol);
+ 
++#ifndef __GLIBC__
++/* A bionic library registers its destructors with __cxa_atexit, and its
++ * crtbegin_so calls __cxa_finalize on its own __dso_handle when it is
++ * unloaded. glibc then runs and forgets that library's handlers; musl's
++ * __cxa_finalize does nothing, and at exit it would call the handlers of
++ * a library long unmapped. So on musl bionic's handlers are kept here,
++ * run by __cxa_finalize for their library, as glibc does, and the rest
++ * at exit. */
++struct hybris_atexit {
++    void (*func)(void *);
++    void *arg;
++    void *dso;
++    struct hybris_atexit *next;
++};
++
++static struct hybris_atexit *hybris_atexit_head;
++static pthread_mutex_t hybris_atexit_lock = PTHREAD_MUTEX_INITIALIZER;
++
++/* Runs, latest first, the handlers of dso, or all of them for NULL. A
++ * handler may register or finalize others, so each pass starts over. */
++static void hybris_atexit_run(void *dso)
++{
++    struct hybris_atexit **p, *e;
++
++    pthread_mutex_lock(&hybris_atexit_lock);
++    p = &hybris_atexit_head;
++    while ((e = *p) != NULL) {
++        if (dso && e->dso != dso) {
++            p = &e->next;
++            continue;
++        }
++        *p = e->next;
++        pthread_mutex_unlock(&hybris_atexit_lock);
++        e->func(e->arg);
++        free(e);
++        pthread_mutex_lock(&hybris_atexit_lock);
++        p = &hybris_atexit_head;
++    }
++    pthread_mutex_unlock(&hybris_atexit_lock);
++}
++
++static void hybris_atexit_at_exit(void)
++{
++    hybris_atexit_run(NULL);
++}
++
++static void hybris_atexit_register_at_exit(void)
++{
++    atexit(hybris_atexit_at_exit);
++}
++
++static int _hybris_hook___cxa_atexit(void (*func)(void *), void *arg, void *dso)
++{
++    static pthread_once_t at_exit_once = PTHREAD_ONCE_INIT;
++    struct hybris_atexit *e;
++
++    TRACE_HOOK("func %p arg %p dso %p", func, arg, dso);
++
++    e = malloc(sizeof(*e));
++    if (!e)
++        return -1;
++    pthread_once(&at_exit_once, hybris_atexit_register_at_exit);
++
++    e->func = func;
++    e->arg = arg;
++    e->dso = dso;
++    pthread_mutex_lock(&hybris_atexit_lock);
++    e->next = hybris_atexit_head;
++    hybris_atexit_head = e;
++    pthread_mutex_unlock(&hybris_atexit_lock);
++
++    return 0;
++}
++
++static void _hybris_hook___cxa_finalize(void *dso)
++{
++    TRACE_HOOK("dso %p", dso);
++
++    hybris_atexit_run(dso);
++}
++#endif
++
+ struct open_redirect {
+     const char *from;
+     const char *to;
+@@ -3384,8 +3466,13 @@ static struct _hook hooks_common[] = {
+     /* grp.h */
+     HOOK_DIRECT_NO_DEBUG(getgrgid),
+     /* C++ ABI */
++#ifdef __GLIBC__
+     HOOK_DIRECT_NO_DEBUG(__cxa_atexit),
+     HOOK_DIRECT_NO_DEBUG(__cxa_finalize),
++#else
++    HOOK_INDIRECT(__cxa_atexit),
++    HOOK_INDIRECT(__cxa_finalize),
++#endif
+     HOOK_INDIRECT(__cxa_thread_atexit),
+     /* sys/prctl.h */
+     HOOK_INDIRECT(prctl),

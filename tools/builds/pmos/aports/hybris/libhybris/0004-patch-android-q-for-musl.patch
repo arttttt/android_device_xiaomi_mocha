@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bardia Moshiri <fakeshell@bardia.tech>
+Date: Sun, 9 Apr 2023 12:09:38 -0400
+Subject: [PATCH 4/4] patch android q for musl
+
+[mocha: AlpHybris/libhybris 42c8e9f8 rebased onto libhybris 7079712a.
+ The last hunk of q/hybris_compat.h taken over by hand: upstream has
+ added the DT_AARCH64_* tags after the R_AARCH64_* relocations it was
+ written against, so it now goes after them, unchanged.]
+---
+ .../bionic/libc/private/ScopedSignalBlocker.h |  2 ++
+ hybris/common/q/dlfcn.cpp                     |  6 +++++
+ hybris/common/q/hybris_compat.cpp             |  8 +++++++
+ hybris/common/q/hybris_compat.h               | 23 +++++++++++++++++++
+ hybris/common/q/linker.cpp                    |  3 +++
+ 5 files changed, 42 insertions(+)
+
+diff --git a/hybris/common/q/bionic/libc/private/ScopedSignalBlocker.h b/hybris/common/q/bionic/libc/private/ScopedSignalBlocker.h
+index 7300aba..abb1c04 100644
+--- a/hybris/common/q/bionic/libc/private/ScopedSignalBlocker.h
++++ b/hybris/common/q/bionic/libc/private/ScopedSignalBlocker.h
+@@ -35,8 +35,10 @@
+ 
+ typedef int sig_atomic_t;
+ 
++#ifdef __GLIBC__
+ typedef __sighandler_t sig_t; /* BSD compatibility. */
+ typedef __sighandler_t sighandler_t; /* glibc compatibility. */
++#endif
+ 
+ #if defined(__LP64__) || defined(__mips__)
+ typedef sigset_t sigset64_t;
+diff --git a/hybris/common/q/dlfcn.cpp b/hybris/common/q/dlfcn.cpp
+index 2341109..4000bb3 100644
+--- a/hybris/common/q/dlfcn.cpp
++++ b/hybris/common/q/dlfcn.cpp
+@@ -42,6 +42,12 @@
+ #include "private/bionic_tls.h"
+ #include "private/ScopedPthreadMutexLocker.h"
+ 
++#include "hybris_compat.h"
++
++#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{PTHREAD_MUTEX_RECURSIVE}}
++#endif
++
+ #define __LINKER_PUBLIC__ __attribute__((visibility("default")))
+ 
+ extern "C" {
+diff --git a/hybris/common/q/hybris_compat.cpp b/hybris/common/q/hybris_compat.cpp
+index cfe1e78..5238409 100644
+--- a/hybris/common/q/hybris_compat.cpp
++++ b/hybris/common/q/hybris_compat.cpp
+@@ -27,3 +27,11 @@
+  */
+ 
+ #include "hybris_compat.h"
++
++#ifndef __GLIBC__
++const char *gnu_basename(const char *path)
++{
++    char *base = strrchr(path, '/');
++    return base ? base + 1 : path;
++}
++#endif
+diff --git a/hybris/common/q/hybris_compat.h b/hybris/common/q/hybris_compat.h
+index b8155b7..b3c3477 100644
+--- a/hybris/common/q/hybris_compat.h
++++ b/hybris/common/q/hybris_compat.h
+@@ -33,6 +33,10 @@
+ #include <string.h>
+ #include <memory.h>
+ 
++#ifndef __GLIBC__
++#include <hybris/common/musl_compat.h>
++#endif
++
+ extern "C" size_t strlcpy(char *dest, const char *src, size_t size);
+ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+ 
+@@ -95,4 +99,23 @@ extern "C" size_t strlcat(char *dst, const char *src, size_t size);
+ #define DT_AARCH64_PAC_PLT              0x70000003
+ #define DT_AARCH64_VARIANT_PCS          0x70000005
+ 
++#if defined (__aarch64__)
++
++#ifndef R_AARCH64_TLS_DTPREL32
++#define R_AARCH64_TLS_DTPREL32 1031
++#endif
++
++#ifndef R_AARCH64_IRELATIVE
++#define R_AARCH64_IRELATIVE 1032
++#endif
++
++#endif
++
++#ifndef __GLIBC__
++#ifndef basename
++const char *gnu_basename(const char *path);
++#define basename gnu_basename
++#endif
++#endif
++
+ #endif
+diff --git a/hybris/common/q/linker.cpp b/hybris/common/q/linker.cpp
+index bb43299..5c0e179 100644
+--- a/hybris/common/q/linker.cpp
++++ b/hybris/common/q/linker.cpp
+@@ -38,6 +38,9 @@
+ #include <sys/param.h>
+ #include <sys/vfs.h>
+ #include <unistd.h>
++#ifndef __GLIBC__
++#include <libgen.h>
++#endif
+ 
+ #include <new>
+ #include <string>

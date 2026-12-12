@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Eugenio Paolantonio (g7)" <me@medesimo.eu>
+Date: Thu, 29 Aug 2024 22:25:39 +0200
+Subject: [PATCH 1/4] platforms: hwcomposer: expose
+ HWComposerNativeWindow::setBufferCount() to the C API
+
+Signed-off-by: Eugenio Paolantonio (g7) <me@medesimo.eu>
+
+[mocha: droidian/libhybris 2efc511e, unchanged: droidian/wlroots'
+ hwcomposer backend calls HWCNativeWindowSetBufferCount.]
+---
+ hybris/egl/platforms/hwcomposer/hwcomposer.h          | 11 +++++++++++
+ hybris/egl/platforms/hwcomposer/hwcomposer_window.cpp |  5 +++++
+ hybris/egl/platforms/hwcomposer/hwcomposer_window.h   |  2 +-
+ 3 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/hybris/egl/platforms/hwcomposer/hwcomposer.h b/hybris/egl/platforms/hwcomposer/hwcomposer.h
+index cd8c444..0ee411b 100644
+--- a/hybris/egl/platforms/hwcomposer/hwcomposer.h
++++ b/hybris/egl/platforms/hwcomposer/hwcomposer.h
+@@ -58,6 +58,17 @@ struct ANativeWindow *HWCNativeWindowCreate(unsigned int width, unsigned int hei
+  */
+ void HWCNativeWindowDestroy(struct ANativeWindow *window);
+ 
++/** Set the buffer count of a native window.
++ *
++ * The default buffer count is 2.
++ * Returns 0 on success.
++ *
++ * \param cnt The new buffer count to use
++ *
++ * \sa HWCNativeWindowCreate
++ */
++int HWCNativeWindowSetBufferCount(struct ANativeWindow *window, int cnt);
++
+ /** Get the current fence FD on a buffer.
+  *
+  * The buffer must be a buffer passed from the HWC layer trough the present
+diff --git a/hybris/egl/platforms/hwcomposer/hwcomposer_window.cpp b/hybris/egl/platforms/hwcomposer/hwcomposer_window.cpp
+index 633bb07..2a96ea2 100644
+--- a/hybris/egl/platforms/hwcomposer/hwcomposer_window.cpp
++++ b/hybris/egl/platforms/hwcomposer/hwcomposer_window.cpp
+@@ -77,6 +77,11 @@ extern "C" void HWCNativeWindowDestroy(struct ANativeWindow *window)
+     delete window;
+ }
+ 
++extern "C" int HWCNativeWindowSetBufferCount(struct ANativeWindow *window, int cnt)
++{
++    return static_cast<HWComposerNativeWindow *>(window)->setBufferCount(cnt);
++}
++
+ struct _BufferFenceAccessor : public HWComposerNativeWindowBuffer {
+     int get() { return fenceFd; }
+     void set(int fd) { fenceFd = fd; };
+diff --git a/hybris/egl/platforms/hwcomposer/hwcomposer_window.h b/hybris/egl/platforms/hwcomposer/hwcomposer_window.h
+index 18dbcf4..c22b330 100644
+--- a/hybris/egl/platforms/hwcomposer/hwcomposer_window.h
++++ b/hybris/egl/platforms/hwcomposer/hwcomposer_window.h
+@@ -48,6 +48,7 @@ public:
+ 
+     int getFenceBufferFd(HWComposerNativeWindowBuffer *buffer);
+     void setFenceBufferFd(HWComposerNativeWindowBuffer *buffer, int fd);
++    virtual int setBufferCount(int cnt);
+ protected:
+     // overloads from BaseNativeWindow
+     virtual int setSwapInterval(int interval);
+@@ -70,7 +71,6 @@ protected:
+     virtual int setUsage(uint64_t usage);
+     virtual int setBuffersFormat(int format);
+     virtual int setBuffersDimensions(int width, int height);
+-    virtual int setBufferCount(int cnt);
+     virtual void present(HWComposerNativeWindowBuffer *buffer) = 0;
+ 
+ private:

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 03:08:05 +0200
+Subject: [PATCH 7/8] hooks: pthread_cond_clockwait on musl
+
+Bionic has had pthread_cond_clockwait since API level 30, glibc since
+2.30; musl does not have it, and the hook's call to it does not build
+there. In Android 12's sources nothing but bionic's own tests calls it,
+but a library that does would get bionic's implementation without the
+hook, run on a condition variable that is libhybris' pointer to musl's.
+
+musl's pthread_cond_timedwait waits on the condition's own clock, which
+musl keeps in the condition (_c_clock in its pthread_impl.h, the public
+__u.__i[4], set by pthread_cond_init from the attribute). On musl the
+hook moves the deadline from the clock it was given onto that one, now
+on the one plus what is left on the other, and waits with
+pthread_cond_timedwait; with the same clock it passes the deadline on
+as it is. Clocks other than CLOCK_MONOTONIC and CLOCK_REALTIME and an
+out-of-range tv_nsec are EINVAL, as in bionic.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/common/hooks.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index 00af831..dcf9192 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -1026,6 +1026,40 @@ static int _hybris_hook_pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t
+     return pthread_cond_wait(realcond, realmutex);
+ }
+ 
++#ifndef __GLIBC__
++/* musl has no pthread_cond_clockwait. Its pthread_cond_timedwait waits on
++ * the clock the condition was made with, which musl keeps in the condition
++ * itself (_c_clock, __u.__i[4], in its pthread_impl.h): move abstime from
++ * clock_id onto that clock. */
++static int musl_cond_clockwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
++                 clockid_t clock_id, const struct timespec *abstime)
++{
++    const clockid_t cond_clock = cond->__u.__i[4];
++    struct timespec now, cond_now, ts;
++
++    if (clock_id != CLOCK_MONOTONIC && clock_id != CLOCK_REALTIME)
++        return EINVAL;
++    if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L)
++        return EINVAL;
++    if (clock_id == cond_clock)
++        return pthread_cond_timedwait(cond, mutex, abstime);
++
++    clock_gettime(clock_id, &now);
++    clock_gettime(cond_clock, &cond_now);
++    ts.tv_sec = cond_now.tv_sec + (abstime->tv_sec - now.tv_sec);
++    ts.tv_nsec = cond_now.tv_nsec + (abstime->tv_nsec - now.tv_nsec);
++    if (ts.tv_nsec < 0) {
++        ts.tv_nsec += 1000000000L;
++        ts.tv_sec--;
++    } else if (ts.tv_nsec >= 1000000000L) {
++        ts.tv_nsec -= 1000000000L;
++        ts.tv_sec++;
++    }
++
++    return pthread_cond_timedwait(cond, mutex, &ts);
++}
++#endif
++
+ static int _hybris_hook_pthread_cond_clockwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
+                  clockid_t clock_id, const struct timespec *abstime)
+ {
+@@ -1059,7 +1093,11 @@ static int _hybris_hook_pthread_cond_clockwait(pthread_cond_t *cond, pthread_mut
+         *((uintptr_t *) mutex) = (uintptr_t) realmutex;
+     }
+ 
++#ifdef __GLIBC__
+     return pthread_cond_clockwait(realcond, realmutex, clock_id, abstime);
++#else
++    return musl_cond_clockwait(realcond, realmutex, clock_id, abstime);
++#endif
+ }
+ 
+ static int _hybris_hook_pthread_cond_timedwait(pthread_cond_t *cond,

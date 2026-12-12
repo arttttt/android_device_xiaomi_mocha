@@ -1,0 +1,158 @@
+# libhybris for the Halium 12.0 container's Android, on musl: upstream with
+# the patches the hwcomposer stack and musl need, each saying in a
+# [mocha: ...] note where it comes from and what was taken over by hand:
+# - 0001, from Droidian: setBufferCount in the hwcomposer window's C API,
+#   which droidian/wlroots' hwcomposer backend calls;
+# - 0002-0004, from AlpHybris: musl's lack of some glibc functions, hooks
+#   that cannot work on musl, and the Q linker, the one Android 10 and
+#   later load through;
+# - 0005, upstream's open pull request 555: strdup for test_audio;
+# - 0006-0009, ours: the hooks GCC 14 refuses on musl, a
+#   pthread_cond_clockwait for musl, the CUDA kernel launch functions
+#   current Vulkan headers declare only as a beta extension, and
+#   __cxa_atexit and __cxa_finalize that forget an unloaded library's
+#   handlers on musl too.
+# The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
+# the way of Mesa's and the Vulkan loader's.
+pkgname=libhybris
+_commit=7079712a42ea2754adf747e70c6cc75764c8596e
+pkgver=0.0.5_git20260624
+pkgrel=0
+pkgdesc="Android's bionic-based hardware libraries for a musl system"
+url="https://github.com/libhybris/libhybris"
+arch="armv7"
+license="Apache-2.0"
+makedepends="
+	android-headers
+	autoconf
+	automake
+	bsd-compat-headers
+	libtool
+	linux-headers
+	vulkan-headers
+	wayland-dev
+	"
+subpackages="
+	$pkgname-dev
+	$pkgname-egl
+	$pkgname-gles
+	$pkgname-vulkan
+	$pkgname-tests
+	"
+source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive/$_commit.tar.gz
+	0001-platforms-hwcomposer-expose-HWComposerNativeWindow-s.patch
+	0002-Make-libhybris-compile-with-musl.patch
+	0003-add-musl-patches-for-Android-11.patch
+	0004-patch-android-q-for-musl.patch
+	0005-tests-workaround-Wimplicit-function-declaration-in-s.patch
+	0006-hooks-build-on-musl-with-GCC-14.patch
+	0007-hooks-pthread_cond_clockwait-on-musl.patch
+	0008-vulkan-the-CUDA-kernel-launch-functions-with-their-e.patch
+	0009-hooks-__cxa_atexit-and-__cxa_finalize-of-their-own-o.patch
+	"
+builddir="$srcdir/$pkgname-$_commit"
+# no test suite; the test_* programs need the device
+options="!check"
+# libhybris' EGL, GLES and Vulkan, for abuild to find, under so: names of
+# their own: otherwise they would stand in for Mesa's and the Vulkan
+# loader's wherever another package needs so:libEGL.so.1 and the like.
+ldpath="/usr/lib/libhybris-egl"
+sonameprefix="$pkgname:"
+
+# Where the linker looks when HYBRIS_LD_LIBRARY_PATH is not set: upstream's
+# default and, for Android 10 and later, the runtime APEX, where bionic
+# lives (system/lib/libc.so is a link into it).
+_ldpath="/vendor/lib:/system/lib:/odm/lib"
+_ldpath="$_ldpath:/apex/com.android.runtime/lib/bionic"
+_ldpath="$_ldpath:/apex/com.android.runtime/lib"
+_ldpath="$_ldpath:/vendor/lib/egl:/vendor/lib/hw"
+
+prepare() {
+	default_prepare
+	cd hybris
+	NOCONFIGURE=1 ./autogen.sh
+}
+
+build() {
+	cd hybris
+	# The linkers use off64_t, mmap64 and pread64, which musl has defined
+	# only under _LARGEFILE64_SOURCE since 1.2.4; AlpHybris built on 1.2.3.
+	export CFLAGS="$CFLAGS -D_LARGEFILE64_SOURCE"
+	export CXXFLAGS="$CXXFLAGS -D_LARGEFILE64_SOURCE"
+	# libhybris' own libraries and programs load its EGL, GLES and Vulkan;
+	# the rest of the system keeps Mesa's.
+	export LDFLAGS="$LDFLAGS -Wl,-rpath,/usr/lib/libhybris-egl"
+	./configure \
+		--build=$CBUILD \
+		--host=$CHOST \
+		--prefix=/usr \
+		--enable-arch=arm \
+		--enable-wayland \
+		--enable-trace \
+		--enable-property-cache \
+		--with-android-headers=/usr/include/android \
+		--with-default-hybris-ld-library-path="$_ldpath"
+	make
+}
+
+package() {
+	cd hybris
+	make DESTDIR="$pkgdir" install
+}
+
+dev() {
+	default_dev
+
+	# The links go where their libraries are, and the Khronos headers and
+	# pkg-config files out of mesa-dev's way, as AlpHybris packs them.
+	mkdir -p "$subpkgdir"/usr/lib/libhybris-egl
+	mv "$subpkgdir"/usr/lib/libEGL.so "$subpkgdir"/usr/lib/libGLES*.so \
+		"$subpkgdir"/usr/lib/libvulkan.so "$subpkgdir"/usr/lib/libhybris-egl/
+	rm "$subpkgdir"/usr/lib/pkgconfig/egl.pc \
+		"$subpkgdir"/usr/lib/pkgconfig/glesv*.pc
+	cd "$subpkgdir"/usr/include
+	mv CL EGL GLES GLES2 GLES3 KHR hybris/
+	mkdir EGL
+	ln -s ../hybris/EGL/eglhybris.h EGL/
+}
+
+_move_to_egl_dir() {
+	mkdir -p "$subpkgdir"/usr/lib/libhybris-egl
+	local lib
+	for lib in "$@"; do
+		mv "$pkgdir"/usr/lib/$lib "$subpkgdir"/usr/lib/libhybris-egl/
+	done
+}
+
+egl() {
+	pkgdesc="$pkgdesc: libEGL"
+	_move_to_egl_dir 'libEGL.so.*'
+}
+
+gles() {
+	pkgdesc="$pkgdesc: libGLESv1_CM and libGLESv2"
+	_move_to_egl_dir 'libGLESv1_CM.so.*' 'libGLESv2.so.*'
+}
+
+vulkan() {
+	pkgdesc="$pkgdesc: libvulkan"
+	_move_to_egl_dir 'libvulkan.so.*'
+}
+
+tests() {
+	pkgdesc="$pkgdesc: test programs"
+	amove usr/bin/test_*
+}
+
+sha512sums="
+c96fae250c84b6f972baee3e6ba60e1a48ee9fa34f169f742c677b073699445f6694becd5ccd876220eb877b4af94475702efde9de3ef70bf9e345bf6bd64148  libhybris-7079712a42ea2754adf747e70c6cc75764c8596e.tar.gz
+29c9ceeba8dc83134e08f9f5935e405704aa1d063d6f21abe1e1af10edfdded84f3306fa63a36204c475d3948f793d8e4138c9bfdb775b3930ca19a5261be61a  0001-platforms-hwcomposer-expose-HWComposerNativeWindow-s.patch
+34c24b5a8f450930a0de4515d28c613ee6158e9f8f2f01219e30e2ded54a436943bd0602a596937a0990ec862556fea9bf4de242f5e57e67f435834ab3cd6853  0002-Make-libhybris-compile-with-musl.patch
+bbbdc5348064061ac886d91a5d634804cf10fcfd195536155f9292691d5d70f9e3033edd84f00e0d71af0783182ce8799bcde6799e07d1db667ace99abe4f7a3  0003-add-musl-patches-for-Android-11.patch
+4cb02edf2588d70eff25daa2f0e5890ea89f384b25d1807d0a2e81625679474d18c7843433a1abde43fb4cbecd8708fff9db5ec8a22511b68fe5f4ae507f414c  0004-patch-android-q-for-musl.patch
+fd7ecb1382670d96119dbc3c7650c315e4e8db886d5be550917f449d1daf6bd89d4d61185d7bbe4b5cddf337ed2cf9e45713eae318bc287cc901913423eb3d2f  0005-tests-workaround-Wimplicit-function-declaration-in-s.patch
+0be209069aa7716720311a63f48cf2819b16f56e8c9fa19e96e25885b64b31809cebc2c7d672e4fe0c3ff04a0e08af442dfc2748ac908b80e2a51136c8d351c6  0006-hooks-build-on-musl-with-GCC-14.patch
+5482bcc3d77c1f754dd40161f34a23d6570a53aa34c0d1fc6695df56699045b6d0ff99b7df1f79e9b1b07e1fc83ecd019ef80bbb44071232af7018888c3eac48  0007-hooks-pthread_cond_clockwait-on-musl.patch
+56f2412a2c941b2e6f21c65660d4c2ce7d4b937b8719e2c3ea41e130a96b94ff804674a0e98d8ff3ce098aa54bd632341dc9438efa70818430dcf976572075a6  0008-vulkan-the-CUDA-kernel-launch-functions-with-their-e.patch
+b4ba069749dff5fd1d01c19ca46e9c66531b425baa0eb88ecdcfaa7997c47baf4013b1912f2e52fe6790ac9bd7fe0fd3d0ed62204fdb9c2ccccaf86e8adebd19  0009-hooks-__cxa_atexit-and-__cxa_finalize-of-their-own-o.patch
+"

@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 03:07:43 +0200
+Subject: [PATCH 6/8] hooks: build on musl with GCC 14
+
+GCC 14 made implicit function declarations, int-to-pointer conversions
+and incompatible pointer types errors, and the musl branches of these
+hooks had all three:
+
+- pthread_attr_getstackaddr is not in musl. Its hooks_common entry was
+  already left out with pthread_attr_setstackaddr's, so leave the hook
+  out with it too.
+
+- fgetpos and fsetpos were handed bionic's fpos_t, which is the offset
+  itself, as musl's, which is an opaque 16-byte union: on 32-bit musl's
+  fgetpos wrote 8 bytes into bionic's 4. musl's own fgetpos is ftello
+  into its fpos_t and its fsetpos an fseeko back from it; the hooks now
+  do the same with bionic's type, fgetpos refusing with EOVERFLOW an
+  offset bionic's 32-bit fpos_t cannot hold, as bionic does.
+
+- __gnu_strerror_r returned musl's strerror_r, the XSI one, which
+  returns an error number rather than the string. It fills buf, also
+  when it cuts the string short, so return buf.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/common/hooks.c | 32 +++++++++++++++++++++++++++-----
+ 1 file changed, 27 insertions(+), 5 deletions(-)
+
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index 5a156d9..00af831 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -578,7 +578,6 @@ static int _hybris_hook_pthread_attr_setstackaddr(pthread_attr_t *__attr, void *
+ 
+     return pthread_attr_setstackaddr(realattr, stack_addr);
+ }
+-#endif
+ 
+ static int _hybris_hook_pthread_attr_getstackaddr(pthread_attr_t const *__attr, void **stack_addr)
+ {
+@@ -588,6 +587,7 @@ static int _hybris_hook_pthread_attr_getstackaddr(pthread_attr_t const *__attr,
+ 
+     return pthread_attr_getstackaddr(realattr, stack_addr);
+ }
++#endif
+ 
+ static int _hybris_hook_pthread_attr_setstack(pthread_attr_t *__attr, void *stack_base, size_t stack_size)
+ {
+@@ -1602,7 +1602,16 @@ static int _hybris_hook_fgetpos(FILE *fp, bionic_fpos_t *pos)
+ 
+     *pos = my_fpos.__pos;
+ #else
+-    int ret = fgetpos(_get_actual_fp(fp), pos);
++    /* musl's fpos_t is not an offset: do what its fgetpos does, ftello */
++    off_t off = ftello(_get_actual_fp(fp));
++    if (off < 0)
++        return -1;
++    if ((bionic_fpos_t) off != off) {
++        errno = EOVERFLOW;
++        return -1;
++    }
++    *pos = off;
++    int ret = 0;
+ #endif
+ 
+     return ret;
+@@ -1618,7 +1627,12 @@ static int _hybris_hook_fgetpos64(FILE *fp, bionic_fpos64_t *pos)
+ 
+     *pos = my_fpos.__pos;
+ #else
+-    int ret = fgetpos64(_get_actual_fp(fp), pos);
++    /* musl's off_t is 64-bit already, as bionic's off64_t is */
++    off_t off = ftello(_get_actual_fp(fp));
++    if (off < 0)
++        return -1;
++    *pos = off;
++    int ret = 0;
+ #endif
+ 
+     return ret;
+@@ -1726,7 +1740,8 @@ static int _hybris_hook_fsetpos(FILE *fp, const bionic_fpos_t *pos)
+ 
+     return fsetpos(_get_actual_fp(fp), &my_fpos);
+ #else
+-    return fsetpos(_get_actual_fp(fp), pos);
++    /* what musl's fsetpos does with its own fpos_t */
++    return fseeko(_get_actual_fp(fp), *pos, SEEK_SET);
+ #endif
+ }
+ 
+@@ -1741,7 +1756,7 @@ static int _hybris_hook_fsetpos64(FILE *fp, const bionic_fpos64_t *pos)
+ 
+     return fsetpos64(_get_actual_fp(fp), &my_fpos);
+ #else
+-    return fsetpos64(_get_actual_fp(fp), pos);
++    return fseeko(_get_actual_fp(fp), *pos, SEEK_SET);
+ #endif
+ }
+ 
+@@ -2576,7 +2591,14 @@ static char* _hybris_hook__gnu_strerror_r(int errnum, char *buf, size_t buf_len)
+ {
+     TRACE_HOOK("errnum %d buf '%s' buf len %zu", errnum, buf, buf_len);
+ 
++#ifdef __GLIBC__
+     return strerror_r(errnum, buf, buf_len);
++#else
++    /* musl's is the XSI strerror_r: the string goes into buf, even when
++     * cut short */
++    strerror_r(errnum, buf, buf_len);
++    return buf;
++#endif
+ }
+ 
+ static int _hybris_hook_mprotect(void *addr, size_t len, int prot)

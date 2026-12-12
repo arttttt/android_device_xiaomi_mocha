@@ -47,6 +47,10 @@ reads `channels.cfg` from that branch. Nothing is fetched.
   extracted from the tree by `aports` with the tree's own
   `vendor/halium/libhybris/utils/extract-headers.sh`, which
   `patches/vendor/halium/libhybris` brings up to 12's layout.
+- `hybris/libhybris` is upstream libhybris with Droidian's
+  `setBufferCount` for droidian/wlroots and AlpHybris's musl patches
+  rebased onto it. EGL, GLES and Vulkan go to `/usr/lib/libhybris-egl`,
+  out of the way of Mesa's and the Vulkan loader's.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's
