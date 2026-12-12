@@ -31,7 +31,7 @@ reads `channels.cfg` from that branch. Nothing is fetched.
 An aport that takes a program from `../common/` is whole only in the
 working pmaports: in `aports/` it has neither the tarball nor its sum, and
 `aports` writes its sums anew in the order of `source=`, which is how
-abuild checks them. Build it with `build_os.sh pmos pmbootstrap build`,
+abuild checks them. Build it with `build_os.sh pmos package <name>`,
 never with abuild in `aports/`.
 
 ## Packages
@@ -175,9 +175,12 @@ $T/build_os.sh pmos full         # kernel, docker, init, image
 
 or step by step: `kernel`, `docker` (after the Dockerfile changes), `init`
 (writes pmbootstrap's config: this device, Phosh UI, OpenRC, the working
-pmaports), `image`. `pmbootstrap <args>` runs anything else in the
-container, once `init` has been run; `pmbootstrap zap -a` works before
-`aports` as well.
+pmaports), `image`. `package <names>` builds packages for the tablet:
+`aports` first, so it builds what is committed here, then pmbootstrap's
+build for the arch in the deviceinfo (armv7); without `--arch`
+pmbootstrap builds a package for any arch for the build host's.
+`pmbootstrap <args>` runs anything else in the container, once `init` has
+been run; `pmbootstrap zap -a` works before `aports` as well.
 
 The UI is Phosh, started as postmarketOS starts it: greetd, the phrog
 greeter, then phosh-session. Every image has the Halium subpackage as well,

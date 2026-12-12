@@ -868,6 +868,25 @@ pmb_run() {
     ' "$SCRATCH/docker.log"
 }
 
+expect "package with no names: refused" 1 "$TOOLS/build_os.sh" pmos package
+contains "package with no names: says what it takes" "name the packages to build"
+rm -f "$SCRATCH/docker.log"
+expect "package: runs" 0 "$TOOLS/build_os.sh" pmos package lxc foo
+out="$(pmb_run build)"
+# The argument that follows $1 in the run, and the run's last ones.
+arg_after() { printf '%s\n' "$out" | awk -v a="$1" 'prev == a { print; exit } { prev = $0 }'; }
+args_last() { printf '%s\n' "$out" | tail -n "$1" | tr '\n' ' '; }
+check "package: built for the tablet's arch, from its deviceinfo, not the host's" \
+    [ "$(arg_after --arch)" = armv7 ]
+check "package: the packages named, in order, last" [ "$(args_last 2)" = "lxc foo " ]
+check "package: from working pmaports made anew" \
+    [ -f "$WORK/pmaports/device/downstream/device-xiaomi-mocha-downstream/deviceinfo" ]
+DI="$TOOLS/builds/pmos/aports/device/downstream/device-xiaomi-mocha-downstream/deviceinfo"
+sed -i.orig '/^deviceinfo_arch=/d' "$DI"
+expect "package, no deviceinfo_arch: refused" 1 "$TOOLS/build_os.sh" pmos package lxc
+contains "package, no deviceinfo_arch: says so" "no deviceinfo_arch"
+mv "$DI.orig" "$DI"
+
 # image checks the host's loop driver itself, in /sys: only where it is
 # loaded can image run here.
 if [ -d /sys/module/loop ]; then

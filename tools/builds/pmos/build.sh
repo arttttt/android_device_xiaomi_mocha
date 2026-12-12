@@ -13,6 +13,7 @@ SYSTEM_DESC="postmarketOS, with the kernel from the halium-12.0 tree"
 REQUIRED_CMDS_docker="docker"
 REQUIRED_CMDS_init="docker"
 REQUIRED_CMDS_aports="git tar sha512sum"
+REQUIRED_CMDS_package="docker git tar sha512sum"
 REQUIRED_VARS_image="PMOS_PASSWORD PMOS_DEBUG"
 REQUIRED_CMDS_image="docker git tar sha512sum"
 REQUIRED_VARS_full="PMOS_PASSWORD PMOS_DEBUG"
@@ -23,6 +24,7 @@ ACTIONS=(
     "docker|build the image pmbootstrap runs in"
     "init|(re)write pmbootstrap's config: this device, Phosh UI, OpenRC"
     "aports|assemble the working pmaports"
+    "package|<packages>: aports, then build them for the tablet's arch"
     "image|aports, kernel package, install: boot.img and the rootfs image"
     "full|kernel, docker, init, image"
     "pmbootstrap|<args>: run pmbootstrap in the container"
@@ -400,4 +402,30 @@ act_full() {
 act_pmbootstrap() {
     need_tree && need_docker || return 1
     pmb "$@"
+}
+
+# The tablet's arch, from its deviceinfo. pmbootstrap build builds for the
+# host's unless told: a package for any arch, as lxc is, then comes out
+# for x86_64, and the tablet's never changes.
+pmos_arch() {
+    sed -n 's/^deviceinfo_arch="\([^"]*\)"$/\1/p' \
+        "$SYSTEM_DIR/aports/device/downstream/device-$PMOS_CODENAME/deviceinfo"
+}
+
+# Packages built from the working pmaports as aports makes them now, so
+# what is built is what is committed here.
+act_package() {
+    if [ $# -eq 0 ]; then
+        echo "==> ERROR: package: name the packages to build" >&2
+        return 1
+    fi
+    need_tree && need_docker || return 1
+    local arch
+    arch="$(pmos_arch)"
+    if [ -z "$arch" ]; then
+        echo "==> ERROR: no deviceinfo_arch in device-$PMOS_CODENAME's deviceinfo" >&2
+        return 1
+    fi
+    act_aports || return 1
+    pmb -y build --arch "$arch" "$@"
 }
