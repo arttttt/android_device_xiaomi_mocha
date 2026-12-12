@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sat, 12 Dec 2026 14:50:30 +0200
+Subject: [PATCH 11/11] seat: a keyboard with Back gives the seat a keyboard
+
+phoc tells clients the seat has a keyboard only when one of its
+keyboards is a physical one, with letters, space and enter, or is
+virtual. A phone's power and volume keys are not: only the shell grabs
+them, through phosh-private. A tablet's touch keys below its screen are
+not either, and yet apps act on one of them: Back, which libadwaita's
+navigation views pop on. Without a keyboard on the seat apps get no
+wl_keyboard and Back goes nowhere, until squeekboard's virtual keyboard
+comes, which in the Mi Pad's session is a minute and a half after phoc.
+
+A keyboard with KEY_BACK now gives the seat a keyboard. It is still no
+hardware keyboard to device-state, so Phosh shows its on-screen keyboard
+as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/seat.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/seat.c b/src/seat.c
+index c0e2ac1..1fd3693 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -33,6 +33,7 @@
+ #include <wlr/types/wlr_xcursor_manager.h>
+ 
+ #include <libinput.h>
++#include <linux/input-event-codes.h>
+ #include <time.h>
+ 
+ enum {
+@@ -698,6 +699,21 @@ phoc_seat_handle_destroy (struct wl_listener *listener, void *data)
+ }
+ 
+ 
++/*
++ * A keyboard without letters, such as a tablet's touch keys below its
++ * screen, still has a key apps act on when it has Back: unlike a phone's
++ * power and volume keys, which only the shell grabs.
++ */
++static gboolean
++keyboard_has_back_key (PhocKeyboard *keyboard)
++{
++  struct libinput_device *ldev =
++    phoc_input_device_get_libinput_device_handle (PHOC_INPUT_DEVICE (keyboard));
++
++  return ldev && libinput_device_keyboard_has_key (ldev, KEY_BACK) == 1;
++}
++
++
+ static gboolean
+ seat_has_keyboard (PhocSeat *self)
+ {
+@@ -714,6 +730,9 @@ seat_has_keyboard (PhocSeat *self)
+ 
+     if (phoc_input_device_get_is_keyboard (PHOC_INPUT_DEVICE (keyboard)))
+       return TRUE;
++
++    if (keyboard_has_back_key (keyboard))
++      return TRUE;
+   }
+ 
+   return FALSE;
