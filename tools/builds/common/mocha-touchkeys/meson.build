@@ -13,7 +13,8 @@ executable('mocha-touchkeys',
   'touchkeys.c',
   'buttonlight.c',
   'light-hal.c',
-  dependencies: [dependency('libevdev'), dependency('libgbinder')],
+  dependencies: [dependency('libevdev'), dependency('glib-2.0'),
+    dependency('libgbinder')],
   install: true,
 )
 

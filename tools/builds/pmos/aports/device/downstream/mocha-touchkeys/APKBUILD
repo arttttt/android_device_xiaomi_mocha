@@ -10,12 +10,12 @@
 # postmarketOS's is here: the OpenRC service and Phosh's keys.
 pkgname=mocha-touchkeys
 pkgver=1
-pkgrel=3
+pkgrel=4
 pkgdesc="Touch keys of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
-makedepends="libevdev-dev libgbinder-dev linux-headers meson"
+makedepends="glib-dev libevdev-dev libgbinder-dev linux-headers meson"
 subpackages="$pkgname-openrc"
 source="
 	mocha-touchkeys.tar
