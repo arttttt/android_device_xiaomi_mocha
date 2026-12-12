@@ -94,7 +94,8 @@ static bool connect(struct light_hal *hal)
 /*
  * A HIDL reply: the call's hardware::Status, an exception code (EX_NONE,
  * 0, for none), then what the call returns, here setLight's own Status
- * (SUCCESS, 0). Each is left -1 when the reply does not have it.
+ * (SUCCESS, 0). After an exception comes its message instead, so the
+ * status is not read. Each is left -1 when the reply does not have it.
  */
 static void read_reply(GBinderRemoteReply *reply, gint32 *exception,
 		       gint32 *status)
@@ -104,7 +105,7 @@ static void read_reply(GBinderRemoteReply *reply, gint32 *exception,
 	*exception = -1;
 	*status = -1;
 	gbinder_remote_reply_init_reader(reply, &reader);
-	if (gbinder_reader_read_int32(&reader, exception))
+	if (gbinder_reader_read_int32(&reader, exception) && *exception == 0)
 		gbinder_reader_read_int32(&reader, status);
 }
 
