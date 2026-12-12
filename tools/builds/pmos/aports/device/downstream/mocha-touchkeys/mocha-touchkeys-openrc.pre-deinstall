@@ -1,0 +1,3 @@
+#!/bin/sh
+rc-update -q del mocha-touchkeys default
+exit 0
