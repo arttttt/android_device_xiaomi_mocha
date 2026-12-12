@@ -1,0 +1,4 @@
+# mocha-vibrator's device is the tablet's vibrator: feedbackd's to drive,
+# for the user at the seat. Before 73-seat-late.rules, which turns uaccess
+# into the user's access.
+SUBSYSTEM=="input", KERNEL=="event*", SUBSYSTEMS=="input", ATTRS{name}=="mocha-vibrator", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"

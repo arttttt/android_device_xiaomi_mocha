@@ -20,4 +20,5 @@ and its sum are pmOS's form; another system takes `<name>/` in its own.
 | Directory | What |
 |---|---|
 | `mocha-touchkeys` | the touch keys below the screen as LineageOS has them: home as `KEY_HOMEPAGE`, a tap on menu as F10 (the app's menu), a long press as `KEY_MENU`, and the keys' light through Android's light HAL |
+| `mocha-vibrator` | the vibrator as Linux has vibrators: a force feedback input device, which feedbackd drives, its effects played through Android's vibrator HAL |
 | `halium-lxc` | the Halium container: LXC's `config` and its `pre-start.sh` hook, both for `/var/lib/lxc/android/` |
