@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 05:37:38 +0200
+Subject: [PATCH] module-droid-fm: the FM volume as the tuner port's gain, in
+ millibels
+
+The module gives the FM volume as the MT6739 HAL takes it: an index of
+its gain table, on the patch's sink port. A HAL that takes it as
+Android's audio policy declares a port's gain has it on the patch's
+source, the FM tuner, in millibels: the tinyhal of the Xiaomi Mi Pad
+(Tegra K1), whose LineageOS FM app sets it from the music stream's
+volume in dB (setAudioPortGain), refuses a gain on the sink port with
+-ENOSYS, and puts the tuner's on the codec's FM volume, muting below
+its scale.
+
+gain=tuner-millibels gives it that way: the stream's audible volume, the
+same one the index is matched to, in millibels on the tuner's port, and
+again whenever it changes. The default, gain=sink-index, is the module
+as it was; mode=parameters has no port gain and takes sink-index only.
+
+The gain goes to the HAL before the patch. tinyhal keeps it while no
+patch is on and applies it before it unmutes a new one; with none given,
+it unmutes at whatever its FM volume was left at, which its off path
+sets to full scale.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/droid/module-droid-fm.c | 109 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 108 insertions(+), 1 deletion(-)
+
+diff --git a/src/droid/module-droid-fm.c b/src/droid/module-droid-fm.c
+index 4bb7688..bdc0e51 100644
+--- a/src/droid/module-droid-fm.c
++++ b/src/droid/module-droid-fm.c
+@@ -57,6 +57,17 @@
+  *    patch's sink port, set with set_audio_port_config. gain.values[0] is used
+  *    as a volume index into the HAL's gain table (0..15), not as millibels,
+  *    and is not bounds-checked by the HAL: never pass more than max_step.
++ *
++ * gain=tuner-millibels is for HALs that take the FM volume as Android's
++ * audio policy declares a device port's gain: on the patch's source, the
++ * FM tuner, in millibels. The tinyhal of the Xiaomi Mi Pad (Tegra K1) is
++ * one: its LineageOS FM app sets the gain there from the music stream's
++ * volume in dB (setAudioPortGain), and the HAL puts it on the codec's FM
++ * volume and mutes below its scale. Here the stream's audible volume goes
++ * to the HAL as it is, in millibels, not as a step of a table. Such a HAL
++ * also keeps the gain while no patch is on and sets it as one comes on,
++ * so the gain is given before the patch: without one, the radio would
++ * start at whatever level the HAL's FM volume was left at.
+  */
+ 
+ #ifdef HAVE_CONFIG_H
+@@ -93,7 +104,9 @@ PA_MODULE_USAGE(
+         "sink=<sink the FM stream is opened on, default fm> "
+         "mode=<patch: an audio patch, the default; parameters: handle_fm and fm_volume> "
+         "max_step=<highest HAL FM volume index, 1..15, default 15> "
+-        "step_db=<dB between HAL FM volume steps, 1..20, default 3>");
++        "step_db=<dB between HAL FM volume steps, 1..20, default 3> "
++        "gain=<sink-index: an index on the patch's sink port, the default; "
++        "tuner-millibels: millibels on the FM tuner's port>");
+ 
+ #define DEFAULT_SINK            "fm"
+ /* What droid-util publishes the primary HAL under for other modules
+@@ -114,6 +127,7 @@ static const char* const valid_modargs[] = {
+     "mode",
+     "max_step",
+     "step_db",
++    "gain",
+     NULL,
+ };
+ 
+@@ -132,6 +146,12 @@ struct userdata {
+     bool use_parameters;
+     int32_t level;
+ 
++    /* gain=tuner-millibels: the FM volume is the tuner port's gain, in mB;
++     * gain_mb is the one last given, while have_gain_mb. */
++    bool gain_on_tuner;
++    bool have_gain_mb;
++    int32_t gain_mb;
++
+     /* Why there is no FM path, as last logged; NULL while there is one. */
+     const char *why_off;
+ 
+@@ -447,6 +467,47 @@ static void patch_set_step(struct userdata *u, uint32_t step) {
+     }
+ }
+ 
++/* An audible volume in millibels (gain=tuner-millibels), rounded to the
++ * nearest: 0 at full scale, down to SILENT_DB's. */
++static int32_t volume_mb(pa_volume_t v) {
++    double db;
++
++    pa_assert(v > PA_VOLUME_MUTED);
++
++    if (v >= PA_VOLUME_NORM)
++        return 0;
++
++    db = pa_sw_volume_to_dB(v);
++    return -(int32_t) (-db * 100.0 + 0.5);
++}
++
++/* The FM volume as the tuner port's gain (gain=tuner-millibels). The HAL
++ * keeps it whether a patch is on or not. */
++static bool tuner_set_gain(struct userdata *u, int32_t mb) {
++    struct audio_port_config cfg;
++    int ret;
++
++    fill_device_port(&cfg, AUDIO_PORT_ROLE_SOURCE, AUDIO_DEVICE_IN_FM_TUNER);
++    cfg.config_mask = AUDIO_PORT_CONFIG_GAIN;
++    cfg.gain.index = 0;
++    cfg.gain.mode = AUDIO_GAIN_MODE_JOINT;
++    cfg.gain.values[0] = (int) mb;
++
++    pa_droid_hw_module_lock(u->hw);
++    ret = u->hw->device->set_audio_port_config(u->hw->device, &cfg);
++    pa_droid_hw_module_unlock(u->hw);
++
++    if (ret < 0) {
++        pa_log_warn("set_audio_port_config(FM tuner gain %d mB) failed: %d", (int) mb, ret);
++        return false;
++    }
++
++    pa_log_debug("FM tuner gain %d mB", (int) mb);
++    u->gain_mb = mb;
++    u->have_gain_mb = true;
++    return true;
++}
++
+ /* Bring the patch in line with the stream: present, on the right device and
+  * at the right volume while the stream is playing on a droid output; absent
+  * otherwise. Main thread only. */
+@@ -494,6 +555,34 @@ static void update(struct userdata *u) {
+         return;
+     }
+ 
++    if (u->gain_on_tuner) {
++        pa_volume_t v = audible_volume(u);
++        int32_t mb;
++
++        if (v <= PA_VOLUME_MUTED) {
++            path_off(u, "the stream is muted or silent");
++            return;
++        }
++
++        if (u->have_patch && u->patch_device != device)
++            patch_release(u);
++
++        /* The gain before the patch, which the HAL starts at the gain it
++         * has: with none given, at whatever level its FM volume was left.
++         * Not given, the radio is not started. */
++        mb = volume_mb(v);
++        if (!u->have_gain_mb || mb != u->gain_mb) {
++            if (!tuner_set_gain(u, mb) && !u->have_patch)
++                return;
++        }
++
++        if (!u->have_patch && !patch_create(u, device))
++            return;
++
++        u->why_off = NULL;
++        return;
++    }
++
+     if ((step = volume_step(u)) == 0) {
+         path_off(u, "the stream is muted or silent");
+         return;
+@@ -608,6 +697,7 @@ int pa__init(pa_module *m) {
+     pa_channel_map map;
+     const char *sink_name;
+     const char *mode;
++    const char *gain;
+     uint32_t max_step = DEFAULT_MAX_STEP;
+     uint32_t step_db = DEFAULT_STEP_DB;
+ 
+@@ -636,6 +726,17 @@ int pa__init(pa_module *m) {
+         goto fail;
+     }
+ 
++    gain = pa_modargs_get_value(ma, "gain", "sink-index");
++    if (!pa_streq(gain, "sink-index") && !pa_streq(gain, "tuner-millibels")) {
++        pa_log("gain must be sink-index or tuner-millibels");
++        goto fail;
++    }
++
++    if (pa_streq(mode, "parameters") && !pa_streq(gain, "sink-index")) {
++        pa_log("mode=parameters sets the FM volume with fm_volume, not a port's gain");
++        goto fail;
++    }
++
+     sink_name = pa_modargs_get_value(ma, "sink", DEFAULT_SINK);
+     if (!(sink = pa_namereg_get(m->core, sink_name, PA_NAMEREG_SINK))) {
+         pa_log("No sink %s.", sink_name);
+@@ -657,6 +758,7 @@ int pa__init(pa_module *m) {
+     u->patch = AUDIO_PATCH_HANDLE_NONE;
+     u->use_parameters = pa_streq(mode, "parameters");
+     u->level = -1;
++    u->gain_on_tuner = pa_streq(gain, "tuner-millibels");
+     m->userdata = u;
+ 
+     if (!(u->hw = pa_droid_hw_module_get(m->core, NULL, PA_DROID_PRIMARY_DEVICE))) {
+@@ -671,6 +773,11 @@ int pa__init(pa_module *m) {
+         goto fail;
+     }
+ 
++    if (u->gain_on_tuner && !u->hw->device->set_audio_port_config) {
++        pa_log("The audio HAL sets no port's gain; FM's volume cannot be set.");
++        goto fail;
++    }
++
+     ss.format = PA_SAMPLE_S16LE;
+     ss.rate = 48000;
+     ss.channels = 2;

@@ -96,7 +96,10 @@ never with abuild in `aports/`.
   libraries.
 - `hybris/pulseaudio-modules-droid` is mer-hybris' PulseAudio modules
   that play and record through the Android audio HAL, the tree's
-  `audio.primary.tegra`, loaded through libhybris into the daemon.
+  `audio.primary.tegra`, loaded through libhybris into the daemon. With
+  droidian's `module-droid-fm`, the FM radio as the HAL's patch from the
+  tuner, whose volume we give as our HAL takes it: the tuner port's gain
+  in millibels (`gain=tuner-millibels`).
 - `hybris/bluebinder` is mer-hybris' bluebinder: a virtual HCI controller
   for BlueZ, through `/dev/vhci`, on the container's Bluetooth HAL over
   hwbinder. Its OpenRC service needs `lxc-android`, and starts again until

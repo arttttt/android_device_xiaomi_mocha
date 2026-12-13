@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 05:36:26 +0200
+Subject: [PATCH] meson: the PulseAudio version modules declare, as droidian's
+ tree names it
+
+module-droid-fm, from droidian's pulseaudio-modules-droid-modern,
+declares PULSEAUDIO_PACKAGE_VERSION: there PACKAGE_VERSION is the
+project's own, which PulseAudio refuses. Here PACKAGE_VERSION is
+PulseAudio's already, and the other modules declare it; the macro is
+the same version under droidian's name.
+---
+ meson.build | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/meson.build b/meson.build
+index b143846..f5ee894 100644
+--- a/meson.build
++++ b/meson.build
+@@ -60,6 +60,10 @@ cdata.set_quoted('PACKAGE', meson.project_name())
+ cdata.set_quoted('PACKAGE_NAME', meson.project_name())
+ cdata.set_quoted('PACKAGE_VERSION', pa_version_str)
+ cdata.set_quoted('VERSION', pa_version_str)
++# The version a module declares, which PulseAudio loads only if it is its
++# own: here that is PACKAGE_VERSION already, where droidian's tree has the
++# project's version and a macro of its own for PulseAudio's.
++cdata.set_quoted('PULSEAUDIO_PACKAGE_VERSION', pa_version_str)
+ 
+ # Atomic operations
+ 

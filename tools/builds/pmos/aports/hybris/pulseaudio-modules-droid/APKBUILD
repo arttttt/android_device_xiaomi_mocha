@@ -2,12 +2,21 @@
 # the tree's own audio.primary.tegra, which they load through libhybris
 # into the daemon: module-droid-card, with its sink and source. What
 # Sailfish OS, Ubuntu Touch and Droidian sound through on Halium. Upstream,
-# with one patch of ours, 0001: an audio source converted through the
-# uint32_t the conversion writes, where GCC 14 refuses an enum's pointer.
+# with patches:
+# - 0001, ours: an audio source converted through the uint32_t the
+#   conversion writes, where GCC 14 refuses an enum's pointer.
+# - 0002, 0003: module-droid-fm, from droidian's -modern tree (pull
+#   request 6, LuneOS'): the FM radio as the HAL's patch from the tuner to
+#   the output, without a sample through PulseAudio, and a silent stream
+#   in PulseAudio standing for it, whose volume is the radio's.
+# - 0004, ours: the version macro it declares, as droidian's tree has it.
+# - 0005, ours: its FM volume as our HAL takes it, the tuner port's gain
+#   in millibels (gain=tuner-millibels), where the MT6739 HAL it was
+#   written for takes an index on the sink port.
 pkgname=pulseaudio-modules-droid
 _commit=546be47f65511821d0bd787ed19a92f2f02f0680
 pkgver=14.2.116
-pkgrel=0
+pkgrel=1
 pkgdesc="PulseAudio modules for the Android audio HAL, through libhybris"
 url="https://github.com/mer-hybris/pulseaudio-modules-droid"
 arch="armv7"
@@ -28,6 +37,10 @@ makedepends="
 subpackages="$pkgname-dev"
 source="$pkgname-$_commit.tar.gz::https://github.com/mer-hybris/pulseaudio-modules-droid/archive/$_commit.tar.gz
 	0001-droid-util-convert-an-audio-source-through-a-uint32_t.patch
+	0002-module-droid-fm-Play-the-FM-tuner-through-a-direct-a.patch
+	0003-module-droid-fm-read-the-output-device-from-the-prim.patch
+	0004-meson-the-PulseAudio-version-modules-declare-as-droi.patch
+	0005-module-droid-fm-the-FM-volume-as-the-tuner-port-s-ga.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite
@@ -54,4 +67,8 @@ package() {
 sha512sums="
 1ccd6046cd3d7e913948c91ddeba72fecb636aff347a2ca40a30dedefc29a8927f0ae07fd1237e465bf696f555da5c9ca832f20e74f1379035760894fc1538c6  pulseaudio-modules-droid-546be47f65511821d0bd787ed19a92f2f02f0680.tar.gz
 7caef7b9f227920167c3c06dacd9b0e0124914798479f9465db8e305cbf26235e61a427633bfa4712ef8e01a228e04367586975bc2b1b2b26ae2f297352099ff  0001-droid-util-convert-an-audio-source-through-a-uint32_t.patch
+9eca80abeeba06d9bc184a157f44ca9c1bcddfccc37db2321289e9bf4ca8a8a27bb8e149a6fe5b231ac8953b9eebc4c5e5b75e50c2a53e4e169cc2246a6690bf  0002-module-droid-fm-Play-the-FM-tuner-through-a-direct-a.patch
+f719f11337b7cb9b781ca3fee44983861a098bd697933ff45826fba6283222d4b0c53c752886d382e071fc48f5e56f93c787a66cee85bc11c117cc934c248657  0003-module-droid-fm-read-the-output-device-from-the-prim.patch
+2bad22a8cbc7a1f4fbcba81ac510defaa07b6e2811807490c40f0652779c68d9e885ddd2bfb73d105d148b0fcfa34120b08c28f5bbf3e18686058b55adf0938f  0004-meson-the-PulseAudio-version-modules-declare-as-droi.patch
+05288c5bbc2b916d3ebce11ce1aa9b656d976a129a2a6d60d78bceb48147bf79400e1baf236f1c5ef37bc05f948decc26fb577aac117dcc198d02bc60c68bdb0  0005-module-droid-fm-the-FM-volume-as-the-tuner-port-s-ga.patch
 "
