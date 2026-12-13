@@ -3,7 +3,8 @@
 //! seeks and steps, favorites, the scan, the region, and where it plays.
 //! The tuner is the worker thread's; the stations are the keeper thread's,
 //! and shown from its last answer, in memory; the sound is PulseAudio's.
-//! Nothing here waits on the tuner or the disk.
+//! Nothing here waits on the tuner, nor on the disk but as the radio goes:
+//! the keeper's last writes are written first.
 //!
 //! Headphones are the antenna: the radio comes on only with them in, and
 //! goes off when they come out.
@@ -320,8 +321,9 @@ impl Radio {
     }
 
     /// The radio off and let go of, once its sound's unload has got to
-    /// PulseAudio; done after. The window's last act, and nothing in it
-    /// waits: the app is held until done instead
+    /// PulseAudio; done after. The window's last act: the app is held until
+    /// done, the main loop running meanwhile. The drop waits only on the
+    /// keeper writing what it was last sent, a batch or two
     pub fn close(self: Rc<Self>, done: impl FnOnce() + 'static) {
         self.power_down();
         let audio = self.audio.clone();

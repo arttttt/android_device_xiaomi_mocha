@@ -114,21 +114,27 @@ struct Bench {
 fn bench(stations: &[u32], settings: &[(&str, &str)], test: impl FnOnce(&Bench)) {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
-        let store = StationStore::open_in_memory().unwrap();
-        store.set_setting(KEY_REGION, Region::World.id()).unwrap();
-        for (key, value) in settings {
-            store.set_setting(key, value).unwrap();
-        }
-        let (opener, air) = fake::air(stations);
-        let (tx, rx) = async_channel::unbounded();
-        let sound = Rc::new(FakeSound::new(tx));
-        let radio = Radio::with(store, opener, sound.clone(), rx);
+        let (radio, sound, air) = rig(stations, settings);
         let changes = Rc::new(RefCell::new(Vec::new()));
         let c = changes.clone();
         radio.connect(move |change| c.borrow_mut().push(change.clone()));
         test(&Bench { ctx: ctx.clone(), radio, sound, air, changes });
     })
     .unwrap();
+}
+
+/// The radio, its sound and its air, in the thread's default main context
+fn rig(stations: &[u32], settings: &[(&str, &str)]) -> (Rc<Radio>, Rc<FakeSound>, Arc<Mutex<Air>>) {
+    let store = StationStore::open_in_memory().unwrap();
+    store.set_setting(KEY_REGION, Region::World.id()).unwrap();
+    for (key, value) in settings {
+        store.set_setting(key, value).unwrap();
+    }
+    let (opener, air) = fake::air(stations);
+    let (tx, rx) = async_channel::unbounded();
+    let sound = Rc::new(FakeSound::new(tx));
+    let radio = Radio::with(store, opener, sound.clone(), rx);
+    (radio, sound, air)
 }
 
 impl Bench {
@@ -443,4 +449,37 @@ fn closing_turns_it_off_and_lets_its_sound_settle() {
         b.until("closed", |_| closed.get());
         assert_eq!(b.sound.calls(), ["start", "stop", "settle"]);
     });
+}
+
+#[test]
+fn a_closed_radio_is_gone_before_the_app_is_let_go() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let (radio, sound, air) = rig(&[95_000], &[(KEY_PLAYED, "1"), (KEY_FREQUENCY, "95000")]);
+        let end = Instant::now() + Duration::from_secs(5);
+        let turn = |what: &str, done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(Instant::now() < end, "no {what}");
+                if !ctx.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        };
+        sound.plug(true);
+        turn("jack", &|| radio.state().headphones);
+        radio.toggle();
+        turn("power", &|| radio.state().power == Power::On && !radio.state().busy);
+
+        let weak = Rc::downgrade(&radio);
+        let gone_first = Rc::new(std::cell::Cell::new(None));
+        let g = gone_first.clone();
+        radio.close(move || g.set(Some(weak.upgrade().is_none())));
+        turn("let go", &|| gone_first.get().is_some());
+        // nothing held on to it: the radio was dropped, then the app let go
+        assert_eq!(gone_first.get(), Some(true));
+        // and with it its tuner's thread, which closes the tuner as it ends
+        turn("tuner closed", &|| air.lock().unwrap().muted == Some(true));
+        assert_eq!(sound.calls(), ["start", "stop", "settle"]);
+    })
+    .unwrap();
 }
