@@ -89,6 +89,13 @@ never with abuild in `aports/`.
   hwcomposer backend's outputs, `HWCOMPOSER-<n>`, for the built-in panel:
   Phosh drives the backlight, and so the brightness slider, and rotates
   only a built-in panel. The `9999.` version keeps apk on it.
+- `hybris/feedbackd` is Alpine's feedbackd with an LED backend of ours
+  for Android's light HAL (`-Ddroid-leds=true`): LED feedbacks, a missed
+  call or message, are the HAL's notification light, over hwbinder, which
+  the HAL shows above the battery light `mocha-charge-led` sets. The
+  kernel's LED class has no pattern trigger, and the LED is the HAL's to
+  program. The HAL's calls come from `common/mocha-light-hal`. The
+  `9999.` version keeps apk on it.
 - `hybris/pulseaudio-pulsecore-dev` is PulseAudio's core headers and
   `pulsecore.pc`, from the release Alpine's pulseaudio is built from.
   Upstream does not install them, for modules built outside PulseAudio;
@@ -175,7 +182,7 @@ Graphics and Phosh:
 | phoc | 0.59.0 (`9999.`, ours) | 0.59.0 | see `hybris/phoc` above |
 | wlroots, in phoc | 0.20.2 | 0.20.2 | |
 | Squeekboard | 1.43.1 | 1.43.1 | |
-| feedbackd | 0.8.11 | 0.8.11 | |
+| feedbackd | 0.8.11 (`9999.`, ours) | 0.8.11 | see `hybris/feedbackd` above |
 | gnome-session | 48.0 | 48.0 | |
 | GNOME Settings | 51.2.1 | 51.2.1 | |
 | GNOME Software | 51.1 (`9999.`, ours) | 51.1 | see `temp/gnome-software` above |

@@ -728,7 +728,7 @@ sums_follow_sources() {
 }
 for a in hybris/android-headers main/hello main/hello-inline main/both \
          device/downstream/mocha-touchkeys device/downstream/mocha-vibrator \
-         device/downstream/mocha-charge-led \
+         device/downstream/mocha-charge-led hybris/feedbackd \
          device/downstream/device-xiaomi-mocha-downstream; do
     check "aports: $a's sums in the order of its sources" sums_follow_sources "$W/$a/APKBUILD"
 done
@@ -771,6 +771,11 @@ check "aports: ...and the light HAL's calls, from common/ too" \
     in_tar "$CL/mocha-light-hal.tar" mocha-light-hal/light-hidl.c
 check "aports: ...summed" \
     grep -qx "$(sha512 "$CL/mocha-light-hal.tar")  mocha-light-hal.tar" "$CL/APKBUILD"
+FB="$W/hybris/feedbackd"
+check "aports: feedbackd gets the light HAL's calls from common/" \
+    in_tar "$FB/mocha-light-hal.tar" mocha-light-hal/light-hidl.c
+check "aports: ...summed" \
+    grep -qx "$(sha512 "$FB/mocha-light-hal.tar")  mocha-light-hal.tar" "$FB/APKBUILD"
 
 # The Halium container as its package installs it: the config and the
 # pre-start hook from common/, in the tarball aports made and abuild

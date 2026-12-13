@@ -1,0 +1,89 @@
+# Forked from Alpine edge (community/feedbackd, 0.8.11-r1) for the LED: on
+# the Mi Pad it is Android's, behind the light HAL in the Android container,
+# and the kernel's LED class has no pattern trigger to blink it. With 0002,
+# built with -Ddroid-leds=true, feedbackd's LED feedbacks are the HAL's
+# notification light, over hwbinder with libgbinder, above the battery light
+# mocha-charge-led sets; 0001 fixes the colour run() hands the LED and keeps
+# end() from turning off a light it did not light. The HAL's calls come from
+# tools/builds/common/mocha-light-hal, which build_os.sh pmos aports packs as
+# mocha-light-hal.tar and sums here, a subproject of the build. check() runs
+# its test; Alpine runs none, as feedbackd's own need what a build has not.
+# The 9999. prefix keeps apk from taking Alpine's feedbackd in its place.
+# No LTO, as for phosh: lto1 has crashed in pmbootstrap's armv7 builds,
+# under qemu-arm.
+# Contributor: Rasmus Thomsen <oss@cogitri.dev>
+maintainer="team/phosh <newbyte@postmarketos.org>"
+pkgname=feedbackd
+_pkgver=0.8.11
+pkgver=9999.$_pkgver
+pkgrel=0
+pkgdesc="Daemon to provide haptic, LED, and audio feedback triggered by application events"
+url="https://gitlab.freedesktop.org/feedbackd/feedbackd"
+arch="armv7"
+license="GPL-3.0-or-later AND MIT"
+depends="dbus feedbackd-device-themes"
+makedepends="
+	gi-docgen
+	glib-dev
+	gmobile-dev
+	gobject-introspection-dev
+	gsound-dev
+	gtk-doc
+	json-glib-dev
+	libgbinder-dev
+	libgudev-dev
+	meson
+	vala
+	umockdev-dev
+	"
+subpackages="
+	$pkgname-dev
+	$pkgname-doc
+	$pkgname-systemd
+	$pkgname-udev
+	$pkgname-media-roles:_media_roles
+	"
+source="https://sources.phosh.mobi/releases/feedbackd/feedbackd-$_pkgver.tar.xz
+	0001-fbd-feedback-led-Start-from-no-color-and-only-stop-w.patch
+	0002-Add-an-LED-backend-for-Android-s-light-HAL.patch
+	mocha-light-hal.tar
+	"
+install="$pkgname.pre-install $pkgname.pre-upgrade"
+builddir="$srcdir/$pkgname-$_pkgver"
+
+prepare() {
+	default_prepare
+	mkdir -p subprojects
+	ln -s "$srcdir"/mocha-light-hal subprojects/mocha-light-hal
+}
+
+build() {
+	abuild-meson \
+		-Dgtk_doc=true \
+		-Dudev=true \
+		-Dmedia-roles=true \
+		-Ddroid-leds=true \
+		. output
+	meson compile -C output
+}
+
+check() {
+	meson test --no-rebuild --print-errorlogs -C output --suite mocha-light-hal
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+	install -Dm644 "$srcdir"/mocha-light-hal/LICENSE \
+		"$pkgdir"/usr/share/licenses/$pkgname/mocha-light-hal.LICENSE
+}
+
+_media_roles() {
+	pkgdesc="$pkgdesc (Wireplumber media role linking policy)"
+	amove usr/share/wireplumber/wireplumber.conf.d/media-role-nodes.conf
+}
+
+sha512sums="
+4a1c6e5dd19fa49877c36b22d50d3aebdbb0392b254c1bbea4e052fcf689317ccf59e1c0226169edd8a02d54a9e8828d1496d515a7b5e3b3c1e0d136e76ad6ce  feedbackd-0.8.11.tar.xz
+cae3d9aad5a35a5f0da0231dc5337349e489a04f70275de7f9d700044fefe6c1e73ee8cc14e460db9b652076daff5a3ab07e0ac67b205d2d55c009aab2c5cb85  0001-fbd-feedback-led-Start-from-no-color-and-only-stop-w.patch
+ecd3587919df35ce14571870068ba0729911cd50e5b701ef41056f7ce7de8249efe450b66a516215e42daee05d9782f0b0959bc7f4d0fa048e20be17c30f77d2  0002-Add-an-LED-backend-for-Android-s-light-HAL.patch
+"
