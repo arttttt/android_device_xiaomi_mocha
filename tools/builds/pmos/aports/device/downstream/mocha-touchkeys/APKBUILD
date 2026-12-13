@@ -1,16 +1,16 @@
 # The touch keys below the Mi Pad's screen, for Linux, as Android has them.
 # The touch screen reports them, and its driver cannot change their codes:
 # mocha-touchkeys passes the touch screen on through a uinput copy, home as
-# KEY_HOMEPAGE, a tap on menu as F10 (the app's menu) and a long press as
-# KEY_MENU (Phosh's overview), and lights the keys through Android's light
-# HAL, as LineageOS does.
+# KEY_HOMEPAGE (Phosh's overview), a tap on menu as KEY_MENU (its app list)
+# and a long press as F10 (the app's menu), and lights the keys through
+# Android's light HAL, as LineageOS does.
 #
 # The program is tools/builds/common/mocha-touchkeys, which build_os.sh
 # pmos aports packs as mocha-touchkeys.tar and sums here. What is
 # postmarketOS's is here: the OpenRC service and Phosh's keys.
 pkgname=mocha-touchkeys
 pkgver=1
-pkgrel=4
+pkgrel=5
 pkgdesc="Touch keys of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
@@ -52,5 +52,5 @@ openrc() {
 
 sha512sums="
 a6aed1ec856bf4103c28a83c5aca647a73002ce5b0025b43ba6ae8ec4ccbc9922834047ab4a23a165917be6f2e8eb3aea2140ac9372dab9ec453da0b5de1f549  mocha-touchkeys.initd
-3f87321294ba9f9d52b83a0d7ba38245f4b068c97f7aaa713e7991bb52abdbe5905607a41a508c3511c6a300b3f45506de52a16aa9d151476db72beec71915a9  mocha-touchkeys.gschema.override
+e37e26a8dcedc231c4a41f0423cd242c71bdcca7031db41a6fb20cffdc001c59d9964903c9cd4507c167fc0534443bf26af3ba30990df172566e08f5add13614  mocha-touchkeys.gschema.override
 "

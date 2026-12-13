@@ -18,15 +18,16 @@ typedef void (*touchkeys_emit_fn)(void *data, unsigned int type,
 				  unsigned int code, int value);
 
 /*
- * The keys as Android has them on the Mi Pad, with LineageOS 19.1's
- * defaults:
- * - home goes home. The touch screen reports it as KEY_HOME, a keyboard's
- *   Home key to Linux, so it becomes KEY_HOMEPAGE, which Phosh's overview
- *   is bound to;
- * - a tap on menu opens the app's menu: KEY_F10, the key GTK opens a
- *   window's primary menu with;
- * - a long press on menu shows the recent apps: KEY_MENU, which Phosh's
- *   overview is bound to as well;
+ * The keys, for Phosh:
+ * - home goes home, as on Android. The touch screen reports it as
+ *   KEY_HOME, a keyboard's Home key to Linux, so it becomes KEY_HOMEPAGE,
+ *   which Phosh's overview is bound to: Android's home screen and its
+ *   recent apps both;
+ * - a tap on menu shows the apps: KEY_MENU, which Phosh's app list, its
+ *   overview unfolded to the apps and their search, is bound to. Android's
+ *   long press on menu, the recent apps, is home's already;
+ * - a long press on menu opens the app's menu, Android's tap: KEY_F10, the
+ *   key GTK opens a window's primary menu with;
  * - back is back.
  * Everything else passes as it comes.
  */

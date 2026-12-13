@@ -1,8 +1,10 @@
 # Phosh's overview, which is both Android's home screen and its recent
-# apps, on the home key and on a long press on the menu key below the
-# screen, as LineageOS has them; <Super>s, its default, stays for a
-# keyboard. Phosh lets a key be bound here only if phoc forwards it, and
-# phoc does not forward Home: mocha-touchkeys makes the home key
-# XF86HomePage, and sends a long press on menu as XF86MenuKB.
+# apps, on the home key; its app list, the overview unfolded to the apps and
+# their search, on a tap on the menu key below the screen. <Super>s and
+# <Super>a, its defaults, stay for a keyboard. Phosh lets a key be bound
+# here only if phoc forwards it, and phoc does not forward Home:
+# mocha-touchkeys makes the home key XF86HomePage, and sends a tap on menu
+# as XF86MenuKB.
 [org.gnome.shell.keybindings]
-toggle-overview=['<Super>s', 'XF86HomePage', 'XF86MenuKB']
+toggle-overview=['<Super>s', 'XF86HomePage']
+toggle-application-view=['<Super>a', 'XF86MenuKB']

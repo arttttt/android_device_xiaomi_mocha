@@ -123,8 +123,8 @@ static void test_menu_tap(void)
 			1000 + TOUCHKEYS_LONG_PRESS_MS - 1);
 	touchkeys_event(&keys, EV_SYN, SYN_REPORT, 0,
 			1000 + TOUCHKEYS_LONG_PRESS_MS - 1);
-	EXPECT_SENT("a tap on menu is F10", SYN,
-		    KEY(KEY_F10, 1), SYN, KEY(KEY_F10, 0), SYN, SYN);
+	EXPECT_SENT("a tap on menu is menu", SYN,
+		    KEY(KEY_MENU, 1), SYN, KEY(KEY_MENU, 0), SYN, SYN);
 	expect_int("menu up waits for nothing",
 		   touchkeys_timeout(&keys, 1500), -1);
 }
@@ -137,8 +137,8 @@ static void test_menu_long_press(void)
 	touchkeys_event(&keys, EV_KEY, KEY_MENU, 1, 0);
 	touchkeys_event(&keys, EV_KEY, KEY_MENU, 2, 200);
 	touchkeys_tick(&keys, TOUCHKEYS_LONG_PRESS_MS);
-	EXPECT_SENT("a long press on menu is menu",
-		    KEY(KEY_MENU, 1), SYN, KEY(KEY_MENU, 0), SYN);
+	EXPECT_SENT("a long press on menu is F10",
+		    KEY(KEY_F10, 1), SYN, KEY(KEY_F10, 0), SYN);
 	expect_int("after the long press nothing is due",
 		   touchkeys_timeout(&keys, TOUCHKEYS_LONG_PRESS_MS), -1);
 
@@ -146,7 +146,7 @@ static void test_menu_long_press(void)
 	touchkeys_event(&keys, EV_KEY, KEY_MENU, 0, 900);
 	touchkeys_event(&keys, EV_SYN, SYN_REPORT, 0, 900);
 	EXPECT_SENT("its release adds nothing",
-		    KEY(KEY_MENU, 1), SYN, KEY(KEY_MENU, 0), SYN, SYN);
+		    KEY(KEY_F10, 1), SYN, KEY(KEY_F10, 0), SYN, SYN);
 }
 
 static void test_menu_late_release(void)
@@ -158,7 +158,7 @@ static void test_menu_late_release(void)
 	/* no tick came in time: the release still counts as a long press */
 	touchkeys_event(&keys, EV_KEY, KEY_MENU, 0, TOUCHKEYS_LONG_PRESS_MS + 50);
 	EXPECT_SENT("a late release is a long press",
-		    KEY(KEY_MENU, 1), SYN, KEY(KEY_MENU, 0), SYN);
+		    KEY(KEY_F10, 1), SYN, KEY(KEY_F10, 0), SYN);
 }
 
 static void test_menu_again(void)
@@ -173,7 +173,7 @@ static void test_menu_again(void)
 	touchkeys_event(&keys, EV_KEY, KEY_MENU, 1, 2000);
 	touchkeys_event(&keys, EV_KEY, KEY_MENU, 0, 2100);
 	EXPECT_SENT("a tap after a long press is a tap",
-		    KEY(KEY_F10, 1), SYN, KEY(KEY_F10, 0), SYN);
+		    KEY(KEY_MENU, 1), SYN, KEY(KEY_MENU, 0), SYN);
 }
 
 static void test_added_codes(void)

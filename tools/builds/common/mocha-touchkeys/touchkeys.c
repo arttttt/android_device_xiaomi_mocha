@@ -36,7 +36,7 @@ static void menu_key(struct touchkeys *keys, int value, uint64_t now)
 		keys->menu_long_at = now + TOUCHKEYS_LONG_PRESS_MS;
 	} else if (value == 0) {
 		if (keys->menu == TOUCHKEYS_MENU_HELD)
-			tap(keys, KEY_F10);
+			tap(keys, KEY_MENU);
 		keys->menu = TOUCHKEYS_MENU_UP;
 	}
 }
@@ -69,7 +69,7 @@ int touchkeys_timeout(const struct touchkeys *keys, uint64_t now)
 void touchkeys_tick(struct touchkeys *keys, uint64_t now)
 {
 	if (keys->menu == TOUCHKEYS_MENU_HELD && now >= keys->menu_long_at) {
-		tap(keys, KEY_MENU);
+		tap(keys, KEY_F10);
 		keys->menu = TOUCHKEYS_MENU_LONG;
 	}
 }
