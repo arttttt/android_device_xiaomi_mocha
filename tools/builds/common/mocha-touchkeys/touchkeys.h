@@ -14,8 +14,16 @@
  */
 #define TOUCHKEYS_LONG_PRESS_MS 400
 
-typedef void (*touchkeys_emit_fn)(void *data, unsigned int type,
-				  unsigned int code, int value);
+/* What the keys go to, each called with the data given with them */
+struct touchkeys_ops {
+	/* an event for the copy of the touch screen */
+	void (*emit)(void *data, unsigned int type, unsigned int code,
+		     int value);
+	/* whether the session's screen keyboard is shown */
+	bool (*osk_shown)(void *data);
+	/* asks the session to hide it */
+	void (*hide_osk)(void *data);
+};
 
 /*
  * The keys, for Phosh:
@@ -28,7 +36,9 @@ typedef void (*touchkeys_emit_fn)(void *data, unsigned int type,
  *   long press on menu, the recent apps, is home's already;
  * - a long press on menu opens the app's menu, Android's tap: KEY_F10, the
  *   key GTK opens a window's primary menu with;
- * - back is back.
+ * - back hides the screen keyboard while it is shown, as on Android, and
+ *   goes no further, nor do its repeats and its release; otherwise back is
+ *   back.
  * Everything else passes as it comes.
  */
 enum touchkeys_menu {
@@ -38,17 +48,19 @@ enum touchkeys_menu {
 };
 
 struct touchkeys {
-	touchkeys_emit_fn emit;
+	const struct touchkeys_ops *ops;
 	void *data;
 	enum touchkeys_menu menu;
 	uint64_t menu_long_at;
+	/* back is down, and hid the keyboard */
+	bool back_kept;
 };
 
 /* The codes the copy of the touch screen has in place of KEY_HOME */
 extern const unsigned int touchkeys_added_codes[];
 extern const unsigned int touchkeys_n_added_codes;
 
-void touchkeys_init(struct touchkeys *keys, touchkeys_emit_fn emit,
+void touchkeys_init(struct touchkeys *keys, const struct touchkeys_ops *ops,
 		    void *data);
 
 /* An event from the touch screen, at now (milliseconds, monotonic) */

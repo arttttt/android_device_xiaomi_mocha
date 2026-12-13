@@ -7,22 +7,29 @@ const unsigned int touchkeys_added_codes[] = { KEY_HOMEPAGE, KEY_F10 };
 const unsigned int touchkeys_n_added_codes =
 	sizeof(touchkeys_added_codes) / sizeof(touchkeys_added_codes[0]);
 
-void touchkeys_init(struct touchkeys *keys, touchkeys_emit_fn emit,
+void touchkeys_init(struct touchkeys *keys, const struct touchkeys_ops *ops,
 		    void *data)
 {
-	keys->emit = emit;
+	keys->ops = ops;
 	keys->data = data;
 	keys->menu = TOUCHKEYS_MENU_UP;
 	keys->menu_long_at = 0;
+	keys->back_kept = false;
+}
+
+static void emit(struct touchkeys *keys, unsigned int type, unsigned int code,
+		 int value)
+{
+	keys->ops->emit(keys->data, type, code, value);
 }
 
 /* A press and a release, each a frame of its own */
 static void tap(struct touchkeys *keys, unsigned int code)
 {
-	keys->emit(keys->data, EV_KEY, code, 1);
-	keys->emit(keys->data, EV_SYN, SYN_REPORT, 0);
-	keys->emit(keys->data, EV_KEY, code, 0);
-	keys->emit(keys->data, EV_SYN, SYN_REPORT, 0);
+	emit(keys, EV_KEY, code, 1);
+	emit(keys, EV_SYN, SYN_REPORT, 0);
+	emit(keys, EV_KEY, code, 0);
+	emit(keys, EV_SYN, SYN_REPORT, 0);
 }
 
 /*
@@ -41,6 +48,26 @@ static void menu_key(struct touchkeys *keys, int value, uint64_t now)
 	}
 }
 
+/*
+ * Whether back is kept from the copy. A press while the keyboard is shown
+ * hides it, and is kept; its repeats and its release go the way it went,
+ * whatever the keyboard has done since.
+ */
+static bool back_key(struct touchkeys *keys, int value)
+{
+	bool kept;
+
+	if (value == 1) {
+		keys->back_kept = keys->ops->osk_shown(keys->data);
+		if (keys->back_kept)
+			keys->ops->hide_osk(keys->data);
+	}
+	kept = keys->back_kept;
+	if (value == 0)
+		keys->back_kept = false;
+	return kept;
+}
+
 void touchkeys_event(struct touchkeys *keys, unsigned int type,
 		     unsigned int code, int value, uint64_t now)
 {
@@ -51,10 +78,12 @@ void touchkeys_event(struct touchkeys *keys, unsigned int type,
 		menu_key(keys, value, now);
 		return;
 	}
+	if (type == EV_KEY && code == KEY_BACK && back_key(keys, value))
+		return;
 	if (type == EV_KEY && code == KEY_HOME)
 		code = KEY_HOMEPAGE;
 
-	keys->emit(keys->data, type, code, value);
+	emit(keys, type, code, value);
 }
 
 int touchkeys_timeout(const struct touchkeys *keys, uint64_t now)

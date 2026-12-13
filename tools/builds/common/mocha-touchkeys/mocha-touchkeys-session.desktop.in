@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Touch keys
+Comment=Lets the back key below the screen hide the screen keyboard
+Exec=@libexecdir@/mocha-touchkeys-session
+NoDisplay=true
+OnlyShowIn=Phosh;
+X-GNOME-AutoRestart=true

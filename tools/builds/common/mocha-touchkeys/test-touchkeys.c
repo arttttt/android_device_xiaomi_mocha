@@ -14,6 +14,10 @@ static struct event sent[64];
 static unsigned int n_sent;
 static int failures;
 
+/* The session's screen keyboard, and how often it was asked to hide */
+static bool osk;
+static unsigned int hides;
+
 static void record(void *data, unsigned int type, unsigned int code,
 		   int value)
 {
@@ -23,10 +27,32 @@ static void record(void *data, unsigned int type, unsigned int code,
 	n_sent++;
 }
 
+static bool osk_shown(void *data)
+{
+	(void)data;
+	return osk;
+}
+
+/* As the service's link to the session does: hidden till it says not */
+static void hide_osk(void *data)
+{
+	(void)data;
+	hides++;
+	osk = false;
+}
+
+static const struct touchkeys_ops ops = {
+	.emit = record,
+	.osk_shown = osk_shown,
+	.hide_osk = hide_osk,
+};
+
 static void start(struct touchkeys *keys)
 {
-	touchkeys_init(keys, record, NULL);
+	touchkeys_init(keys, &ops, NULL);
 	n_sent = 0;
+	osk = false;
+	hides = 0;
 }
 
 #define SYN { EV_SYN, SYN_REPORT, 0 }
@@ -176,6 +202,60 @@ static void test_menu_again(void)
 		    KEY(KEY_MENU, 1), SYN, KEY(KEY_MENU, 0), SYN);
 }
 
+static void test_back_with_keyboard(void)
+{
+	struct touchkeys keys;
+
+	start(&keys);
+	osk = true;
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 1, 0);
+	touchkeys_event(&keys, EV_SYN, SYN_REPORT, 0, 0);
+	expect_int("back with the keyboard shown hides it", hides, 1);
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 2, 500);
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 0, 600);
+	touchkeys_event(&keys, EV_SYN, SYN_REPORT, 0, 600);
+	EXPECT_SENT("back that hid the keyboard goes no further, nor its repeat and release",
+		    SYN, SYN);
+	expect_int("its release asks nothing more", hides, 1);
+
+	n_sent = 0;
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 1, 1000);
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 0, 1100);
+	EXPECT_SENT("the next back, the keyboard hidden, is back",
+		    KEY(KEY_BACK, 1), KEY(KEY_BACK, 0));
+	expect_int("and hides nothing", hides, 1);
+}
+
+static void test_back_keyboard_shown_while_down(void)
+{
+	struct touchkeys keys;
+
+	start(&keys);
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 1, 0);
+	osk = true;
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 2, 500);
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 0, 600);
+	EXPECT_SENT("back pressed with the keyboard hidden goes on, all of it",
+		    KEY(KEY_BACK, 1), KEY(KEY_BACK, 2), KEY(KEY_BACK, 0));
+	expect_int("and hides nothing", hides, 0);
+}
+
+static void test_back_keeps_others(void)
+{
+	struct touchkeys keys;
+
+	start(&keys);
+	osk = true;
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 1, 0);
+	touchkeys_event(&keys, EV_KEY, KEY_HOME, 1, 100);
+	touchkeys_event(&keys, EV_KEY, KEY_HOME, 0, 200);
+	touchkeys_event(&keys, EV_ABS, ABS_MT_POSITION_X, 300, 250);
+	touchkeys_event(&keys, EV_KEY, KEY_BACK, 0, 300);
+	EXPECT_SENT("while back is kept, the rest goes on",
+		    KEY(KEY_HOMEPAGE, 1), KEY(KEY_HOMEPAGE, 0),
+		    { EV_ABS, ABS_MT_POSITION_X, 300 });
+}
+
 static void test_added_codes(void)
 {
 	int homepage = 0, f10 = 0, home = 0;
@@ -199,6 +279,9 @@ int main(void)
 	test_menu_long_press();
 	test_menu_late_release();
 	test_menu_again();
+	test_back_with_keyboard();
+	test_back_keyboard_shown_while_down();
+	test_back_keeps_others();
 	test_added_codes();
 
 	if (failures)

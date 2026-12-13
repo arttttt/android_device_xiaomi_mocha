@@ -11,7 +11,9 @@
  * touchkeys.c makes them. It lights the keys as buttonlight.c says, through
  * Android's light HAL (light-hal.c), from a thread of its own
  * (light-worker.c): a HAL that hangs leaves the keys dark, never the touch
- * screen stuck.
+ * screen stuck. Back hides the session's screen keyboard while it is shown,
+ * which the session tells this through session-link.c: with no session to
+ * tell it, back is back.
  *
  * Events are timed by the kernel, on CLOCK_MONOTONIC, as the clock the
  * timeouts are reckoned on: how long menu was held does not depend on when
@@ -39,6 +41,7 @@
 #include "evcopy.h"
 #include "light-hal.h"
 #include "light-worker.h"
+#include "session-link.h"
 #include "touchkeys.h"
 
 /*
@@ -138,6 +141,7 @@ struct service {
 	struct touchkeys keys;
 	struct buttonlight light;
 	struct light_worker *light_worker;
+	struct session_link *session;	/* or NULL */
 	/* events timed by the kernel on CLOCK_MONOTONIC, else on reading */
 	bool event_clock;
 	int write_error;
@@ -155,6 +159,27 @@ static void pass_on(void *data, unsigned int type, unsigned int code,
 	if (rc < 0)
 		s->write_error = rc;
 }
+
+static bool osk_shown(void *data)
+{
+	struct service *s = data;
+
+	return s->session && session_link_osk_shown(s->session);
+}
+
+static void hide_osk(void *data)
+{
+	struct service *s = data;
+
+	if (s->session)
+		session_link_hide_osk(s->session);
+}
+
+static const struct touchkeys_ops keys_ops = {
+	.emit = pass_on,
+	.osk_shown = osk_shown,
+	.hide_osk = hide_osk,
+};
 
 static void handle(struct service *s, const struct input_event *ev)
 {
@@ -223,36 +248,54 @@ static int drain(struct service *s, unsigned int *flags)
 	}
 }
 
-/* Until asked to stop (0) or the touch screen or the copy fails (-1) */
+/*
+ * Until asked to stop (0) or the touch screen or the copy fails (-1). The
+ * session is heard only meanwhile: while there is no touch screen, it
+ * waits, and there are no keys for what it says.
+ */
 static int run(struct service *s)
 {
 	unsigned int flags = LIBEVDEV_READ_FLAG_NORMAL;
-	struct pollfd pfd = {
-		.fd = libevdev_get_fd(s->dev),
-		.events = POLLIN,
-	};
 
 	while (!stopping) {
 		uint64_t now = now_ms();
 		struct timespec ts;
 		int timeout = sooner(touchkeys_timeout(&s->keys, now),
 				     buttonlight_timeout(&s->light, now));
-		int n = ppoll(&pfd, 1, ms_to_timespec(timeout, &ts), &waiting);
+		struct pollfd pfd[3] = {
+			{ .fd = libevdev_get_fd(s->dev), .events = POLLIN },
+		};
+		unsigned int n_pfd = 1, i;
+		int n;
 
+		if (s->session) {
+			int fds[2];
+			unsigned int n_fds = session_link_fds(s->session, fds);
+
+			for (i = 0; i < n_fds; i++)
+				pfd[n_pfd++] = (struct pollfd){
+					.fd = fds[i],
+					.events = POLLIN,
+				};
+		}
+
+		n = ppoll(pfd, n_pfd, ms_to_timespec(timeout, &ts), &waiting);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
 			perror("poll");
 			return -1;
 		}
-		if (n > 0) {
-			if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-				fprintf(stderr, "%s: gone\n", TOUCHKEYS_DEVICE);
-				return -1;
-			}
-			if (drain(s, &flags) < 0)
-				return -1;
+		/* the session first: a key read with it goes by what it said */
+		for (i = 1; n > 0 && i < n_pfd; i++)
+			if (pfd[i].revents)
+				session_link_ready(s->session, pfd[i].fd);
+		if (pfd[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+			fprintf(stderr, "%s: gone\n", TOUCHKEYS_DEVICE);
+			return -1;
 		}
+		if (pfd[0].revents && drain(s, &flags) < 0)
+			return -1;
 		tick(s, now_ms());
 	}
 	return 0;
@@ -263,9 +306,14 @@ static int run(struct service *s)
  * when the touch screen or the copy failed after it ran, -1 when it could
  * not be taken.
  */
-static int serve(struct libevdev *dev, struct light_worker *light_worker)
+static int serve(struct libevdev *dev, struct light_worker *light_worker,
+		 struct session_link *session)
 {
-	struct service s = { .dev = dev, .light_worker = light_worker };
+	struct service s = {
+		.dev = dev,
+		.light_worker = light_worker,
+		.session = session,
+	};
 	int rc;
 
 	s.event_clock = libevdev_set_clock_id(dev, CLOCK_MONOTONIC) == 0;
@@ -287,7 +335,7 @@ static int serve(struct libevdev *dev, struct light_worker *light_worker)
 		return -1;
 	}
 
-	touchkeys_init(&s.keys, pass_on, &s);
+	touchkeys_init(&s.keys, &keys_ops, &s);
 	buttonlight_init(&s.light);
 	fprintf(stderr, "passing %s on\n", TOUCHKEYS_DEVICE);
 
@@ -307,6 +355,7 @@ int main(void)
 {
 	struct sigaction sa = { .sa_handler = stop };
 	struct light_worker *light_worker;
+	struct session_link *session;
 	struct light_hal *hal;
 	unsigned int retry = 0;
 	sigset_t stop_signals;
@@ -329,13 +378,17 @@ int main(void)
 		light_hal_free(hal);
 		return 1;
 	}
+	session = session_link_open(SESSION_LINK_PATH);
+	if (!session)
+		fprintf(stderr, "%s: %s, back never hides the keyboard\n",
+			SESSION_LINK_PATH, strerror(errno));
 
 	while (!stopping) {
 		struct libevdev *dev = open_touch_screen();
 
 		if (dev) {
 			int fd = libevdev_get_fd(dev);
-			int rc = serve(dev, light_worker);
+			int rc = serve(dev, light_worker, session);
 
 			libevdev_free(dev);
 			close(fd);
@@ -364,6 +417,9 @@ int main(void)
 			ppoll(NULL, 0, &ts, &waiting);
 		}
 	}
+
+	if (session)
+		session_link_close(session);
 
 	/*
 	 * A HAL that hangs keeps the worker in a call, inside libgbinder.

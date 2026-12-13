@@ -2,20 +2,25 @@
 # The touch screen reports them, and its driver cannot change their codes:
 # mocha-touchkeys passes the touch screen on through a uinput copy, home as
 # KEY_HOMEPAGE (Phosh's overview), a tap on menu as KEY_MENU (its app list)
-# and a long press as F10 (the app's menu), and lights the keys through
-# Android's light HAL, as LineageOS does.
+# and a long press as F10 (the app's menu), back as back but while the
+# screen keyboard is shown, when back hides it, and lights the keys through
+# Android's light HAL, as LineageOS does. The keyboard is the session's to
+# see: mocha-touchkeys-session, started with Phosh's session, tells the
+# service whether it is shown.
 #
 # The program is tools/builds/common/mocha-touchkeys, which build_os.sh
 # pmos aports packs as mocha-touchkeys.tar and sums here. What is
 # postmarketOS's is here: the OpenRC service and Phosh's keys.
 pkgname=mocha-touchkeys
 pkgver=1
-pkgrel=5
+pkgrel=6
 pkgdesc="Touch keys of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
 makedepends="glib-dev libevdev-dev libgbinder-dev linux-headers meson"
+# dbus for the session part's test, on a bus of its own
+checkdepends="dbus"
 subpackages="$pkgname-openrc"
 source="
 	mocha-touchkeys.tar

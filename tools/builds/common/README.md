@@ -19,7 +19,7 @@ and its sum are pmOS's form; another system takes `<name>/` in its own.
 
 | Directory | What |
 |---|---|
-| `mocha-touchkeys` | the touch keys below the screen, for Phosh: home as `KEY_HOMEPAGE` (the overview), a tap on menu as `KEY_MENU` (the app list), a long press as F10 (the app's menu), and the keys' light through Android's light HAL |
+| `mocha-touchkeys` | the touch keys below the screen, for Phosh: home as `KEY_HOMEPAGE` (the overview), a tap on menu as `KEY_MENU` (the app list), a long press as F10 (the app's menu), back that hides the screen keyboard while it is shown (told by `mocha-touchkeys-session`, its part in the session), and the keys' light through Android's light HAL |
 | `mocha-vibrator` | the vibrator as Linux has vibrators: a force feedback input device, which feedbackd drives, its effects played through Android's vibrator HAL |
 | `halium-lxc` | the Halium container: LXC's `config` and its `pre-start.sh` hook, both for `/var/lib/lxc/android/` |
 
