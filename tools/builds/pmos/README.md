@@ -154,7 +154,8 @@ never with abuild in `aports/`.
   the device's trigger unset, which the HAL cannot set again: it could no
   longer turn the accelerometer on. `mocha-sensors` serves
   `net.hadess.SensorProxy` in its place, from the HAL, with the bus
-  policy iio-sensor-proxy had.
+  policy iio-sensor-proxy had. It checks nothing with polkit: any client
+  of the system bus may claim a sensor.
 
 ## Versions
 

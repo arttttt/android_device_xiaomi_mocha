@@ -3,7 +3,10 @@
 
 #include "sensors-hidl.h"
 
-/* V2_1::SensorInfo: the strings between are read as buffers of their own */
+/*
+ * V2_1::SensorInfo: its strings are buffers of their own after the
+ * elements in the reply, which are not read
+ */
 #define INFO_HANDLE 0
 #define INFO_TYPE 44
 #define INFO_FLAGS 108
