@@ -29,8 +29,9 @@ struct app {
 	struct health_hal *health;
 	struct light_hal *light;
 	bool watching;		/* the health HAL tells us of changes */
+	bool stale;		/* the battery may have changed since read */
 	struct battery_led wanted;
-	bool known;		/* wanted is the battery's */
+	bool known;		/* wanted is from a read of the battery */
 	bool shown;		/* the light shows wanted */
 	guint read_id;		/* a read of the battery waiting to run */
 	guint retry_id;
@@ -54,18 +55,14 @@ static void update(struct app *app)
 			retry_later(app);
 			return;
 		}
-		/* its first news comes on its own, and reads the battery */
 	}
-	if (app->read_id || !app->known) {
-		if (app->read_id) {
-			g_source_remove(app->read_id);
-			app->read_id = 0;
-		}
+	if (app->stale || !app->known) {
 		if (!health_hal_read(app->health, &status, &level)) {
 			app->watching = false;
 			retry_later(app);
 			return;
 		}
+		app->stale = false;
 		led = battery_led_for(status, level);
 		if (!app->known || !battery_led_equal(&led, &app->wanted)) {
 			fprintf(stderr,
@@ -110,7 +107,7 @@ static gboolean read_now(gpointer data)
 	struct app *app = data;
 
 	app->read_id = 0;
-	app->known = false;
+	app->stale = true;
 	update(app);
 	return G_SOURCE_REMOVE;
 }
@@ -129,7 +126,7 @@ static void health_lost(void *data)
 	struct app *app = data;
 
 	app->watching = false;
-	app->known = false;
+	app->stale = true;
 	retry_later(app);
 }
 
