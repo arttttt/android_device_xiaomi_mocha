@@ -5,7 +5,9 @@
 # sha512sums below before pmbootstrap packs it.
 pkgname=linux-xiaomi-mocha-downstream
 pkgver=3.10.108
-pkgrel=1
+# Up with every kernel a running tablet is to take: apk upgrades by version
+# alone, and pkgver is the kernel's, which does not move.
+pkgrel=2
 pkgdesc="Xiaomi Mi Pad kernel (SmokeR24.1, prebuilt)"
 arch="armv7"
 _flavor="xiaomi-mocha-downstream"
