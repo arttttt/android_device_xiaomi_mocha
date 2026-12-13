@@ -130,7 +130,7 @@ static void health_lost(void *data)
 	retry_later(app);
 }
 
-/* A light HAL that died left the light off */
+/* A light HAL that died and comes back has forgotten the battery light */
 static void light_lost(void *data)
 {
 	struct app *app = data;

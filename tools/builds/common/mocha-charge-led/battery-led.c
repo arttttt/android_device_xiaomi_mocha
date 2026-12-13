@@ -5,16 +5,18 @@ struct battery_led battery_led_for(int status, int level)
 {
 	struct battery_led led = { 0, 0, 0 };
 	bool charging = status == BATTERY_STATUS_CHARGING;
-	bool full = status == BATTERY_STATUS_FULL || level >= 100;
+	bool charged = status == BATTERY_STATUS_FULL || level >= 100;
 
+	if (charged)
+		return led;
 	if (level <= BATTERY_LED_LOW_LEVEL) {
 		led.color = BATTERY_LED_LOW_COLOR;
 		if (!charging) {
 			led.on_ms = BATTERY_LED_LOW_ON_MS;
 			led.off_ms = BATTERY_LED_LOW_OFF_MS;
 		}
-	} else if (charging || status == BATTERY_STATUS_FULL) {
-		led.color = full || level >= BATTERY_LED_NEARLY_FULL_LEVEL ?
+	} else if (charging) {
+		led.color = level >= BATTERY_LED_NEARLY_FULL_LEVEL ?
 			BATTERY_LED_FULL_COLOR : BATTERY_LED_MEDIUM_COLOR;
 	}
 	return led;

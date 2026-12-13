@@ -40,13 +40,15 @@ int main(void)
 	expect(BATTERY_STATUS_CHARGING, 16, medium, 0, 0);
 	expect(BATTERY_STATUS_CHARGING, 89, medium, 0, 0);
 	expect(BATTERY_STATUS_CHARGING, 90, full, 0, 0);
-	expect(BATTERY_STATUS_CHARGING, 100, full, 0, 0);
+	expect(BATTERY_STATUS_CHARGING, 99, full, 0, 0);
 
-	/* full: green, whatever the level says */
-	expect(BATTERY_STATUS_FULL, 50, full, 0, 0);
-	expect(BATTERY_STATUS_FULL, 100, full, 0, 0);
+	/* charged, full or at 100 %: off, on the charger or off it */
+	expect(BATTERY_STATUS_CHARGING, 100, 0, 0, 0);
+	expect(BATTERY_STATUS_FULL, 100, 0, 0, 0);
+	expect(BATTERY_STATUS_FULL, 50, 0, 0, 0);
+	expect(BATTERY_STATUS_FULL, 10, 0, 0, 0);
 
-	/* neither charging nor full, above low: off, even at 100 % */
+	/* neither charging nor full, above low: off */
 	expect(BATTERY_STATUS_DISCHARGING, 16, 0, 0, 0);
 	expect(BATTERY_STATUS_DISCHARGING, 100, 0, 0, 0);
 	expect(BATTERY_STATUS_NOT_CHARGING, 80, 0, 0, 0);

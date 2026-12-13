@@ -35,9 +35,10 @@ struct battery_led {
 /*
  * The light for a battery at level percent in status, as LineageOS 19.1
  * showed it on the Mi Pad (LineageBatteryLights.calcLights() with its
- * defaults): when low, red, steady while charging and blinking otherwise;
- * else, while charging or full, green from nearly full on and yellow below;
- * else none.
+ * defaults): none once charged, full or at 100 %, since the light for a
+ * full charge is off unless the user turns it on; when low, red, steady
+ * while charging and blinking otherwise; else, while charging, green from
+ * nearly full on and yellow below; else none.
  */
 struct battery_led battery_led_for(int status, int level);
 
