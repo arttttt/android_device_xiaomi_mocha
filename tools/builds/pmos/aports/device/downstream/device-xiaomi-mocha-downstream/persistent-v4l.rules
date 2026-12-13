@@ -1,0 +1,27 @@
+# eudev's 60-persistent-v4l.rules, which this one in /etc takes the place
+# of, with the FM radio left alone. Opening /dev/radio0 asks UIM, the
+# Bluetooth line discipline's manager in the Android container, to power
+# the FM core up, and waits out the line discipline's timeouts, some 21 s,
+# if UIM is not there: v4l_id opening it at boot held udev's settle, and
+# the boot with it. v4l_id gives nothing to a radio: its links below are
+# for video, vbi and audio nodes.
+
+ACTION=="remove", GOTO="persistent_v4l_end"
+SUBSYSTEM!="video4linux", GOTO="persistent_v4l_end"
+ENV{MAJOR}=="", GOTO="persistent_v4l_end"
+KERNEL=="radio*", GOTO="persistent_v4l_end"
+
+IMPORT{program}="v4l_id $devnode"
+
+SUBSYSTEMS=="usb", IMPORT{builtin}="usb_id"
+KERNEL=="video*", ENV{ID_SERIAL}=="?*", SYMLINK+="v4l/by-id/$env{ID_BUS}-$env{ID_SERIAL}-video-index$attr{index}"
+
+# check for valid "index" number
+TEST!="index", GOTO="persistent_v4l_end"
+ATTR{index}!="?*", GOTO="persistent_v4l_end"
+
+IMPORT{builtin}="path_id"
+ENV{ID_PATH}=="?*", KERNEL=="video*|vbi*", SYMLINK+="v4l/by-path/$env{ID_PATH}-video-index$attr{index}"
+ENV{ID_PATH}=="?*", KERNEL=="audio*", SYMLINK+="v4l/by-path/$env{ID_PATH}-audio-index$attr{index}"
+
+LABEL="persistent_v4l_end"
