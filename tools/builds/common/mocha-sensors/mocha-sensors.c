@@ -28,21 +28,40 @@ static const int32_t types[SENSOR_KINDS] = {
 	[SENSOR_LIGHT] = SENSOR_TYPE_LIGHT,
 };
 
+/*
+ * A sensor as the HAL last said it is. Not known once it refused: the
+ * driver may have done part of what was asked.
+ */
+enum sensor_state { SENSOR_OFF, SENSOR_ON, SENSOR_UNKNOWN };
+
 struct daemon {
 	GMainLoop *loop;
 	struct sensors_hal *hal;	/* from when the name is ours */
 	struct sensor_proxy *proxy;
 	int32_t handles[SENSOR_KINDS];	/* -1: none, or no HAL now */
-	bool powered[SENSOR_KINDS];	/* on, as the HAL said */
+	enum sensor_state state[SENSOR_KINDS];
 	struct retry retry;		/* of what the HAL refused */
 	enum orientation orientation;
 	int status;
 };
 
+/* One sensor turned on or off: false if the HAL refused */
+static bool set_state(struct daemon *d, int kind, bool on)
+{
+	int32_t handle = d->handles[kind];
+	bool done = on ? sensors_hal_enable(d->hal, handle, PERIOD_NS) :
+			 sensors_hal_disable(d->hal, handle);
+
+	d->state[kind] = !done ? SENSOR_UNKNOWN : on ? SENSOR_ON : SENSOR_OFF;
+	return done;
+}
+
 /*
  * Each sensor turned on or off as its claims want it now, as far as there
- * is a HAL to ask: one with none is, once there is. What the HAL refuses is
- * asked for again later, as wanted then.
+ * is a HAL to ask: one with none is, once there is. One in a state not
+ * known is turned off first, whatever is wanted: only being turned on from
+ * off is sure to bring the first reading a claim waits for. What the HAL
+ * refuses is asked for again later, as wanted then.
  */
 static void power(void *ctx)
 {
@@ -51,15 +70,14 @@ static void power(void *ctx)
 	int kind;
 
 	for (kind = 0; kind < SENSOR_KINDS; kind++) {
-		int32_t handle = d->handles[kind];
 		bool on = sensor_proxy_claimed(d->proxy, kind);
 
-		if (handle < 0 || on == d->powered[kind])
+		if (d->handles[kind] < 0 ||
+		    d->state[kind] == (on ? SENSOR_ON : SENSOR_OFF))
 			continue;
-		if (on ? sensors_hal_enable(d->hal, handle, PERIOD_NS) :
-			 sensors_hal_disable(d->hal, handle))
-			d->powered[kind] = on;
-		else
+		if (d->state[kind] != SENSOR_OFF && !set_state(d, kind, false))
+			refused = true;
+		else if (on && !set_state(d, kind, true))
 			refused = true;
 	}
 	if (refused)
@@ -68,7 +86,11 @@ static void power(void *ctx)
 		retry_reset(&d->retry);
 }
 
-/* The HAL turned everything off as it was set up */
+/*
+ * The HAL set up. It turns everything off as it takes the queues, but
+ * whether that worked it does not say: what is found is taken as not
+ * known, for the first pass to turn it off before anything else.
+ */
 static void on_ready(void *ctx)
 {
 	struct daemon *d = ctx;
@@ -76,7 +98,7 @@ static void on_ready(void *ctx)
 
 	for (kind = 0; kind < SENSOR_KINDS; kind++) {
 		d->handles[kind] = sensors_hal_find(d->hal, types[kind]);
-		d->powered[kind] = false;
+		d->state[kind] = SENSOR_UNKNOWN;
 	}
 	for (kind = 0; kind < SENSOR_KINDS; kind++)
 		sensor_proxy_set_present(d->proxy, kind, d->handles[kind] >= 0);
@@ -94,20 +116,19 @@ static void on_lost(void *ctx)
 
 	for (kind = 0; kind < SENSOR_KINDS; kind++) {
 		d->handles[kind] = -1;
-		d->powered[kind] = false;
+		d->state[kind] = SENSOR_OFF;
 	}
 	retry_reset(&d->retry);
 }
 
-/* What is on turned off, on the way out */
+/* What may be on turned off, on the way out */
 static void power_off(struct daemon *d)
 {
 	int kind;
 
 	for (kind = 0; kind < SENSOR_KINDS; kind++)
-		if (d->powered[kind] &&
-		    sensors_hal_disable(d->hal, d->handles[kind]))
-			d->powered[kind] = false;
+		if (d->handles[kind] >= 0 && d->state[kind] != SENSOR_OFF)
+			set_state(d, kind, false);
 }
 
 static void accelerometer(struct daemon *d, const struct sensor_event *e)
@@ -233,9 +254,13 @@ int main(void)
 	g_unix_signal_add(SIGINT, on_signal, d.loop);
 	g_main_loop_run(d.loop);
 
-	g_bus_unown_name(name_id);
+	/*
+	 * The name kept until the sensors are off: one started as it is let
+	 * go of would turn on what this one then turns off under it.
+	 */
 	retry_reset(&d.retry);
 	power_off(&d);
+	g_bus_unown_name(name_id);
 	sensor_proxy_free(d.proxy);
 	sensors_hal_free(d.hal);
 	g_object_unref(bus);

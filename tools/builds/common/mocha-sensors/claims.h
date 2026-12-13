@@ -9,7 +9,8 @@
 /*
  * Who holds one sensor on, by unique bus name, and each one's watch on its
  * name, so that a client that goes without a Release lets go too. The
- * sensor is on from the first claim to the last release.
+ * sensor is wanted on from the first claim to the last release: whether
+ * it is, is the HAL's to say.
  */
 struct claims;
 
