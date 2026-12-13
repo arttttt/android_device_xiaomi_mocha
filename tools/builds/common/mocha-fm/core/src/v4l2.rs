@@ -276,6 +276,20 @@ impl RadioIo for V4l2Radio {
 mod tests {
     use super::*;
 
+    /// As include/uapi/linux/v4l2-controls.h and videodev2.h build them: the
+    /// fake tuner takes these same numbers, so only this sees a slip
+    #[test]
+    fn controls_and_capabilities_are_the_kernels() {
+        let user_base = 0x0098_0000 | 0x900;
+        let fm_rx_base = 0x00a1_0000 | 0x900;
+        assert_eq!(CID_AUDIO_VOLUME, user_base + 5);
+        assert_eq!(CID_AUDIO_MUTE, user_base + 9);
+        assert_eq!(CID_TUNE_DEEMPHASIS, fm_rx_base + 1);
+        // V4L2_PREEMPHASIS_50_uS, _75_uS, after _DISABLED
+        assert_eq!((DEEMPHASIS_50_US, DEEMPHASIS_75_US), (1, 2));
+        assert_eq!((CAP_RDS_CAPTURE, CAP_TUNER, CAP_RADIO), (0x100, 0x1_0000, 0x4_0000));
+    }
+
     #[test]
     fn structs_have_the_kernels_sizes() {
         assert_eq!(size_of::<Capability>(), 104);

@@ -51,7 +51,12 @@ impl RadioIo for FakeRadio {
         Ok(())
     }
 
+    /// As the driver: a spacing other than 50, 100 or 200 kHz is refused,
+    /// 0 keeping the step there is (fmdrv_v4l2.c, its S_HW_FREQ_SEEK)
     fn hw_seek(&mut self, r: &SeekRequest) -> io::Result<()> {
+        if ![0, 50_000, 100_000, 200_000].contains(&r.spacing_hz) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
         let mut air = self.0.lock().unwrap();
         let mut s: Vec<u32> = air.stations.iter().copied().filter(|&f| f >= r.low && f <= r.high).collect();
         s.sort();
