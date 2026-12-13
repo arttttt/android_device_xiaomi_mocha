@@ -1,0 +1,43 @@
+From 3369472e323fca6414e035c9665bf93e0e9d6f2d Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 18:56:53 +0200
+Subject: [PATCH 1/2] main/postmarketos-base-ui-gnome-mobile: recommend no
+ telephony apps
+
+The Mi Pad has no modem, yet Calls, Chatty, the eSIM manager and Visual
+Voicemail came with every Phosh image, and their daemons ran in every
+session: gnome-calls, chatty, mmsdtng, vvmd. Calls also brought
+callaudiod, which unloads PulseAudio's module-switch-on-port-available
+and then leaves the droid card alone, because none of its ports says
+it is a speaker or an earpiece. That left the sink on whichever port it
+started with, headphones in or not.
+
+Nothing else installs them: they are only recommendations, so the image
+goes without them and the package itself stays as it was.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ main/postmarketos-base-ui-gnome-mobile/APKBUILD | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/main/postmarketos-base-ui-gnome-mobile/APKBUILD b/main/postmarketos-base-ui-gnome-mobile/APKBUILD
+index 36d6d31..51f136c 100644
+--- a/main/postmarketos-base-ui-gnome-mobile/APKBUILD
++++ b/main/postmarketos-base-ui-gnome-mobile/APKBUILD
+@@ -19,13 +19,9 @@ source="
+ options="!check"
+ 
+ _pmb_recommends="
+-	calls
+-	chatty
+-	lpa-gtk
+ 	mobile-config-firefox
+ 	postmarketos-tweaks-setting-definitions
+ 	ttyescape
+-	vvmplayer
+ "
+ 
+ package() {
+-- 
+2.56.1
+

@@ -121,6 +121,12 @@ never with abuild in `aports/`.
   `rndis` (for Linux hosts that expect it). The patch raises the package's
   `pkgrel`, so pmbootstrap builds it here instead of taking the
   repository's.
+- The patch to `postmarketos-base-ui-gnome-mobile` takes Calls, Chatty,
+  the eSIM manager and Visual Voicemail off its `_pmb_recommends`: the
+  tablet has no modem. callaudiod goes with Calls; it unloaded
+  PulseAudio's port switching, so the sound stayed on whichever port it
+  started on, headphones in or out. pmbootstrap reads the list from this
+  tree, so no package is rebuilt.
 
 ## Versions
 
