@@ -17,6 +17,7 @@ executable('mocha-sensors',
   'mocha-sensors.c',
   'claims.c',
   'orientation.c',
+  'retry.c',
   'sensor-proxy.c',
   'sensors-hal.c',
   'sensors-hidl.c',
@@ -36,6 +37,11 @@ test('orientation',
 test('claims',
   executable('test-claims', 'test-claims.c', 'claims.c',
     dependencies: [glib, gio]))
+
+# The delays the HAL is looked for again at
+test('retry',
+  executable('test-retry', 'test-retry.c', 'retry.c',
+    dependencies: glib))
 
 # SensorInfo and Event read at the HAL's offsets
 test('sensors-hidl',

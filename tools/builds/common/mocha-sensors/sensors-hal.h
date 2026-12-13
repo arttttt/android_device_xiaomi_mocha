@@ -11,14 +11,14 @@
 /*
  * Android's sensors HAL in the container, android.hardware.sensors@2.1,
  * as Android's sensor service takes it: looked for until it is there, and
- * again once it has died, its events read from the queue it is given, on a
- * thread of their own. Everything told comes from GLib's default main
- * context, which the program runs.
+ * again once it has died or its events could not be read, these read from
+ * the queue it is given, on a thread of their own. Everything told comes
+ * from GLib's default main context, which the program runs.
  */
 struct sensors_hal_ops {
 	/* The HAL is set up: its sensors can be found and turned on */
 	void (*ready)(void *ctx);
-	/* It died, and what it had on with it, until it is ready again */
+	/* It is gone, and what it had on with it, until it is ready again */
 	void (*lost)(void *ctx);
 	/* Events in the order the HAL wrote them */
 	void (*events)(void *ctx, const struct sensor_event *events, size_t n);
@@ -26,7 +26,7 @@ struct sensors_hal_ops {
 
 struct sensors_hal;
 
-/* Starts looking for the HAL; NULL when there is no hwbinder to look on */
+/* Starts looking for the HAL, and for a hwbinder until there is one */
 struct sensors_hal *sensors_hal_new(const struct sensors_hal_ops *ops,
 				    void *ctx);
 
