@@ -79,10 +79,11 @@ never with abuild in `aports/`.
   NVIDIA's GLES can, for Phosh's window thumbnails, and `android_wlegl`,
   from libhybris' EGL, for clients on libhybris' EGL to show what they
   draw on the GPU, with no copy. It finds libhybris'
-  EGL and GLES through its RUNPATH, so its clients keep Mesa's, and its
-  wlroots renders with GLES2 alone. `/usr/bin/phoc` names the hwcomposer
-  backend to the binary, whatever backends the session asks for. The
-  `9999.` version keeps apk on it.
+  EGL and GLES through its RUNPATH, and its wlroots renders with GLES2
+  alone. `/usr/bin/phoc` names the hwcomposer backend to the binary,
+  whatever backends the session asks for, and puts libhybris' EGL and GLES
+  first in the library path of the session it starts, for apps to draw on
+  the GPU too, GTK 4 on GL. The `9999.` version keeps apk on it.
 - `hybris/phosh` is Alpine's Phosh with Droidian's patch that takes the
   hwcomposer backend's outputs, `HWCOMPOSER-<n>`, for the built-in panel:
   Phosh drives the backlight, and so the brightness slider, and rotates
