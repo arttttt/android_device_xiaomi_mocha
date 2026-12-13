@@ -1,0 +1,54 @@
+# FM radio for the Mi Pad's tuner, as its Android app has it, for any
+# Linux desktop on the tablet: Phosh, GNOME, Plasma. The tuner is the
+# kernel's V4L2 radio; the sound is the audio HAL's patch from the tuner to
+# the speaker or headphones, which pulseaudio-modules-droid's
+# module-droid-fm makes in PulseAudio while the radio plays.
+#
+# The program is tools/builds/common/mocha-fm, which build_os.sh pmos
+# aports packs as mocha-fm.tar and sums here.
+pkgname=mocha-fm
+pkgver=1.0.0
+pkgrel=0
+pkgdesc="FM radio for the Xiaomi Mi Pad's tuner"
+url="https://github.com/arttttt/android_device_xiaomi_mocha"
+license="MIT AND Apache-2.0"
+arch="armv7"
+# Its sound needs pulseaudio-modules-droid's module-droid-fm, which the
+# device package's halium part brings: as a dependency here, pmbootstrap
+# would put it into its native chroot too, where crossdirect builds Rust,
+# and the package is armv7's alone.
+makedepends="
+	cargo
+	cargo-auditable
+	gtk4.0-dev
+	libadwaita-dev
+	pulseaudio-dev
+	sqlite-dev
+	"
+# net: the crates Cargo.lock names, from crates.io, in prepare(); its
+# tests run where it is worked on, not here under qemu
+options="net !check"
+source="mocha-fm.tar"
+builddir="$srcdir/mocha-fm"
+
+prepare() {
+	default_prepare
+	cargo fetch --target="$CTARGET" --locked
+}
+
+build() {
+	cargo auditable build --frozen --release
+}
+
+package() {
+	install -Dm755 target/release/mocha-fm -t "$pkgdir"/usr/bin/
+	install -Dm644 data/io.github.arttttt.MochaFm.desktop \
+		-t "$pkgdir"/usr/share/applications/
+	install -Dm644 data/io.github.arttttt.MochaFm.svg \
+		-t "$pkgdir"/usr/share/icons/hicolor/scalable/apps/
+	install -Dm644 data/io.github.arttttt.MochaFm.metainfo.xml \
+		-t "$pkgdir"/usr/share/metainfo/
+}
+
+sha512sums="
+"
