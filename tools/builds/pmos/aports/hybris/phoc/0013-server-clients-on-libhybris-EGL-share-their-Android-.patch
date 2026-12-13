@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 03:15:10 +0200
+Subject: [PATCH] server: clients on libhybris' EGL share their Android buffers
+
+A client on libhybris' EGL draws into Android buffers and shares them
+through android_wlegl, which phoc did not offer: wlroots binds no display
+to EGL, so nothing such a client drew was ever shown, and apps had to
+draw with Mesa's llvmpipe, on the CPU.
+
+Where wlroots has it, phoc offers android_wlegl, from its renderer's EGL,
+when that is Android's; the renderer samples the clients' buffers as
+they are, with no copy.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/server.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/server.c b/src/server.c
+index 32319f8..492041b 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -26,6 +26,10 @@
+ 
+ #include <glib-unix.h>
+ 
++#include <wlr/config.h>
++#if WLR_HAS_ANDROID_WLEGL
++#include <wlr/types/wlr_android_wlegl.h>
++#endif
+ #include <wlr/types/wlr_drm.h>
+ #include <wlr/types/wlr_ext_data_control_v1.h>
+ #include <wlr/types/wlr_ext_image_capture_source_v1.h>
+@@ -484,6 +488,12 @@ phoc_server_initable_init (GInitable    *initable,
+     g_message ("Linux dmabuf support unavailable");
+   }
+ 
++#if WLR_HAS_ANDROID_WLEGL
++  /* Clients on libhybris' EGL share the Android buffers they draw into */
++  if (!wlr_android_wlegl_init (self->wl_display, wlr_renderer))
++    g_message ("android_wlegl support unavailable");
++#endif
++
+   self->data_device_manager = wlr_data_device_manager_create (self->wl_display);
+ 
+   self->compositor = wlr_compositor_create (self->wl_display,
+-- 
+2.56.1
+

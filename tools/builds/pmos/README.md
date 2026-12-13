@@ -76,7 +76,9 @@ never with abuild in `aports/`.
 - `hybris/phoc` is Alpine's phoc with our patches to the wlroots it
   embeds: Android's EGL and gralloc buffers, the hwcomposer backend
   (`WLR_BACKENDS=hwcomposer,libinput`), and reading pixels back as
-  NVIDIA's GLES can, for Phosh's window thumbnails. It finds libhybris'
+  NVIDIA's GLES can, for Phosh's window thumbnails, and `android_wlegl`,
+  from libhybris' EGL, for clients on libhybris' EGL to show what they
+  draw on the GPU, with no copy. It finds libhybris'
   EGL and GLES through its RUNPATH, so its clients keep Mesa's, and its
   wlroots renders with GLES2 alone. `/usr/bin/phoc` names the hwcomposer
   backend to the binary, whatever backends the session asks for. The

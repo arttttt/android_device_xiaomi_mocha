@@ -1,0 +1,456 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 03:14:51 +0200
+Subject: [PATCH] render/android: buffers of clients on libhybris' EGL, through
+ android_wlegl
+
+A client on libhybris' EGL draws into Android buffers and shares them
+through android_wlegl, which libhybris' EGL offers itself once a display
+is bound to it (EGL_WL_bind_wayland_display): it makes the wl_buffers,
+imports or allocates the gralloc buffers behind them, and turns
+eglCreateImageKHR(EGL_WAYLAND_BUFFER_WL) into an image of the Android
+buffer. wlroots binds no display to EGL any more, and knows no such
+wl_buffers, so such a client's surfaces were never shown.
+
+wlr_android_wlegl_init() binds the display to the renderer's EGL, when it
+is Android's, and registers a kind of wlr_buffer for libhybris'
+wl_buffers, of which the GLES2 renderer makes an EGL image to sample, as
+of a DMA-BUF: the client's drawing, with no copy. libhybris'
+eglQueryWaylandBufferWL takes any wl_buffer's user data for its own, so
+its buffers are told from the others first, by theirs beginning with the
+resource they belong to.
+
+WLR_HAS_ANDROID_WLEGL tells compositors it is there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/meson.build                   |   3 +
+ include/render/android.h              |  26 +++
+ include/wlr/config.h.in               |   9 +
+ include/wlr/types/wlr_android_wlegl.h |  28 ++++
+ meson.build                           |   1 +
+ render/android/meson.build            |   2 +
+ render/android/wlegl.c                | 233 ++++++++++++++++++++++++++
+ render/gles2/renderer.c               |   5 +
+ render/gles2/texture.c                |   5 +
+ 9 files changed, 312 insertions(+)
+ create mode 100644 include/wlr/types/wlr_android_wlegl.h
+ create mode 100644 render/android/wlegl.c
+
+diff --git a/subprojects/wlroots-0.20.x/include/meson.build b/subprojects/wlroots-0.20.x/include/meson.build
+index 92d6177..4f8f3b1 100644
+--- a/subprojects/wlroots-0.20.x/include/meson.build
++++ b/subprojects/wlroots-0.20.x/include/meson.build
+@@ -14,6 +14,9 @@ endif
+ if not features.get('hwcomposer-backend')
+ 	exclude_files += 'backend/hwcomposer.h'
+ endif
++if not features.get('android-wlegl')
++	exclude_files += 'types/wlr_android_wlegl.h'
++endif
+ if not features.get('xwayland')
+ 	exclude_files += 'xwayland.h'
+ endif
+diff --git a/subprojects/wlroots-0.20.x/include/render/android.h b/subprojects/wlroots-0.20.x/include/render/android.h
+index a6d52df..d53683d 100644
+--- a/subprojects/wlroots-0.20.x/include/render/android.h
++++ b/subprojects/wlroots-0.20.x/include/render/android.h
+@@ -74,6 +74,32 @@ struct wlr_egl *android_egl_create(void);
+ EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
+ 	struct android_buffer *buffer);
+ 
++/**
++ * A buffer a client on libhybris' EGL drew into, which came through
++ * android_wlegl (see wlr_android_wlegl_init()): libhybris owns the Android
++ * buffer behind it.
++ */
++struct android_wlegl_buffer;
++
++/**
++ * The android_wlegl buffer a wlr_buffer is, or NULL if it is some other kind.
++ */
++struct android_wlegl_buffer *android_wlegl_buffer_from_buffer(
++	struct wlr_buffer *buffer);
++
++/**
++ * The buffer's format, as a DRM fourcc, as far as EGL tells: with alpha or
++ * without.
++ */
++uint32_t android_wlegl_buffer_get_format(struct android_wlegl_buffer *buffer);
++
++/**
++ * An EGL image of the buffer, to sample from, and whether only an external
++ * texture samples it; none once its client destroyed it.
++ */
++EGLImageKHR android_wlegl_buffer_create_image(struct wlr_egl *egl,
++	struct android_wlegl_buffer *buffer, bool *external_only);
++
+ /**
+  * A GLES2 renderer on Android's EGL, drawing into Android buffers.
+  */
+diff --git a/subprojects/wlroots-0.20.x/include/wlr/config.h.in b/subprojects/wlroots-0.20.x/include/wlr/config.h.in
+index bc39793..b1e27e7 100644
+--- a/subprojects/wlroots-0.20.x/include/wlr/config.h.in
++++ b/subprojects/wlroots-0.20.x/include/wlr/config.h.in
+@@ -57,6 +57,15 @@
+  */
+ #mesondefine WLR_HAS_UDMABUF_ALLOCATOR
+ 
++/**
++ * Whether clients on libhybris' EGL can share the Android buffers they draw
++ * into, through android_wlegl, is compile-time enabled. Equivalent to the
++ * pkg-config "have_android_wlegl" variable.
++ *
++ * Required for <wlr/types/wlr_android_wlegl.h>.
++ */
++#mesondefine WLR_HAS_ANDROID_WLEGL
++
+ /**
+  * Whether Xwayland support is compile-time enabled. Equivalent to the
+  * pkg-config "have_xwayland" variable.
+diff --git a/subprojects/wlroots-0.20.x/include/wlr/types/wlr_android_wlegl.h b/subprojects/wlroots-0.20.x/include/wlr/types/wlr_android_wlegl.h
+new file mode 100644
+index 0000000..b1bce4a
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/include/wlr/types/wlr_android_wlegl.h
+@@ -0,0 +1,28 @@
++/*
++ * This an unstable interface of wlroots. No guarantees are made regarding the
++ * future consistency of this API.
++ */
++#ifndef WLR_USE_UNSTABLE
++#error "Add -DWLR_USE_UNSTABLE to enable unstable wlroots features"
++#endif
++
++#ifndef WLR_TYPES_WLR_ANDROID_WLEGL_H
++#define WLR_TYPES_WLR_ANDROID_WLEGL_H
++
++#include <stdbool.h>
++#include <wayland-server-core.h>
++
++struct wlr_renderer;
++
++/**
++ * Lets clients on libhybris' EGL show what they draw with the GPU: binds the
++ * display to the renderer's EGL, Android's, which then offers clients the
++ * android_wlegl protocol to share the Android buffers they draw into, and
++ * the renderer samples those buffers as they are, with no copy.
++ *
++ * Fails, and does nothing, for a renderer on any other EGL.
++ */
++bool wlr_android_wlegl_init(struct wl_display *display,
++	struct wlr_renderer *renderer);
++
++#endif
+diff --git a/subprojects/wlroots-0.20.x/meson.build b/subprojects/wlroots-0.20.x/meson.build
+index dcc9148..4571859 100644
+--- a/subprojects/wlroots-0.20.x/meson.build
++++ b/subprojects/wlroots-0.20.x/meson.build
+@@ -76,6 +76,7 @@ features = {
+ 	'vulkan-renderer': false,
+ 	'gbm-allocator': false,
+ 	'udmabuf-allocator': false,
++	'android-wlegl': false,
+ 	'session': false,
+ 	'color-management': false,
+ }
+diff --git a/subprojects/wlroots-0.20.x/render/android/meson.build b/subprojects/wlroots-0.20.x/render/android/meson.build
+index 680c46f..2d90d7c 100644
+--- a/subprojects/wlroots-0.20.x/render/android/meson.build
++++ b/subprojects/wlroots-0.20.x/render/android/meson.build
+@@ -24,5 +24,7 @@ wlr_files += files(
+ 	'allocator.c',
+ 	'buffer.c',
+ 	'egl.c',
++	'wlegl.c',
+ )
+ internal_features += { 'android': true }
++features += { 'android-wlegl': true }
+diff --git a/subprojects/wlroots-0.20.x/render/android/wlegl.c b/subprojects/wlroots-0.20.x/render/android/wlegl.c
+new file mode 100644
+index 0000000..ae0ab87
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/render/android/wlegl.c
+@@ -0,0 +1,233 @@
++#include <drm_fourcc.h>
++#include <stdlib.h>
++#include <wayland-server-core.h>
++#include <wayland-server-protocol.h>
++#include <wlr/interfaces/wlr_buffer.h>
++#include <wlr/render/gles2.h>
++#include <wlr/types/wlr_android_wlegl.h>
++#include <wlr/util/log.h>
++
++#include "render/android.h"
++#include "render/egl.h"
++
++/*
++ * Clients on libhybris' EGL draw into Android buffers and share them through
++ * android_wlegl, which libhybris' EGL offers itself once a display is bound
++ * to it (EGL_WL_bind_wayland_display): it makes the wl_buffers, owns them,
++ * and makes EGL images of them, the way Mesa did with wl_drm. What is here is
++ * the wlroots side: a wlr_buffer for each of those wl_buffers, of which the
++ * GLES2 renderer makes an image to sample.
++ */
++
++// EGL_WL_bind_wayland_display, which not every eglext.h has.
++#ifndef EGL_WAYLAND_BUFFER_WL
++#define EGL_WAYLAND_BUFFER_WL 0x31D5
++#endif
++#ifndef EGL_TEXTURE_EXTERNAL_WL
++#define EGL_TEXTURE_EXTERNAL_WL 0x31DA
++#endif
++typedef EGLBoolean (EGLAPIENTRYP bind_display_func)(EGLDisplay display,
++	struct wl_display *wl_display);
++typedef EGLBoolean (EGLAPIENTRYP query_buffer_func)(EGLDisplay display,
++	struct wl_resource *buffer, EGLint attribute, EGLint *value);
++
++struct android_wlegl_buffer {
++	struct wlr_buffer base;
++	struct wl_resource *resource; // NULL once its client destroys it
++	EGLint texture_format;
++
++	struct wl_listener resource_destroy;
++	struct wl_listener release;
++};
++
++// The EGL display bound: libhybris offers android_wlegl for one at a time.
++static struct {
++	EGLDisplay display;
++	query_buffer_func query_buffer;
++} bound;
++
++static const struct wlr_buffer_impl buffer_impl;
++
++struct android_wlegl_buffer *android_wlegl_buffer_from_buffer(
++		struct wlr_buffer *buffer) {
++	if (buffer->impl != &buffer_impl) {
++		return NULL;
++	}
++	struct android_wlegl_buffer *wlegl = wl_container_of(buffer, wlegl, base);
++	return wlegl;
++}
++
++uint32_t android_wlegl_buffer_get_format(struct android_wlegl_buffer *buffer) {
++	// EGL tells whether the buffer has alpha, and not much more: that is
++	// all the renderer asks of the format of a buffer it only samples.
++	return buffer->texture_format == EGL_TEXTURE_RGB ?
++		DRM_FORMAT_XBGR8888 : DRM_FORMAT_ABGR8888;
++}
++
++EGLImageKHR android_wlegl_buffer_create_image(struct wlr_egl *egl,
++		struct android_wlegl_buffer *buffer, bool *external_only) {
++	if (buffer->resource == NULL) {
++		wlr_log(WLR_ERROR, "No EGL image of an android_wlegl buffer its "
++			"client destroyed");
++		return EGL_NO_IMAGE_KHR;
++	}
++	if (!egl->exts.KHR_image_base) {
++		wlr_log(WLR_ERROR, "EGL can't make images");
++		return EGL_NO_IMAGE_KHR;
++	}
++
++	// libhybris turns it into an image of the Android buffer behind it.
++	EGLImageKHR image = egl->procs.eglCreateImageKHR(egl->display,
++		EGL_NO_CONTEXT, EGL_WAYLAND_BUFFER_WL,
++		(EGLClientBuffer)buffer->resource, NULL);
++	if (image == EGL_NO_IMAGE_KHR) {
++		wlr_log(WLR_ERROR, "Failed to make an EGL image of an "
++			"android_wlegl buffer: 0x%x", eglGetError());
++	}
++	// What libhybris calls neither RGB nor RGBA, YUV say, only an external
++	// texture samples.
++	*external_only = buffer->texture_format == EGL_TEXTURE_EXTERNAL_WL;
++	return image;
++}
++
++static void buffer_destroy(struct wlr_buffer *wlr_buffer) {
++	struct android_wlegl_buffer *buffer =
++		android_wlegl_buffer_from_buffer(wlr_buffer);
++	wl_list_remove(&buffer->release.link);
++
++	// Destroys what renderers made of it, its EGL images among them, first.
++	wlr_buffer_finish(wlr_buffer);
++
++	if (buffer->resource != NULL) {
++		wl_list_remove(&buffer->resource_destroy.link);
++	}
++	free(buffer);
++}
++
++static const struct wlr_buffer_impl buffer_impl = {
++	.destroy = buffer_destroy,
++};
++
++static void handle_resource_destroy(struct wl_listener *listener, void *data) {
++	struct android_wlegl_buffer *buffer =
++		wl_container_of(listener, buffer, resource_destroy);
++	// Before libhybris lets go of the Android buffer: an EGL image of it
++	// holds a reference to it of its own.
++	wl_list_remove(&buffer->resource_destroy.link);
++	buffer->resource = NULL;
++	wlr_buffer_drop(&buffer->base);
++}
++
++static void handle_release(struct wl_listener *listener, void *data) {
++	struct android_wlegl_buffer *buffer =
++		wl_container_of(listener, buffer, release);
++	if (buffer->resource != NULL) {
++		wl_buffer_send_release(buffer->resource);
++	}
++}
++
++static bool query_buffer(struct wl_resource *resource, EGLint attribute,
++		EGLint *value) {
++	return bound.query_buffer(bound.display, resource, attribute, value);
++}
++
++/*
++ * libhybris' eglQueryWaylandBufferWL takes any wl_buffer's user data for its
++ * own buffer, so only its buffers may go there. Its buffer begins with the
++ * resource it is the user data of (struct server_wlegl_buffer); the buffers
++ * of wlroots' kinds begin with a struct wlr_buffer, whose first field points
++ * to their implementation, never to a resource.
++ */
++static bool is_hybris_buffer(struct wl_resource *resource) {
++	struct wl_resource **first = wl_resource_get_user_data(resource);
++	return first != NULL && *first == resource;
++}
++
++static bool resource_is_instance(struct wl_resource *resource) {
++	EGLint format;
++	return is_hybris_buffer(resource) &&
++		query_buffer(resource, EGL_TEXTURE_FORMAT, &format);
++}
++
++static struct wlr_buffer *buffer_from_resource(struct wl_resource *resource) {
++	// One wlr_buffer for each wl_buffer, found again by its listener: the
++	// resource's user data is libhybris'.
++	struct wl_listener *listener =
++		wl_resource_get_destroy_listener(resource, handle_resource_destroy);
++	if (listener != NULL) {
++		struct android_wlegl_buffer *buffer =
++			wl_container_of(listener, buffer, resource_destroy);
++		return &buffer->base;
++	}
++
++	EGLint width, height, format;
++	if (!query_buffer(resource, EGL_WIDTH, &width) ||
++			!query_buffer(resource, EGL_HEIGHT, &height) ||
++			!query_buffer(resource, EGL_TEXTURE_FORMAT, &format)) {
++		wlr_log(WLR_ERROR, "EGL can't tell an android_wlegl buffer's size "
++			"or format");
++		return NULL;
++	}
++
++	struct android_wlegl_buffer *buffer = calloc(1, sizeof(*buffer));
++	if (buffer == NULL) {
++		wlr_log_errno(WLR_ERROR, "Allocation failed");
++		return NULL;
++	}
++	wlr_buffer_init(&buffer->base, &buffer_impl, width, height);
++	buffer->resource = resource;
++	buffer->texture_format = format;
++
++	buffer->resource_destroy.notify = handle_resource_destroy;
++	wl_resource_add_destroy_listener(resource, &buffer->resource_destroy);
++	buffer->release.notify = handle_release;
++	wl_signal_add(&buffer->base.events.release, &buffer->release);
++
++	return &buffer->base;
++}
++
++static const struct wlr_buffer_resource_interface resource_interface = {
++	.name = "android_wlegl",
++	.is_instance = resource_is_instance,
++	.from_resource = buffer_from_resource,
++};
++
++bool wlr_android_wlegl_init(struct wl_display *display,
++		struct wlr_renderer *renderer) {
++	if (!wlr_renderer_is_gles2(renderer)) {
++		wlr_log(WLR_INFO, "No android_wlegl: the renderer is not GLES2");
++		return false;
++	}
++	struct wlr_egl *egl = wlr_gles2_renderer_get_egl(renderer);
++	if (!egl->exts.ANDROID_image_native_buffer) {
++		wlr_log(WLR_INFO, "No android_wlegl: the renderer is not on "
++			"Android's EGL");
++		return false;
++	}
++	if (bound.display != EGL_NO_DISPLAY) {
++		wlr_log(WLR_ERROR, "No android_wlegl: a display is bound already");
++		return false;
++	}
++
++	bind_display_func bind_display =
++		(bind_display_func)eglGetProcAddress("eglBindWaylandDisplayWL");
++	query_buffer_func query =
++		(query_buffer_func)eglGetProcAddress("eglQueryWaylandBufferWL");
++	if (bind_display == NULL || query == NULL) {
++		wlr_log(WLR_ERROR, "No android_wlegl: libhybris' EGL was built "
++			"without Wayland");
++		return false;
++	}
++	if (!bind_display(egl->display, display)) {
++		wlr_log(WLR_ERROR, "No android_wlegl: binding the display failed: "
++			"0x%x", eglGetError());
++		return false;
++	}
++
++	bound.display = egl->display;
++	bound.query_buffer = query;
++	wlr_buffer_register_resource_interface(&resource_interface);
++	wlr_log(WLR_INFO, "Clients on libhybris' EGL share Android buffers "
++		"through android_wlegl");
++	return true;
++}
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/renderer.c b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+index 2d3aaec..9ecc708 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/renderer.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+@@ -143,6 +143,8 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
+ 	struct wlr_dmabuf_attributes dmabuf = {0};
+ #if HAVE_ANDROID
+ 	struct android_buffer *android = android_buffer_from_buffer(wlr_buffer);
++	struct android_wlegl_buffer *wlegl =
++		android_wlegl_buffer_from_buffer(wlr_buffer);
+ #endif
+ 	if (wlr_buffer_get_dmabuf(wlr_buffer, &dmabuf)) {
+ 		buffer->image = wlr_egl_create_image_from_dmabuf(renderer->egl,
+@@ -150,6 +152,9 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
+ #if HAVE_ANDROID
+ 	} else if (android != NULL) {
+ 		buffer->image = android_egl_create_image(renderer->egl, android);
++	} else if (wlegl != NULL) {
++		buffer->image = android_wlegl_buffer_create_image(renderer->egl,
++			wlegl, &buffer->external_only);
+ #endif
+ 	} else {
+ 		goto error_buffer;
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+index 811ca4d..ffe08ed 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+@@ -450,6 +450,7 @@ struct wlr_texture *gles2_texture_from_buffer(struct wlr_renderer *wlr_renderer,
+ 	struct wlr_dmabuf_attributes dmabuf;
+ #if HAVE_ANDROID
+ 	struct android_buffer *android = android_buffer_from_buffer(buffer);
++	struct android_wlegl_buffer *wlegl = android_wlegl_buffer_from_buffer(buffer);
+ #endif
+ 	if (wlr_buffer_get_dmabuf(buffer, &dmabuf)) {
+ 		return gles2_texture_from_image_buffer(renderer, buffer,
+@@ -458,6 +459,10 @@ struct wlr_texture *gles2_texture_from_buffer(struct wlr_renderer *wlr_renderer,
+ 	} else if (android != NULL) {
+ 		return gles2_texture_from_image_buffer(renderer, buffer,
+ 			buffer->width, buffer->height, android_buffer_get_format(android));
++	} else if (wlegl != NULL) {
++		return gles2_texture_from_image_buffer(renderer, buffer,
++			buffer->width, buffer->height,
++			android_wlegl_buffer_get_format(wlegl));
+ #endif
+ 	} else if (wlr_buffer_begin_data_ptr_access(buffer,
+ 			WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride)) {
+-- 
+2.56.1
+

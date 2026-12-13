@@ -16,6 +16,10 @@
 # - 0011, to phoc itself: a keyboard with Back gives the seat a keyboard, for
 #   the touch keys below the screen: apps get Back from the start of the
 #   session, not once squeekboard's virtual keyboard comes.
+# - 0012-0013: clients on libhybris' EGL draw on the GPU: wlroots binds
+#   the display to Android's EGL, whose libhybris offers android_wlegl, and
+#   samples the Android buffers clients share through it, and phoc, 0013,
+#   asks for it.
 # It runs on libhybris' EGL and GLES, Android's, while its clients keep
 # Mesa's: the binary finds them through its RUNPATH, so nothing in the
 # environment passes them on to what phoc starts. Its wlroots renders with
@@ -35,7 +39,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=5
+pkgrel=6
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -98,6 +102,8 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0009-render-gles2-stop-checking-for-EXT_read_format_bgra.patch
 	0010-render-gles2-read-BGRA-as-RGBA-where-the-driver-cann.patch
 	0011-seat-a-keyboard-with-Back-gives-the-seat-a-keyboard.patch
+	0012-render-android-buffers-of-clients-on-libhybris-EGL-t.patch
+	0013-server-clients-on-libhybris-EGL-share-their-Android-.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -170,5 +176,7 @@ fbc7f15aa3885b0cdec18fe3f2dcea13239d722abf4a61d6532d8eaccc3c4dc2b2e3feb3f1fc7bce
 342d4c39b72ba78a0f908d17251d8af16853581513c96368192c7eef03d3127ca66c978e1e26844e470a5e032729cda0b0397c73b512118f56072a5a619d8ac5  0009-render-gles2-stop-checking-for-EXT_read_format_bgra.patch
 36d3466c796fd5a2276f099a32d678aafa90d46acdd15576c37ffd0c178d12756cd157ce48c02cb779f02c42f44ad08d632d14e7f1fd8041d27db36018888158  0010-render-gles2-read-BGRA-as-RGBA-where-the-driver-cann.patch
 037d570cb35ba3e61b17c617666271a2d2bcbc0ccc2c4f595ea4c6ec92e6ad99cc99278b046bface65955afa24c4174fbe6ae942cd2b63aa423712efe6cc648c  0011-seat-a-keyboard-with-Back-gives-the-seat-a-keyboard.patch
+7e47792ff3da28e9ff8869a9bdaa3620dbd31a5f6bed51fff88ce55953df28681a22157e498f5d2d443db051c7a8f03d69ee1c915ff4d498110e3c5389b2c0ea  0012-render-android-buffers-of-clients-on-libhybris-EGL-t.patch
+e169dfca1447508fd8d269383f727c80b2d19a006db5fc295a9388b029eea745744303e160349a26d6c988c65755d48165ed65cfb122c4163098324b4b4bac5e  0013-server-clients-on-libhybris-EGL-share-their-Android-.patch
 10a363fb76fb13b405a35ca52a91bab96d54d4dd6667aa02a19cf7f9e66f3c9954bca549de2e225dfd371cf99f73f589c3fcd78c004f3dabd25a56a19227ad73  phoc.sh
 "
