@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use crate::rds::RdsInfo;
@@ -50,7 +50,6 @@ pub enum Event {
 pub struct Worker {
     tx: Option<mpsc::Sender<Command>>,
     cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Worker {
@@ -58,11 +57,11 @@ impl Worker {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let mut run = Run { tuner, emit: Box::new(emit), cancel: cancel.clone(), signal: None };
-        let thread = thread::Builder::new()
+        thread::Builder::new()
             .name("tuner".into())
             .spawn(move || run.serve(rx))
             .expect("a thread for the tuner");
-        Worker { tx: Some(tx), cancel, thread: Some(thread) }
+        Worker { tx: Some(tx), cancel }
     }
 
     pub fn send(&self, command: Command) {
@@ -85,13 +84,14 @@ impl Worker {
     }
 }
 
+/// The thread is let go, not waited for: it closes the tuner and ends once
+/// what it is in is done, and a seek in the driver may take seconds, which
+/// the window dropping the worker must not wait. A process that ends
+/// first closes the device, and the driver turns the chip off then.
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
         self.tx = None;
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -253,6 +253,18 @@ mod tests {
     use crate::region::Region;
     use crate::fake::{units as khz, ps_groups, tuner_on};
     use std::sync::mpsc::Receiver;
+
+    #[test]
+    fn dropping_it_does_not_wait_for_the_tuner() {
+        let (w, _rx, air) = worker_on(&[95_000]);
+        w.send(Command::PowerUp { band: Region::World.band(), khz: 95_000 });
+        // the tuner busy, as in a seek the driver takes seconds over
+        let held = air.lock().unwrap();
+        let t = std::time::Instant::now();
+        drop(w);
+        assert!(t.elapsed() < Duration::from_millis(100));
+        drop(held);
+    }
 
     fn worker_on(stations: &[u32]) -> (Worker, Receiver<Event>, Arc<std::sync::Mutex<crate::fake::Air>>) {
         let (tuner, air) = tuner_on(stations);
