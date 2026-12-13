@@ -131,6 +131,12 @@ impl StationStore {
         if favorite {
             self.ensure(khz)?;
             self.db.execute("UPDATE stations SET favorite = 1 WHERE frequency = ?1", [khz])?;
+            // one star a station: off its other frequencies
+            self.db.execute(
+                "UPDATE stations SET favorite = 0
+                 WHERE frequency <> ?1 AND pi <> 0 AND pi = (SELECT pi FROM stations WHERE frequency = ?1)",
+                [khz],
+            )?;
         } else {
             self.db.execute(
                 &format!("UPDATE stations SET favorite = 0, name = '' WHERE {SAME_STATION}"),
@@ -159,27 +165,42 @@ impl StationStore {
         }
         if let Some(pi) = rds.pi {
             self.db.execute("UPDATE stations SET pi = ?2 WHERE frequency = ?1", params![khz, pi])?;
+            // starred before it said who it is, and starred already on
+            // another of its frequencies: one star a station, the first
+            self.db.execute(
+                "UPDATE stations SET favorite = 0
+                 WHERE frequency = ?1 AND favorite
+                   AND EXISTS (SELECT 1 FROM stations WHERE frequency <> ?1 AND favorite AND pi = ?2)",
+                params![khz, pi],
+            )?;
         }
         Ok(())
     }
 
     /// The tuner went over to the station's alternative frequency: the new
-    /// one is the same station, before its own RDS says so
+    /// one is the same station, before its own RDS says so, with its name.
+    /// What was known there of another station is not this one's: its
+    /// name, text and star go; the station's own star stays, by its PI.
     pub fn moved(&self, from: u32, to: u32) -> Result<()> {
         self.ensure(to)?;
         self.db.execute(
             "UPDATE stations SET
-                 pi = (SELECT pi FROM stations WHERE frequency = ?1),
-                 ps = (SELECT ps FROM stations WHERE frequency = ?1)
-             WHERE frequency = ?2 AND EXISTS (SELECT 1 FROM stations WHERE frequency = ?1 AND pi <> 0)",
+                 name = CASE WHEN stations.pi = s.pi THEN stations.name ELSE s.name END,
+                 rt = CASE WHEN stations.pi = s.pi THEN stations.rt ELSE '' END,
+                 favorite = CASE WHEN stations.pi = s.pi THEN stations.favorite ELSE 0 END,
+                 pi = s.pi,
+                 ps = s.ps
+             FROM (SELECT pi, ps, name FROM stations WHERE frequency = ?1 AND pi <> 0) AS s
+             WHERE stations.frequency = ?2",
             [from, to],
         )?;
         Ok(())
     }
 
-    /// Before a scan: what an earlier one found goes, the favorites stay
+    /// Before a scan: what an earlier one found goes; the favorites, and
+    /// the stations the user named, stay
     pub fn clear_found(&self) -> Result<()> {
-        self.db.execute("DELETE FROM stations WHERE NOT favorite", [])?;
+        self.db.execute("DELETE FROM stations WHERE NOT favorite AND name = ''", [])?;
         Ok(())
     }
 
@@ -299,6 +320,66 @@ mod tests {
         // from a frequency with no identity: nothing to take
         s.moved(90_000, 91_000).unwrap();
         assert_eq!(s.station(91_000).unwrap().unwrap().pi, None);
+    }
+
+    #[test]
+    fn moving_over_another_station_takes_its_place() {
+        let s = StationStore::open_in_memory().unwrap();
+        // another station once known on 98.3, named and starred
+        s.update_rds(98_300, &rds(Some(0x5555), "TALK", "Talk show")).unwrap();
+        s.rename(98_300, "Talk").unwrap();
+        s.set_favorite(98_300, true).unwrap();
+        s.update_rds(102_000, &rds(Some(0x7201), "RADIO 1", "")).unwrap();
+        s.rename(102_000, "My FM").unwrap();
+        s.set_favorite(102_000, true).unwrap();
+
+        s.moved(102_000, 98_300).unwrap();
+        let st = s.station(98_300).unwrap().unwrap();
+        assert_eq!((st.pi, st.title(), st.rt.as_str(), st.favorite), (Some(0x7201), "My FM", "", false));
+        // the station's own star, by its PI
+        assert!(st.starred);
+        assert_eq!(s.favorites().unwrap().iter().map(|f| f.khz).collect::<Vec<_>>(), [102_000]);
+    }
+
+    #[test]
+    fn moving_onto_its_own_frequency_keeps_what_is_there() {
+        let s = StationStore::open_in_memory().unwrap();
+        s.update_rds(102_000, &rds(Some(0x7201), "RADIO 1", "")).unwrap();
+        s.update_rds(98_300, &rds(Some(0x7201), "RADIO 1", "News")).unwrap();
+        s.rename(98_300, "Mine").unwrap();
+        s.set_favorite(98_300, true).unwrap();
+        s.moved(102_000, 98_300).unwrap();
+        let st = s.station(98_300).unwrap().unwrap();
+        assert_eq!((st.title(), st.rt.as_str(), st.favorite), ("Mine", "News", true));
+    }
+
+    #[test]
+    fn a_station_has_one_star() {
+        let s = StationStore::open_in_memory().unwrap();
+        s.update_rds(102_000, &rds(Some(0x7201), "RADIO 1", "")).unwrap();
+        s.set_favorite(102_000, true).unwrap();
+        // starred on a frequency before its RDS said it is the same station
+        s.add_found(98_300).unwrap();
+        s.set_favorite(98_300, true).unwrap();
+        s.update_rds(98_300, &rds(Some(0x7201), "RADIO 1", "")).unwrap();
+        assert_eq!(s.favorites().unwrap().iter().map(|f| f.khz).collect::<Vec<_>>(), [102_000]);
+        assert!(s.is_favorite(98_300).unwrap());
+
+        // starred where it is known to be the station: the star moves there
+        s.update_rds(104_000, &rds(Some(0x7201), "RADIO 1", "")).unwrap();
+        s.set_favorite(104_000, true).unwrap();
+        assert_eq!(s.favorites().unwrap().iter().map(|f| f.khz).collect::<Vec<_>>(), [104_000]);
+    }
+
+    #[test]
+    fn a_scan_keeps_the_names_given() {
+        let s = StationStore::open_in_memory().unwrap();
+        s.add_found(90_000).unwrap();
+        s.add_found(95_000).unwrap();
+        s.rename(95_000, "Mine").unwrap();
+        s.clear_found().unwrap();
+        let left: Vec<u32> = s.stations().unwrap().iter().map(|st| st.khz).collect();
+        assert_eq!(left, [95_000]);
     }
 
     #[test]
