@@ -18,7 +18,7 @@ maintainer="team/phosh <newbyte@postmarketos.org>"
 pkgname=feedbackd
 _pkgver=0.8.11
 pkgver=9999.$_pkgver
-pkgrel=1
+pkgrel=2
 pkgdesc="Daemon to provide haptic, LED, and audio feedback triggered by application events"
 url="https://gitlab.freedesktop.org/feedbackd/feedbackd"
 arch="armv7"
@@ -88,6 +88,6 @@ _media_roles() {
 sha512sums="
 4a1c6e5dd19fa49877c36b22d50d3aebdbb0392b254c1bbea4e052fcf689317ccf59e1c0226169edd8a02d54a9e8828d1496d515a7b5e3b3c1e0d136e76ad6ce  feedbackd-0.8.11.tar.xz
 9ce55c07ce799a8e2e46478daae36d6ca16a2a9cb1c0950600f1e23cd6c51db0aa76b30de0b1ea7e568807e4dd94dc202283c6ab999a80afd1376daef90c82d4  0001-fbd-feedback-led-Start-from-no-color-and-only-stop-w.patch
-c6fd8b1c759aa8a7538880a1f826f62ea65a3c18e13da15324f3d5ec6d75e27058a498954c2d8c5056e158ea93265efb980871b4841ab03a4369d7d5b26b6f87  0002-Add-an-LED-backend-for-Android-s-light-HAL.patch
-2af6964107c279925d34be996f8769cb18c990d24853e5fce16e989f013a4453a6f87e44adeb0d94929bc2800a558c7f7868e81f976063d4abfeffcf210a60f3  0003-fbd-feedback-manager-End-a-vanished-client-s-events-.patch
+48e892ac2b30cfd91c6c01e3d6617bac6a0ffa1cf16dba562355e78f868c976bab67f80161c4538e4c78894ccd22d124575beb5db1674c781e7f7f48510e8e22  0002-Add-an-LED-backend-for-Android-s-light-HAL.patch
+22fdb2259cfe274f19a6fd0b196a48e20ff31e66bdada82d077e45a23d47a1e603a06579cd444e3083b093e80aacae137d7cb7a9c2464506ba797194a52485f6  0003-fbd-feedback-manager-End-a-vanished-client-s-events-.patch
 "

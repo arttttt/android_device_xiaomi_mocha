@@ -1,4 +1,4 @@
-From b3ef10dbafa095726aceed339ab60d1361659913 Mon Sep 17 00:00:00 2001
+From b16cc33978a9f082ebdc8eec01c30aa1ab2d3a58 Mon Sep 17 00:00:00 2001
 From: arttttt <artem-bambalov@yandex.ru>
 Date: Sun, 13 Dec 2026 22:27:46 +0200
 Subject: [PATCH 2/3] Add an LED backend for Android's light HAL
@@ -12,16 +12,23 @@ instead of looking for LEDs in sysfs.
 
 The HAL is looked for, watched and asked for its lights on the main
 loop. The setLight calls go out one at a time from a thread of their
-own, so they reach the HAL in the order they are made, and each answer
-comes back to the main loop, which then sends the light last asked for
-if the HAL is not known to show it. A call that is not answered may or
-may not have been taken: it is made again, at a growing interval. A HAL
-that is missing, or dies and comes back, is found again through the
-service manager's notifications and gets the light again; one that only
-lost its service manager is kept. Nothing is sent before a feedback
-asks for the light, so a daemon whose session never gets events leaves
-the light alone. As the daemon exits, the light it may have lit is put
-out by a last call, queued after any still under way and waited for.
+own, started with the first light, so they reach the HAL in the order
+they are made, and each answer comes back to the main loop, which then
+sends the light last asked for if the HAL is not known to show it. A
+call that is not answered may or may not have been taken: it is made
+again, at a growing interval.
+
+A HAL that is missing, or dies and comes back, is found again through
+the service manager's notifications and gets the light again, once the
+call the dead one was sent, if any, has let go of its client: libgbinder
+forgets a remote object by its handle as it frees it, and the next HAL
+may have been given the same one. A HAL that only lost its service
+manager is kept.
+
+Nothing is sent before a feedback asks for the light, so a daemon whose
+session never gets events leaves the light alone. As the daemon exits,
+the light it may have lit is put out by a last call, queued after any
+still under way and waited for.
 
 The light HAL's states, calls, and what was asked of the HAL and is
 known shown, come from the mocha-light-hal subproject (MIT), which the
@@ -30,9 +37,9 @@ device's other programs setting lights use too.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  meson.options        |   3 +
- src/fbd-droid-leds.c | 580 +++++++++++++++++++++++++++++++++++++++++++
+ src/fbd-droid-leds.c | 614 +++++++++++++++++++++++++++++++++++++++++++
  src/meson.build      |  13 +-
- 3 files changed, 595 insertions(+), 1 deletion(-)
+ 3 files changed, 629 insertions(+), 1 deletion(-)
  create mode 100644 src/fbd-droid-leds.c
 
 diff --git a/meson.options b/meson.options
@@ -48,10 +55,10 @@ index 6fe9ec9..3876ac8 100644
 +       description: 'Drive the LED through Android\'s light HAL over hwbinder (Halium) instead of sysfs')
 diff --git a/src/fbd-droid-leds.c b/src/fbd-droid-leds.c
 new file mode 100644
-index 0000000..af3b299
+index 0000000..80b67be
 --- /dev/null
 +++ b/src/fbd-droid-leds.c
-@@ -0,0 +1,580 @@
+@@ -0,0 +1,614 @@
 +/*
 + * Copyright (C) 2026 arttttt
 + * SPDX-License-Identifier: GPL-3.0-or-later
@@ -67,9 +74,10 @@ index 0000000..af3b299
 + * one at a time from a thread of their own, in the order they are made, and
 + * each one's answer comes back to the main loop: the light last asked for
 + * is then sent, if the HAL is not known to show it (light-sync.h). A call
-+ * not answered is made again, at a growing interval. As feedbackd goes, the
-+ * light it may have lit is put out by a last call, made after all those
-+ * before it, and waited for.
++ * not answered is made again, at a growing interval. A HAL that dies is
++ * looked for again once the call it was sent, if any, is answered. As
++ * feedbackd goes, the light it may have lit is put out by a last call, made
++ * after all those before it, and waited for.
 + *
 + * Nothing is sent before a feedback asks for the light, so a feedbackd
 + * whose session has no events, a greeter's, never touches it. A HAL that
@@ -131,6 +139,8 @@ index 0000000..af3b299
 +static void connect_hal (FbdDevLeds *self);
 +
 +static void send_wanted (FbdDevLeds *self);
++
++static void lookup (FbdDevLeds *self);
 +
 +
 +static gboolean
@@ -216,6 +226,30 @@ index 0000000..af3b299
 +}
 +
 +
++/*
++ * The writer, started for the first light asked for: an exclusive pool, so
++ * its one thread runs from here on and no push has one to start, or fails
++ * to. Without it, the light is tried again later.
++ */
++static gboolean
++start_writer (FbdDevLeds *self)
++{
++  g_autoptr (GError) err = NULL;
++
++  if (self->writer)
++    return TRUE;
++
++  self->writer = g_thread_pool_new (write_light, NULL, 1, TRUE, &err);
++  if (!self->writer) {
++    g_warning ("%s: no thread for setLight: %s", LIGHT_HAL_FQNAME,
++               err ? err->message : "unknown error");
++    retry_later (self);
++    return FALSE;
++  }
++  return TRUE;
++}
++
++
 +static gboolean
 +on_written (gpointer user_data)
 +{
@@ -235,14 +269,18 @@ index 0000000..af3b299
 +      break;
 +    case LIGHT_SYNC_UNKNOWN:
 +    default:
-+      g_warning ("%s: no answer to the notification light %08x (transport %d), sent again later",
++      g_warning ("%s: no answer to the notification light %08x (transport %d)",
 +                 LIGHT_HAL_FQNAME, write->state.color, write->status);
-+      retry_later (self);
++      /* The same light again later; another, asked for meanwhile, now */
++      if (light_state_equal (&write->state, &self->light.wanted))
++        retry_later (self);
 +      break;
 +    }
 +  }
 +
 +  write_free (write);
++  /* With the last HAL's client let go of, the next one may be looked for */
++  lookup (self);
 +  send_wanted (self);
 +  return G_SOURCE_REMOVE;
 +}
@@ -258,6 +296,8 @@ index 0000000..af3b299
 +  if (!light_sync_due (&self->light))
 +    return;
 +
++  if (!start_writer (self))
++    return;
 +  write = write_new (self->client, &self->light.wanted);
 +  if (!write) {
 +    retry_later (self);
@@ -269,6 +309,7 @@ index 0000000..af3b299
 +  write->done = g_idle_source_new ();
 +  g_source_set_callback (write->done, on_written, self, NULL);
 +  self->writing = write;
++  /* Its thread runs already: a push to an exclusive pool starts none */
 +  g_thread_pool_push (self->writer, write, NULL);
 +}
 +
@@ -337,9 +378,6 @@ index 0000000..af3b299
 +}
 +
 +
-+static void lookup (FbdDevLeds *self);
-+
-+
 +static gboolean
 +on_died_idle (gpointer user_data)
 +{
@@ -398,12 +436,16 @@ index 0000000..af3b299
 +}
 +
 +
++/*
++ * One lookup at a time, and only with no HAL held: a dead one is let go of
++ * first, and a setLight still out holds the last HAL's client until it is
++ * answered. libgbinder forgets a remote object by its handle as it frees
++ * it, and the next HAL may have been given the same handle.
++ */
 +static void
 +lookup (FbdDevLeds *self)
 +{
-+  if (!self->sm || self->lookup_id)
-+    return;
-+  if (self->remote && !gbinder_remote_object_is_dead (self->remote))
++  if (!self->sm || self->lookup_id || self->remote || self->writing)
 +    return;
 +
 +  self->lookup_id = gbinder_servicemanager_get_service (self->sm, LIGHT_HAL_FQNAME,
@@ -488,6 +530,7 @@ index 0000000..af3b299
 +
 +  if (!self->client || gbinder_remote_object_is_dead (self->remote))
 +    return NULL;
++  /* One under way is this HAL's: the next is looked for only after it */
 +  if (!self->writing && !light_sync_may_be_lit (&self->light))
 +    return NULL;
 +
@@ -550,8 +593,6 @@ index 0000000..af3b299
 +fbd_dev_leds_init (FbdDevLeds *self)
 +{
 +  light_sync_init (&self->light);
-+  /* Not exclusive, it cannot fail */
-+  self->writer = g_thread_pool_new (write_light, NULL, 1, FALSE, NULL);
 +}
 +
 +/**

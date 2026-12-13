@@ -1,4 +1,4 @@
-From 8a3d8bf402d80be29893415af68e4beaa74b93ad Mon Sep 17 00:00:00 2001
+From a69595d175e7f75cfe9ed55c1266f8e34b5413d4 Mon Sep 17 00:00:00 2001
 From: arttttt <artem-bambalov@yandex.ru>
 Date: Sun, 13 Dec 2026 23:48:35 +0200
 Subject: [PATCH 3/3] fbd-feedback-manager: End a vanished client's events by
