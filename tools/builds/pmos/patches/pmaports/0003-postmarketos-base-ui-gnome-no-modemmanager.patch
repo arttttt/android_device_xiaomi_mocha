@@ -1,0 +1,85 @@
+From 856f35ededc014a72ee8d5910f5f1b68665eac3d Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 19:05:39 +0200
+Subject: [PATCH 2/2] main/postmarketos-base-ui-gnome: no ModemManager on a
+ tablet without a modem
+
+ModemManager came with every GNOME-based UI and was started twice on
+each boot. NetworkManager's WWAN plugin pings it over D-Bus and so has
+dbus-daemon activate it, and OpenRC starts it as well. The second one
+cannot take org.freedesktop.ModemManager1, exits, and is respawned until
+supervise-daemon gives up and marks the service failed. Activated this
+early, ModemManager also has dbus-daemon start polkitd ahead of OpenRC's
+polkit service, which fails the same way.
+
+Taking it out of the runlevel is not enough. Off systemd, NetworkManager
+pings again as soon as the name is lost, and every 120 seconds after an
+error, unless the error says no such service exists. That holds only
+when ModemManager is not installed at all.
+
+Nothing else on the image needs the daemon: libmm-glib users run
+without it, and Calls is no longer recommended.
+
+The package is upstream's 14-r3, the one the binary repository has,
+which already depends on nura-artwork-wallpapers in place of
+postmarketos-artwork-wallpapers. A pkgrel above upstream's lost to it
+the day it was bumped, so the version is 9999.14, as with the other
+packages forked for this tablet; it has to be brought up to date by
+hand when upstream changes it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ main/postmarketos-base-ui-gnome/APKBUILD               | 10 +++++-----
+ .../postmarketos-base-ui-gnome-openrc.post-install     |  1 -
+ 2 files changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/main/postmarketos-base-ui-gnome/APKBUILD b/main/postmarketos-base-ui-gnome/APKBUILD
+index fd505f4..0579f32 100644
+--- a/main/postmarketos-base-ui-gnome/APKBUILD
++++ b/main/postmarketos-base-ui-gnome/APKBUILD
+@@ -1,9 +1,11 @@
++# Upstream's 14-r3 without ModemManager: the Mi Pad has no modem. The
++# 9999. prefix keeps apk from taking upstream's package in its place.
+ # Co-Maintainer: Pablo Correa Gomez <pabloyoyoista@postmarketos.org>
+ # Co-Maintainer: Achill Gilgenast <achill@achill.org>
+ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
+ pkgname=postmarketos-base-ui-gnome
+-pkgver=14
+-pkgrel=2
++pkgver=9999.14
++pkgrel=0
+ pkgdesc="Meta package for shared configuration for GNOME-based UIs"
+ url="https://postmarketos.org"
+ arch="noarch"
+@@ -17,9 +19,8 @@ depends="
+ 	gnome-keyring
+ 	gst-thumbnailers
+ 	iio-sensor-proxy
+-	modemmanager
+ 	polkit-elogind
+-	postmarketos-artwork-wallpapers
++	nura-artwork-wallpapers
+ 	postmarketos-base-ui
+ 	postmarketos-base-ui-audio
+ 	postmarketos-base-ui-networkmanager
+@@ -98,7 +99,6 @@ openrc() {
+ 		elogind
+ 		elogind-openrc
+ 		iio-sensor-proxy-openrc
+-		modemmanager-openrc
+ 		networkmanager-openrc
+ 		openrc
+ 	"
+diff --git a/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install b/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install
+index 6e0749c..f595f6d 100644
+--- a/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install
++++ b/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install
+@@ -5,5 +5,4 @@ rc-update add bluetooth default
+ rc-update add cupsd default || true
+ rc-update add elogind default
+ rc-update add iio-sensor-proxy default
+-rc-update add modemmanager default
+ rc-update add networkmanager default
+-- 
+2.56.1
+

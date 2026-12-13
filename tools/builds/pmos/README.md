@@ -127,6 +127,12 @@ never with abuild in `aports/`.
   PulseAudio's port switching, so the sound stayed on whichever port it
   started on, headphones in or out. pmbootstrap reads the list from this
   tree, so no package is rebuilt.
+- The patch to `postmarketos-base-ui-gnome` takes ModemManager and its
+  OpenRC service out of the GNOME UIs' dependencies. Turning it off would
+  not do: while it is installed, NetworkManager has D-Bus start it again,
+  every two minutes if it fails. The package is upstream's 14-r3 under
+  `9999.14`; a higher `pkgrel` lost to upstream's the day it was bumped.
+  It follows upstream by hand.
 
 ## Versions
 
@@ -187,7 +193,7 @@ Sound and network:
 | PulseAudio | 17.0 | 17.0 | |
 | NetworkManager | 1.58.1 | 1.58.1 | |
 
-Not installed yet: BlueZ 5.88, ModemManager 1.24.2, Phrog 0.53.0 with
+Not installed yet: BlueZ 5.88, Phrog 0.53.0 with
 greetd 0.10.3, Stevia 0.59.0.
 
 ## Building
