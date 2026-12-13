@@ -6,6 +6,7 @@
 
 mod diff;
 mod main_page;
+mod station_grid;
 mod stations_page;
 
 use std::cell::{Cell, RefCell};

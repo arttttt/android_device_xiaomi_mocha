@@ -1,7 +1,8 @@
 //! The radio's page, laid out as the Android app's main screen: "FM", the
 //! frequency big, the station's name and radio text, five buttons (seek
 //! down, a step down, the star, a step up, seek up), play and stop, and the
-//! favorites below. Without headphones, the radio has no antenna: the page
+//! favorites below, and the stations found below them, a tap away each.
+//! Without headphones, the radio has no antenna: the page
 //! asks for them instead.
 
 use std::cell::RefCell;
@@ -12,6 +13,7 @@ use fm_core::format_mhz;
 use fm_core::stations::Station;
 use gtk::gio;
 
+use super::station_grid::StationGrid;
 use crate::radio::{Change, Power, Radio, State};
 
 pub struct MainPage {
@@ -32,6 +34,7 @@ struct Widgets {
     no_favorites: gtk::Label,
     /// The favorites as the grid shows them, in its order
     shown: RefCell<Vec<CardView>>,
+    stations: Rc<StationGrid>,
 }
 
 /// What a favorite's card shows
@@ -156,6 +159,9 @@ impl MainPage {
         favorites_box.append(&favorites);
         favorites_box.append(&no_favorites);
         content.append(&favorites_box);
+        let grid = StationGrid::new(radio);
+        grid.widget.set_margin_top(12);
+        content.append(&grid.widget);
 
         let clamp = adw::Clamp::builder().maximum_size(640).child(&content).build();
         let scrolled = gtk::ScrolledWindow::builder()
@@ -191,6 +197,7 @@ impl MainPage {
             favorites: favorites.clone(),
             no_favorites,
             shown: RefCell::new(Vec::new()),
+            stations: grid,
         });
 
         // what the user does
@@ -239,7 +246,7 @@ impl MainPage {
 
         // what the radio does
         widgets.render(&radio.state());
-        widgets.render_favorites(&radio.favorites(), radio.state().khz);
+        widgets.render_lists(radio, radio.state().khz);
         let w = Rc::downgrade(&widgets);
         let r = Rc::downgrade(radio);
         let last_khz = RefCell::new(radio.state().khz);
@@ -249,13 +256,13 @@ impl MainPage {
                 Change::State => {
                     let state = radio.state();
                     widgets.render(&state);
-                    // the station playing marked in the grid
+                    // the station playing marked in the grids
                     if *last_khz.borrow() != state.khz {
                         *last_khz.borrow_mut() = state.khz;
-                        widgets.render_favorites(&radio.favorites(), state.khz);
+                        widgets.render_lists(&radio, state.khz);
                     }
                 }
-                Change::Stations => widgets.render_favorites(&radio.favorites(), radio.state().khz),
+                Change::Stations => widgets.render_lists(&radio, radio.state().khz),
                 _ => {}
             }
         });
@@ -307,6 +314,12 @@ impl Widgets {
         if self.speaker.is_active() != s.speaker {
             self.speaker.set_active(s.speaker);
         }
+        self.stations.render_state(s);
+    }
+
+    fn render_lists(&self, radio: &Radio, current: u32) {
+        self.render_favorites(&radio.favorites(), current);
+        self.stations.render(&radio.stations(), current);
     }
 
     /// The grid made anew only when what it shows changed: the favorites

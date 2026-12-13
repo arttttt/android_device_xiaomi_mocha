@@ -41,3 +41,16 @@ button.play image {
 row.current .title {
   color: var(--accent-color);
 }
+
+/* The stations found, on the radio's page */
+.station {
+  padding: 8px 6px;
+}
+
+.station-frequency {
+  font-feature-settings: "tnum";
+}
+
+.station.current .station-frequency {
+  color: var(--accent-color);
+}
