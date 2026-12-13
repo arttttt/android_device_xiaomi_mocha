@@ -94,6 +94,11 @@ impl Sound for FakeSound {
         self.sink.borrow_mut().active = Some(port.into());
         self.changed();
     }
+
+    fn settle(&self, done: Box<dyn FnOnce()>) {
+        self.calls.borrow_mut().push("settle".into());
+        glib::spawn_future_local(async move { done() });
+    }
 }
 
 struct Bench {
@@ -427,3 +432,15 @@ fn a_scan_does_not_count_as_the_first_play() {
     });
 }
 
+#[test]
+fn closing_turns_it_off_and_lets_its_sound_settle() {
+    bench(&[95_000], &[(KEY_PLAYED, "1"), (KEY_FREQUENCY, "95000")], |b| {
+        b.play();
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let c = closed.clone();
+        b.radio.clone().close(move || c.set(true));
+        assert_eq!(b.radio.state().power, Power::Off);
+        b.until("closed", |_| closed.get());
+        assert_eq!(b.sound.calls(), ["start", "stop", "settle"]);
+    });
+}

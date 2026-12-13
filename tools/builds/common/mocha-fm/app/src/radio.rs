@@ -319,6 +319,21 @@ impl Radio {
         });
     }
 
+    /// The radio off and let go of, once its sound's unload has got to
+    /// PulseAudio; done after. The window's last act, and nothing in it
+    /// waits: the app is held until done instead
+    pub fn close(self: Rc<Self>, done: impl FnOnce() + 'static) {
+        self.power_down();
+        let audio = self.audio.clone();
+        audio.settle(Box::new(move || {
+            // dropped outside the callback of the sound it drops
+            glib::spawn_future_local(async move {
+                drop(self);
+                done();
+            });
+        }));
+    }
+
     // --- tuning
 
     /// A station to play: tuned to, the radio on if it was off

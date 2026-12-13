@@ -82,10 +82,13 @@ pub fn activate(app: &adw::Application) {
     {
         let owned = RefCell::new(Some(radio.clone()));
         let hidden = hidden.clone();
+        let app = app.downgrade();
         window.connect_destroy(move |_| {
             hidden.set(false);
             if let Some(radio) = owned.take() {
-                radio.power_down();
+                // the app lives on until the radio's sound is off for sure
+                let hold = app.upgrade().map(|app| app.hold());
+                radio.close(move || drop(hold));
             }
         });
     }
@@ -114,11 +117,16 @@ pub fn activate(app: &adw::Application) {
                     w.present();
                 }
             }),
-            // the window, and with it the radio, the app's last
+            // the window, and with it the radio, the app's last: once the
+            // call is answered, not from in it, as the window's going
+            // takes MPRIS with it
             quit: Box::new(move || {
-                if let Some(w) = w2.upgrade() {
-                    w.destroy();
-                }
+                let w2 = w2.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(w) = w2.upgrade() {
+                        w.destroy();
+                    }
+                });
             }),
         };
         Mpris::new(&connection, &radio, hooks)

@@ -13,7 +13,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fm_core::route::Port;
 use gtk::glib;
@@ -23,11 +23,12 @@ use pulse::callbacks::ListResult;
 use pulse::context::subscribe::{Facility, InterestMaskSet};
 use pulse::context::{Context, FlagSet, State};
 use pulse::def::PortAvailable;
-use pulse::operation::State as OpState;
 use pulse::proplist::{Proplist, properties};
 
 const FM_MODULE: &str = "module-droid-fm";
 const INVALID_INDEX: u32 = u32::MAX;
+/// How long the window's going waits on PulseAudio
+const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
 
 /// The droid sink, as far as FM cares
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,6 +109,9 @@ pub trait Sound {
     fn stop_fm(&self);
     /// The droid sink's active port: where FM, and everything else, plays
     fn set_port(&self, port: &str);
+    /// done once what was sent has got to PulseAudio, the module's unload
+    /// above all, or after a second if it does not answer
+    fn settle(&self, done: Box<dyn FnOnce()>);
 }
 
 impl Sound for Audio {
@@ -170,24 +174,32 @@ impl Sound for Audio {
             .introspect()
             .set_sink_port_by_name(&sink.name, port, None);
     }
+
+    fn settle(&self, done: Box<dyn FnOnce()>) {
+        // whichever comes first: PulseAudio's answer, or the second
+        let done = Rc::new(RefCell::new(Some(done)));
+        let finish = move || {
+            if let Some(done) = done.borrow_mut().take() {
+                done();
+            }
+        };
+        let answered = finish.clone();
+        let drain = self.inner.context.borrow_mut().drain(answered);
+        if drain.is_none() {
+            // nothing on its way
+            finish();
+            return;
+        }
+        glib::timeout_add_local_once(SETTLE_AT_MOST, finish);
+    }
 }
 
 impl Drop for Audio {
-    /// What is on its way to PulseAudio, the module's unload above all,
-    /// goes before the connection closes: the main loop is turned until it
-    /// has, for a second at most
+    /// The connection closed: what was still on its way is lost, so the
+    /// radio settles its sound first (Radio::close). Nothing here waits,
+    /// dropped as it is from the window's going
     fn drop(&mut self) {
         self.stop_fm();
-        let drain = self.inner.context.borrow_mut().drain(|| {});
-        if let Some(op) = drain {
-            let main = glib::MainContext::default();
-            let end = Instant::now() + Duration::from_secs(1);
-            while op.get_state() == OpState::Running && Instant::now() < end {
-                if !main.iteration(false) {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
-        }
         self.inner.context.borrow_mut().disconnect();
     }
 }
