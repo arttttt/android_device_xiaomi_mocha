@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=20
+pkgrel=21
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -94,7 +94,10 @@ debug() {
 # OpenRC service is postmarketOS's, and starts before the session's
 # greetd. The GPU's nodes go to the session's user: libhybris' GLES opens
 # them in the compositor. bluebinder gives BlueZ the container's Bluetooth
-# HAL.
+# HAL. /data is the container's /data on the host's side as well: the
+# kernel opens the Wi-Fi address and nvram Android's conn_init writes
+# there (the DT's mac-address-file, bcmdhd's nvram_path) from whoever
+# brings wlan0 up, and that is the host.
 halium() {
 	pkgdesc="$pkgdesc: the Halium Android container"
 	depends="bluebinder lxc>=9999.6.0.5 openrc"
@@ -111,6 +114,7 @@ halium() {
 		"$subpkgdir"/etc/init.d/lxc-android
 	install -Dm644 "$srcdir"/halium-gpu.rules \
 		"$subpkgdir"/usr/lib/udev/rules.d/71-mocha-gpu.rules
+	ln -s android/data "$subpkgdir"/data
 }
 
 sha512sums="
