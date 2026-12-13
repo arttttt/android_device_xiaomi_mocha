@@ -85,14 +85,16 @@ pub enum Change {
 
 type Listener = Rc<dyn Fn(&Change)>;
 
-/// A power up's purpose: Android's scan powers the radio up on its own,
-/// leaving the first play still the first, and a scan stopped before the
-/// radio is on leaves it playing where it is
+/// A power up's purpose. As in Android's, only Play, its button, makes the
+/// first play, which seeks; a station tuned to with the radio off, and a
+/// scan, power it up on their own and leave the first play the first
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PowerUpFor {
     Play,
+    /// To play the station it is on: one tuned to, or one a scan stopped
+    /// before it started leaves it on
+    Station,
     Scan,
-    StoppedScan,
 }
 
 pub struct Radio {
@@ -356,6 +358,7 @@ impl Radio {
                 self.show_station(khz);
                 self.notify(Change::State);
                 if self.state.borrow().headphones {
+                    self.powering_for.set(PowerUpFor::Station);
                     self.power_up();
                 }
             }
@@ -456,7 +459,7 @@ impl Radio {
     /// Android's does when its scan is stopped
     pub fn stop_scan(&self) {
         if self.powering_for.get() == PowerUpFor::Scan {
-            self.powering_for.set(PowerUpFor::StoppedScan);
+            self.powering_for.set(PowerUpFor::Station);
         }
         self.worker.stop_scan();
     }
@@ -582,8 +585,7 @@ impl Radio {
                 }));
                 match self.powering_for.replace(PowerUpFor::Play) {
                     PowerUpFor::Scan => self.scan(),
-                    PowerUpFor::StoppedScan => {}
-                    // the first play the first, a scan's power up aside
+                    PowerUpFor::Station => {}
                     PowerUpFor::Play => {
                         if !self.played.replace(true) {
                             self.keep(KEY_PLAYED, 1);

@@ -431,8 +431,9 @@ fn a_scan_does_not_count_as_the_first_play() {
         b.radio.scan();
         b.until("scan", |b| b.scan_done().is_some());
         b.radio.power_down();
-        // the first play proper still seeks down from where it is
-        b.radio.tune(102_000);
+        // the first play proper, its button, still seeks down from where
+        // it is
+        b.radio.toggle();
         b.until("station", |b| b.radio.state().khz == 95_000);
         assert_eq!(b.air().at, units(95_000));
     });
@@ -448,6 +449,21 @@ fn closing_turns_it_off_and_lets_its_sound_settle() {
         assert_eq!(b.radio.state().power, Power::Off);
         b.until("closed", |_| closed.get());
         assert_eq!(b.sound.calls(), ["start", "stop", "settle"]);
+    });
+}
+
+#[test]
+fn a_station_tapped_with_the_radio_off_plays_itself() {
+    // never played: the first play's seek is its button's, not a station's
+    bench(&[95_000, 102_000], &[], |b| {
+        b.plug(true);
+        b.radio.tune(102_000);
+        b.until("power", |b| {
+            let s = b.radio.state();
+            s.power == Power::On && !s.busy
+        });
+        assert_eq!(b.radio.state().khz, 102_000);
+        assert_eq!(b.air().at, units(102_000));
     });
 }
 
