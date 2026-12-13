@@ -1,0 +1,6 @@
+# The Halium container's audio HAL, audio.primary.tegra, loaded through
+# libhybris into PulseAudio: its outputs as sinks, its input as a source.
+# The HAL's mix ports are all PCM_8_24 at 48 kHz, and the module takes a
+# port only for the format and rate it was given: without these two, it
+# makes no sink.
+load-module module-droid-card format=s24-32le rate=48000

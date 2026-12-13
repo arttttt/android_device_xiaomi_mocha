@@ -1,0 +1,10 @@
+# The sound card is the Android audio HAL's, audio.primary.tegra, which
+# PulseAudio's module-droid-card loads through libhybris and plays and
+# records through. PulseAudio's udev detection leaves the card's ALSA
+# devices alone, so that the HAL is the only thing that opens them.
+SUBSYSTEM=="sound", KERNEL=="card*", ATTR{id}=="tegrart5671", ENV{PULSE_IGNORE}="1"
+
+# The headphone jack's switch, from which module-droid-card tells the HAL
+# that headphones came and went. Like the card's own nodes, it goes to
+# whoever has the active session on the seat: PulseAudio runs as them.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="tegra-rt5671 headphone detect", TAG+="uaccess"

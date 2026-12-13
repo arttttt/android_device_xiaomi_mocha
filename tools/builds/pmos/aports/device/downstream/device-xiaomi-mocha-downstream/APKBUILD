@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=21
+pkgrel=22
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -32,6 +32,8 @@ source="
 	halium-lxc.tar
 	halium-lxc.initd
 	halium-gpu.rules
+	halium-audio.rules
+	halium-audio.pa
 	"
 
 build() {
@@ -97,10 +99,21 @@ debug() {
 # HAL. /data is the container's /data on the host's side as well: the
 # kernel opens the Wi-Fi address and nvram Android's conn_init writes
 # there (the DT's mac-address-file, bcmdhd's nvram_path) from whoever
-# brings wlan0 up, and that is the host.
+# brings wlan0 up, and that is the host. Sound is the container's audio
+# HAL as well, but in the host's PulseAudio: pulseaudio-modules-droid
+# loads it, through libhybris, with the sound card and the headphone jack
+# its own and the session user's. The container runs no audio service, so
+# PulseAudio is the HAL's only owner; and its modules are PulseAudio's
+# only, so PulseAudio is the audio backend.
 halium() {
 	pkgdesc="$pkgdesc: the Halium Android container"
-	depends="bluebinder lxc>=9999.6.0.5 openrc"
+	depends="
+		bluebinder
+		lxc>=9999.6.0.5
+		openrc
+		postmarketos-base-ui-audio-backend-pulseaudio
+		pulseaudio-modules-droid
+		"
 	# post-upgrade as well: a service added in an upgrade is enabled too.
 	install="$subpkgname.post-install $subpkgname.post-upgrade
 		$subpkgname.pre-deinstall"
@@ -114,6 +127,14 @@ halium() {
 		"$subpkgdir"/etc/init.d/lxc-android
 	install -Dm644 "$srcdir"/halium-gpu.rules \
 		"$subpkgdir"/usr/lib/udev/rules.d/71-mocha-gpu.rules
+	# Before 73-seat-late.rules, which hands out uaccess.
+	install -Dm644 "$srcdir"/halium-audio.rules \
+		"$subpkgdir"/usr/lib/udev/rules.d/71-mocha-audio.rules
+	# Included by PulseAudio's default.pa after its own modules (the jack's
+	# module-switch-on-port-available among them), and where a failure
+	# does not stop the daemon: with the container down, it plays nowhere.
+	install -Dm644 "$srcdir"/halium-audio.pa \
+		"$subpkgdir"/etc/pulse/default.pa.d/mocha-halium.pa
 	ln -s android/data "$subpkgdir"/data
 }
 
@@ -130,4 +151,6 @@ c54e3216b64eef0cea619268befee9fa5a3223e5690dc2a2d992edc606776a481f8550c8196388fc
 07bfe12299f8e82ccfbe4cf20ba66494c78ec40e5304f14f6c14f095e4a667bcde26d1164c76c47c948c7e3826810a77dd979bf7fcaa9303bfc221717a051b69  debug-rc.conf
 e751c9fc9df320f6b4e92724dfe689cb94dc33bccdf574e26dd42b5fcddba8989f1fe2fafea1657639ce1e6f69cd52ba4677d8fc426a1eb110b1db8d5d43a9ac  halium-lxc.initd
 c6cdc09e962184c26083843a64b67026d86ced641a732501324e209dfb88c93e92225d6850a8a19e15bee4e1e2ba1c2a6625e5209344c3c3d977e047470eee1e  halium-gpu.rules
+80edf4dc307cbaa0f7a77ee6f4ed01965e8db3bcb663611d430a242132b090fc3a74d5e6c8879a7d46d046c72377c4c7a1ee93f01a5e5ff39728c071972c1ef1  halium-audio.rules
+80370c7807ab4f8a8154f0d6025a5ce0135ce94f62d1554829d194ccdd8339016ef7a6136b8870c8cf63629eecd4c074243bb03187a139e45beac603cb7766b1  halium-audio.pa
 "
