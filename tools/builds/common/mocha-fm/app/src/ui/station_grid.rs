@@ -121,7 +121,8 @@ impl StationGrid {
 }
 
 impl Card {
-    /// A station: its frequency, and its name below
+    /// A station: its frequency, and its name below if it has one, both in
+    /// the middle of the card, as tall as the grid's tallest
     fn new(view: CardView) -> Self {
         let frequency = gtk::Label::builder()
             .label(format_mhz(view.khz))
@@ -132,13 +133,17 @@ impl Card {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .max_width_chars(10)
             .build();
-        let content = gtk::Box::builder()
+        let lines = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
-            .css_classes(["card", "station"])
+            .valign(gtk::Align::Center)
+            .vexpand(true)
+            .hexpand(true)
             .build();
-        content.append(&frequency);
-        content.append(&title);
+        lines.append(&frequency);
+        lines.append(&title);
+        let content = gtk::Box::builder().css_classes(["card", "station"]).build();
+        content.append(&lines);
         let child = gtk::FlowBoxChild::builder().child(&content).build();
         let mut card = Card { view: view.clone(), child, title };
         card.show(view);
@@ -146,8 +151,8 @@ impl Card {
     }
 
     fn show(&mut self, view: CardView) {
-        // an empty name keeps its line, the cards all one height
-        self.title.set_label(if view.title.is_empty() { " " } else { &view.title });
+        self.title.set_label(&view.title);
+        self.title.set_visible(!view.title.is_empty());
         if let Some(content) = self.child.child() {
             if view.current {
                 content.add_css_class("current");

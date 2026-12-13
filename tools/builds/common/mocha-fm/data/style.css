@@ -44,7 +44,7 @@ row.current .title {
 
 /* The stations found, on the radio's page */
 .station {
-  padding: 8px 6px;
+  padding: 14px 6px;
 }
 
 .station-frequency {
