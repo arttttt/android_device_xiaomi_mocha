@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=22
+pkgrel=23
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -105,11 +105,14 @@ debug() {
 # its own and the session user's. The container runs no audio service, so
 # PulseAudio is the HAL's only owner; and its modules are PulseAudio's
 # only, so PulseAudio is the audio backend.
+# The FM radio plays the same way, its tuner patched to the speaker or
+# headphones by module-droid-fm: mocha-fm, the app, comes with it.
 halium() {
 	pkgdesc="$pkgdesc: the Halium Android container"
 	depends="
 		bluebinder
 		lxc>=9999.6.0.5
+		mocha-fm
 		openrc
 		postmarketos-base-ui-audio-backend-pulseaudio
 		pulseaudio-modules-droid
