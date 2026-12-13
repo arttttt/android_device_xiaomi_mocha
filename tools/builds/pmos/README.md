@@ -54,10 +54,10 @@ never with abuild in `aports/`.
   Alpine edge has 7.0, which needs clone3 and the new mount API; the
   `9999.` version keeps apk on this one, and `lxc` depends on the
   `lxc-libs` of its own build, since by the library's soname alone apk
-  takes edge's, whose version is higher. Its patch clones the container's
-  init without `CLONE_PIDFD`, as LXC does on arm64: the kernel carries
-  `CLONE_PIDFD` as Linux 5.2 added it, and its legacy clone refuses
-  LXC's pidfd argument. The patch goes once the kernel has clone3.
+  takes edge's, whose version is higher. Its container's init is cloned
+  with `CLONE_PIDFD` as upstream does it: the kernel's legacy clone takes
+  the pidfd argument LXC presets to -EBADF, since the port of pidfd
+  brought 9014143bab2f (Linux 5.2-rc7), which dropped the check for 0.
 - `temp/gnome-software` is Alpine's GNOME Software 51.1 with fixes of
   ours to 64-bit values that `gs_app_query_new()`'s varargs passed to
   32-bit properties, which on 32-bit ARM shifted the arguments after them,

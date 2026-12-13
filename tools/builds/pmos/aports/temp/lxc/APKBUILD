@@ -1,16 +1,14 @@
 # Forked from Alpine v3.23 (main/lxc, 6.0.5-r1) for the SmokeR24.1 kernel:
 # - LXC 7.0, which Alpine edge has, needs clone3 and the new mount API,
 #   and this 3.10 kernel has neither. The 9999. prefix puts 6.0.5 above
-#   7.0 for apk, as temp/eudev does;
-# - start-clone-pidfd-arm.patch clones the container's init without
-#   CLONE_PIDFD, as LXC does on arm64. It goes once the kernel has clone3.
+#   7.0 for apk, as temp/eudev does.
 # Contributor: Łukasz Jendrysik <scadu@yandex.com>
 # Contributor: Jakub Jirutka <jakub@jirutka.cz>
 # Maintainer: Natanael Copa <ncopa@alpinelinux.org>
 pkgname=lxc
 _pkgver=6.0.5
 pkgver=9999.$_pkgver
-pkgrel=1
+pkgrel=2
 pkgdesc="Userspace interface for the Linux kernel containment features"
 url="https://linuxcontainers.org/lxc/"
 arch="all"
@@ -54,7 +52,6 @@ source="https://linuxcontainers.org/downloads/lxc/lxc-$_pkgver.tar.gz
 	lxc-info-cgroups-v2.patch
 	lxc.initd
 	lxc.confd
-	start-clone-pidfd-arm.patch
 	"
 builddir="$srcdir/lxc-$_pkgver"
 # no buildtime tests
@@ -192,5 +189,4 @@ d24a1226f37f575de5d85a850d74fa5a59623e1ec9fc8be30bacf1c874426213be3b6c4aa70a35d7
 43299891779b0c8737b811e16d356e211d797d003af85d97ab969b3d47212e6c33ff5fbd36579534be9e84a2caa3cca8fd39f11a37cc54ec3e2344423e348499  lxc-info-cgroups-v2.patch
 db71783366277a68a5c8116604cf845da4780fe4aebdb5820ae2c4fe028cfe52a9c94246db362476f2f195be6a9c2b835edbe521423f116fc66eb50023d6daab  lxc.initd
 91de43db5369a9e10102933514d674e9c875218a1ff2910dd882e5b9c308f9e430deacb13d1d7e0b2ed1ef682d0bb035aa6f8a6738f54fa2ca3a05acce04e467  lxc.confd
-84e9d8dc0ff2abb92ad42fba2be2c106964ea3f067a5cfcddff03ea5bb224904ed9a82df23a978c91edcc7370c5ee77417e07eba5c63eaacc36323a3d68643ee  start-clone-pidfd-arm.patch
 "
