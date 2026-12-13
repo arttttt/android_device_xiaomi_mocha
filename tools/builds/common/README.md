@@ -21,6 +21,7 @@ and its sum are pmOS's form; another system takes `<name>/` in its own.
 |---|---|
 | `mocha-touchkeys` | the touch keys below the screen, for Phosh: home as `KEY_HOMEPAGE` (the overview), a tap on menu as `KEY_MENU` (the app list), a long press as F10 (the app's menu), back that hides the screen keyboard while it is shown (told by `mocha-touchkeys-session`, its part in the session), and the keys' light through Android's light HAL |
 | `mocha-vibrator` | the vibrator as Linux has vibrators: a force feedback input device, which feedbackd drives, its effects played through Android's vibrator HAL |
+| `mocha-charge-led` | the battery light as LineageOS has it: red when low (blinking off the charger), yellow while charging, green from 90 % or full; the battery from Android's health HAL, the light through its light HAL |
 | `mocha-fm` | FM radio on the tablet's tuner, as its Android app has it, for any desktop (Phosh, GNOME, Plasma): the kernel's V4L2 radio, RDS (the station's name and text), seeks, favorites and a scanned station list, in Rust, GTK 4 and libadwaita; its sound the audio HAL's patch from the tuner, through PulseAudio's `module-droid-fm`, and MPRIS for the lock screen and media keys |
 | `halium-lxc` | the Halium container: LXC's `config` and its `pre-start.sh` hook, both for `/var/lib/lxc/android/` |
 
