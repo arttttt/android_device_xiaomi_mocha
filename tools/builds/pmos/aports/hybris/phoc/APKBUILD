@@ -39,7 +39,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=7
+pkgrel=8
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -178,5 +178,5 @@ fbc7f15aa3885b0cdec18fe3f2dcea13239d722abf4a61d6532d8eaccc3c4dc2b2e3feb3f1fc7bce
 037d570cb35ba3e61b17c617666271a2d2bcbc0ccc2c4f595ea4c6ec92e6ad99cc99278b046bface65955afa24c4174fbe6ae942cd2b63aa423712efe6cc648c  0011-seat-a-keyboard-with-Back-gives-the-seat-a-keyboard.patch
 7e47792ff3da28e9ff8869a9bdaa3620dbd31a5f6bed51fff88ce55953df28681a22157e498f5d2d443db051c7a8f03d69ee1c915ff4d498110e3c5389b2c0ea  0012-render-android-buffers-of-clients-on-libhybris-EGL-t.patch
 e169dfca1447508fd8d269383f727c80b2d19a006db5fc295a9388b029eea745744303e160349a26d6c988c65755d48165ed65cfb122c4163098324b4b4bac5e  0013-server-clients-on-libhybris-EGL-share-their-Android-.patch
-43d7735d8908daced0e36598c09fe7ddc500047927215a7e723f6c0fd02c5004c2e3d6cb836012e02470d17efb6eed306d18265b68ddb80ebd623dd324797c66  phoc.sh
+97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
