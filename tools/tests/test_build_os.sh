@@ -786,6 +786,8 @@ check "halium package: ...and named so" grep -qx 'lxc.rootfs.path = /var/lib/lxc
 check "halium package: the service" [ -x "$HAL/etc/init.d/lxc-android" ]
 check "halium package: ...started before the session's greetd and backlight" \
     grep -qE '^[[:space:]]*before greetd backlight$' "$HAL/etc/init.d/lxc-android"
+check "halium package: ...after the cgroup2 mount it moves into" \
+    grep -qE '^[[:space:]]*need localmount cgroups$' "$HAL/etc/init.d/lxc-android"
 GPU_RULE="$HAL/usr/lib/udev/rules.d/71-mocha-gpu.rules"
 check "halium package: the GPU's rule, before elogind's 73-seat-late" [ -f "$GPU_RULE" ]
 gpu_nodes_uaccess() {

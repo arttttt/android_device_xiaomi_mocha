@@ -7,9 +7,10 @@ description="Android, in the Halium container"
 # Android's composer. Before backlight, which then saves the brightness
 # before this stops: Android's init powering off turns the backlight off
 # (TurnOffBacklight, blank_screen through the lights HAL), and backlight
-# would save that 0 and restore it at the next boot.
+# would save that 0 and restore it at the next boot. After cgroups, whose
+# cgroup2 mount start() moves into the root of.
 depend() {
-	need localmount
+	need localmount cgroups
 	before greetd backlight
 }
 
