@@ -12,6 +12,7 @@ project('mocha-touchkeys', 'c',
 libevdev = dependency('libevdev')
 threads = dependency('threads')
 gio = dependency('gio-2.0')
+light_hal = subproject('mocha-light-hal').get_variable('mocha_light_hal_dep')
 
 executable('mocha-touchkeys',
   'mocha-touchkeys.c',
@@ -22,7 +23,7 @@ executable('mocha-touchkeys',
   'light-worker.c',
   'session-link.c',
   dependencies: [libevdev, dependency('glib-2.0'), dependency('libgbinder'),
-    threads],
+    light_hal, threads],
   install: true,
 )
 

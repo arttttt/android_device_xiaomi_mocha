@@ -7,13 +7,15 @@ project('mocha-charge-led', 'c',
 
 # The battery light, as Android has it: see mocha-charge-led.c. The
 # service's init script is the system's to add.
+light_hal = subproject('mocha-light-hal').get_variable('mocha_light_hal_dep')
+
 executable('mocha-charge-led',
   'mocha-charge-led.c',
   'battery-led.c',
   'health-hal.c',
   'hidl-call.c',
   'light-hal.c',
-  dependencies: [dependency('glib-2.0'), dependency('libgbinder')],
+  dependencies: [dependency('glib-2.0'), dependency('libgbinder'), light_hal],
   install: true,
 )
 

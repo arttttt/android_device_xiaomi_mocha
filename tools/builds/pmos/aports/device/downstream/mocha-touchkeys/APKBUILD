@@ -8,12 +8,13 @@
 # see: mocha-touchkeys-session, started with Phosh's session, tells the
 # service whether it is shown.
 #
-# The program is tools/builds/common/mocha-touchkeys, which build_os.sh
-# pmos aports packs as mocha-touchkeys.tar and sums here. What is
+# The program is tools/builds/common/mocha-touchkeys, with the light HAL's
+# calls from common/mocha-light-hal, which build_os.sh pmos aports packs as
+# mocha-touchkeys.tar and mocha-light-hal.tar and sums here. What is
 # postmarketOS's is here: the OpenRC service and Phosh's keys.
 pkgname=mocha-touchkeys
 pkgver=1
-pkgrel=6
+pkgrel=7
 pkgdesc="Touch keys of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
@@ -24,6 +25,7 @@ checkdepends="dbus"
 subpackages="$pkgname-openrc"
 source="
 	mocha-touchkeys.tar
+	mocha-light-hal.tar
 	mocha-touchkeys.initd
 	mocha-touchkeys.gschema.override
 	"

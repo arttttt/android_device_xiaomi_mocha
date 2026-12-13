@@ -3,12 +3,13 @@
 # are Android's, behind its light and health HALs in the Android container:
 # mocha-charge-led reads the one and sets the other, as BatteryService does.
 #
-# The program is tools/builds/common/mocha-charge-led, which build_os.sh
-# pmos aports packs as mocha-charge-led.tar and sums here. What is
+# The program is tools/builds/common/mocha-charge-led, with the light
+# HAL's calls from common/mocha-light-hal, which build_os.sh pmos aports packs
+# as mocha-charge-led.tar and mocha-light-hal.tar and sums here. What is
 # postmarketOS's is here: the OpenRC service.
 pkgname=mocha-charge-led
 pkgver=1
-pkgrel=0
+pkgrel=1
 pkgdesc="Battery light of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
@@ -17,6 +18,7 @@ makedepends="glib-dev libgbinder-dev meson"
 subpackages="$pkgname-openrc"
 source="
 	mocha-charge-led.tar
+	mocha-light-hal.tar
 	mocha-charge-led.initd
 	"
 builddir="$srcdir/mocha-charge-led"

@@ -1,29 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include <gbinder.h>
 
 #include "light-hal.h"
-
-#define LIGHT_DEVICE "/dev/hwbinder"
-#define LIGHT_IFACE "android.hardware.light@2.0::ILight"
-#define LIGHT_FQNAME LIGHT_IFACE "/default"
-
-/* ILight::setLight(Type type, LightState state), the first call */
-#define LIGHT_SET_LIGHT 1
-/* Type::BUTTONS */
-#define LIGHT_TYPE_BUTTONS 2
-
-/* LightState, as HIDL lays it out: five 32-bit fields */
-struct light_state {
-	uint32_t color;
-	int32_t flash_mode;
-	int32_t flash_on_ms;
-	int32_t flash_off_ms;
-	int32_t brightness_mode;
-};
+#include "light-hidl.h"
 
 struct light_hal {
 	GBinderServiceManager *sm;
@@ -73,7 +55,7 @@ static bool connect(struct light_hal *hal)
 		return true;
 	disconnect(hal);
 
-	hal->sm = gbinder_servicemanager_new(LIGHT_DEVICE);
+	hal->sm = gbinder_servicemanager_new(LIGHT_HAL_DEVICE);
 	if (!hal->sm)
 		return false;
 
@@ -81,77 +63,53 @@ static bool connect(struct light_hal *hal)
 	 * Autoreleased: the service manager lets go of it from GLib's main
 	 * context (see light_hal_set_buttons()), so it is referenced here.
 	 */
-	remote = gbinder_servicemanager_get_service_sync(hal->sm, LIGHT_FQNAME,
+	remote = gbinder_servicemanager_get_service_sync(hal->sm, LIGHT_HAL_FQNAME,
 							 &status);
 	if (!remote)
 		return false;
 
 	hal->remote = gbinder_remote_object_ref(remote);
-	hal->client = gbinder_client_new(hal->remote, LIGHT_IFACE);
+	hal->client = gbinder_client_new(hal->remote, LIGHT_HAL_IFACE);
 	return hal->client != NULL;
-}
-
-/*
- * A HIDL reply: the call's hardware::Status, an exception code (EX_NONE,
- * 0, for none), then what the call returns, here setLight's own Status
- * (SUCCESS, 0). After an exception comes its message instead, so the
- * status is not read. Each is left -1 when the reply does not have it.
- */
-static void read_reply(GBinderRemoteReply *reply, gint32 *exception,
-		       gint32 *status)
-{
-	GBinderReader reader;
-
-	*exception = -1;
-	*status = -1;
-	gbinder_remote_reply_init_reader(reply, &reader);
-	if (gbinder_reader_read_int32(&reader, exception) && *exception == 0)
-		gbinder_reader_read_int32(&reader, status);
 }
 
 static bool set_light(struct light_hal *hal, bool on)
 {
 	GBinderLocalRequest *request;
 	GBinderRemoteReply *reply;
-	struct light_state *state;
-	GBinderWriter writer;
-	gint32 exception = -1, result = -1;
+	struct light_state state;
 	int transport = GBINDER_STATUS_FAILED;
+	int result = -1;
 
 	if (!connect(hal)) {
-		fprintf(stderr, "no %s\n", LIGHT_FQNAME);
+		fprintf(stderr, "no %s\n", LIGHT_HAL_FQNAME);
 		return false;
 	}
 
-	request = gbinder_client_new_request(hal->client);
-	if (!request) {
-		fprintf(stderr, "%s: no request\n", LIGHT_FQNAME);
-		return false;
-	}
-	gbinder_local_request_init_writer(request, &writer);
-	state = gbinder_writer_new0(&writer, struct light_state);
-	if (!state) {
-		fprintf(stderr, "%s: no request\n", LIGHT_FQNAME);
-		gbinder_local_request_unref(request);
-		return false;
-	}
 	/* a white that only the light's brightness is taken from */
-	state->color = on ? 0xffffffff : 0xff000000;
-	gbinder_writer_append_int32(&writer, LIGHT_TYPE_BUTTONS);
-	gbinder_writer_append_buffer_object(&writer, state, sizeof(*state));
+	state = light_state_make(on ? 0xffffff : 0, 100, 0, 0);
+	request = gbinder_client_new_request(hal->client);
+	if (!request || !light_hidl_write_set_light(request, LIGHT_TYPE_BUTTONS,
+						    &state)) {
+		fprintf(stderr, "%s: no request\n", LIGHT_HAL_FQNAME);
+		if (request)
+			gbinder_local_request_unref(request);
+		return false;
+	}
 
-	reply = gbinder_client_transact_sync_reply(hal->client, LIGHT_SET_LIGHT,
+	reply = gbinder_client_transact_sync_reply(hal->client,
+						   LIGHT_HAL_SET_LIGHT,
 						   request, &transport);
 	gbinder_local_request_unref(request);
 	if (reply) {
-		read_reply(reply, &exception, &result);
+		result = light_hidl_read_status(reply);
 		gbinder_remote_reply_unref(reply);
 	}
 
-	if (transport == GBINDER_STATUS_OK && exception == 0 && result == 0)
+	if (transport == GBINDER_STATUS_OK && result == LIGHT_HAL_STATUS_SUCCESS)
 		return true;
-	fprintf(stderr, "%s: setLight failed (transport %d, exception %d, status %d)\n",
-		LIGHT_FQNAME, transport, (int)exception, (int)result);
+	fprintf(stderr, "%s: setLight failed (transport %d, status %d)\n",
+		LIGHT_HAL_FQNAME, transport, result);
 	return false;
 }
 
@@ -162,7 +120,7 @@ bool light_hal_set_buttons(struct light_hal *hal, bool on)
 	if (!ok)
 		disconnect(hal);
 	else if (hal->failing)
-		fprintf(stderr, "%s: setLight works again\n", LIGHT_FQNAME);
+		fprintf(stderr, "%s: setLight works again\n", LIGHT_HAL_FQNAME);
 	hal->failing = !ok;
 	/*
 	 * What libgbinder left for GLib's main context, which nothing else

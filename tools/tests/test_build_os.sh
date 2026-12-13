@@ -767,6 +767,10 @@ check "aports: mocha-charge-led gets its program from common/" \
     in_tar "$CL/mocha-charge-led.tar" mocha-charge-led/meson.build
 check "aports: ...summed" \
     grep -qx "$(sha512 "$CL/mocha-charge-led.tar")  mocha-charge-led.tar" "$CL/APKBUILD"
+check "aports: ...and the light HAL's calls, from common/ too" \
+    in_tar "$CL/mocha-light-hal.tar" mocha-light-hal/light-hidl.c
+check "aports: ...summed" \
+    grep -qx "$(sha512 "$CL/mocha-light-hal.tar")  mocha-light-hal.tar" "$CL/APKBUILD"
 
 # The Halium container as its package installs it: the config and the
 # pre-start hook from common/, in the tarball aports made and abuild
