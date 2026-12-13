@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+
+description="Bluetooth of the Android container's HAL, as BlueZ's controller"
+
+supervisor=supervise-daemon
+command=/usr/sbin/bluebinder
+# Until the container's HAL is up, bluebinder finds no service and exits;
+# and when the HAL dies for longer than it waits, it gives up. Either way
+# it is started again, and a new one initialises the HAL anew.
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	# The HAL is in the container, which stops it with itself.
+	need lxc-android
+	before bluetooth
+}

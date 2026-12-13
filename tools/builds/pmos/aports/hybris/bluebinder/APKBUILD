@@ -1,0 +1,37 @@
+# bluebinder: a virtual HCI controller, /dev/vhci, for BlueZ, whose
+# commands and events it carries to and from the Android container's
+# Bluetooth HAL, android.hardware.bluetooth@1.0, over hwbinder. What
+# Sailfish OS, Ubuntu Touch and Droidian use for Bluetooth on Halium.
+# Upstream as it is, without systemd; the OpenRC service is ours. Its
+# post-start script is left out: the address it copies is for Sailfish's
+# BlueZ, and here the chip has its address from the kernel already.
+pkgname=bluebinder
+_commit=aa17f5bf5b2161304441761d85d334e9ec874412
+pkgver=0_git20261207
+pkgrel=0
+pkgdesc="BlueZ controller on the Android Bluetooth HAL, through vhci"
+url="https://github.com/mer-hybris/bluebinder"
+arch="armv7"
+license="GPL-2.0-or-later"
+makedepends="bluez-dev glib-dev libgbinder-dev"
+subpackages="$pkgname-openrc"
+source="$pkgname-$_commit.tar.gz::https://github.com/mer-hybris/bluebinder/archive/$_commit.tar.gz
+	bluebinder.initd
+	"
+builddir="$srcdir/$pkgname-$_commit"
+# no test suite
+options="!check"
+
+build() {
+	make USE_SYSTEMD=0
+}
+
+package() {
+	make USE_SYSTEMD=0 DESTDIR="$pkgdir" install
+	install -Dm755 "$srcdir"/bluebinder.initd "$pkgdir"/etc/init.d/bluebinder
+}
+
+sha512sums="
+c2945a8da0cb652bb0da87cbaccd3efc2ad56a89a9065dc4427573783efb62b0f3b8d77b9970986c403d209ad703043d225bd49439aeaaec22bc8f62e7044b76  bluebinder-aa17f5bf5b2161304441761d85d334e9ec874412.tar.gz
+244fcd2de8619dc0a828eab44c326fc7642e89b999a1d66a4d1f5fc65e0cb711600ee599fc8d255c085b80b665d31c376d01acb95fb50addec698ddf12a1ad5d  bluebinder.initd
+"
