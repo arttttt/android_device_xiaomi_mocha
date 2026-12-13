@@ -1,3 +1,4 @@
 #!/bin/sh
 rc-update -q add lxc-android default
+rc-update -q add bluebinder default
 exit 0

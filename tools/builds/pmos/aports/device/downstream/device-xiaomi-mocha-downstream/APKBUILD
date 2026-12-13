@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=18
+pkgrel=19
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -93,10 +93,11 @@ debug() {
 # halium-lxc, which build_os.sh pmos aports packs as halium-lxc.tar; the
 # OpenRC service is postmarketOS's, and starts before the session's
 # greetd. The GPU's nodes go to the session's user: libhybris' GLES opens
-# them in the compositor.
+# them in the compositor. bluebinder gives BlueZ the container's Bluetooth
+# HAL.
 halium() {
 	pkgdesc="$pkgdesc: the Halium Android container"
-	depends="lxc>=9999.6.0.5 openrc"
+	depends="bluebinder lxc>=9999.6.0.5 openrc"
 	install="$subpkgname.post-install $subpkgname.pre-deinstall"
 
 	install -Dm644 "$srcdir"/halium-lxc/config \
