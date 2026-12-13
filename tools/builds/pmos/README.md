@@ -126,7 +126,7 @@ never with abuild in `aports/`.
 - `device/downstream/mocha-sensors` packages `../common/mocha-sensors`,
   the accelerometer and the light sensor as `net.hadess.SensorProxy`,
   iio-sensor-proxy's interface, from Android's sensors HAL, with the
-  OpenRC service.
+  OpenRC service. The device package depends on it.
 - `device/downstream/mocha-fm` packages `../common/mocha-fm`, the FM
   radio app. Its crates come from crates.io as `prepare()` runs, by the
   versions `Cargo.lock` pins.
@@ -147,6 +147,14 @@ never with abuild in `aports/`.
   every two minutes if it fails. The package is upstream's 14-r3 under
   `9999.14`; a higher `pkgrel` lost to upstream's the day it was bumped.
   It follows upstream by hand.
+- The next patch to `postmarketos-base-ui-gnome` takes iio-sensor-proxy
+  and its OpenRC service out as well, as `9999.14-r1`. The sensors are
+  the sensors HAL's, which sets up the hub as it starts; iio-sensor-proxy
+  read the hub's accelerometer behind its back and, as it stopped, left
+  the device's trigger unset, which the HAL cannot set again: it could no
+  longer turn the accelerometer on. `mocha-sensors` serves
+  `net.hadess.SensorProxy` in its place, from the HAL, with the bus
+  policy iio-sensor-proxy had.
 
 ## Versions
 

@@ -1,0 +1,77 @@
+From c0113f6810ca6c53e18901603818749d755f7ef2 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 00:36:28 +0200
+Subject: [PATCH] main/postmarketos-base-ui-gnome: no iio-sensor-proxy where
+ Android's HAL has the sensors
+
+The Mi Pad's accelerometer and light sensor belong to Android's sensors
+HAL in the Halium container. The HAL sets up the sensor hub as it
+starts.
+
+iio-sensor-proxy reads the hub's accelerometer behind the HAL's back.
+When it stops, it leaves the device's trigger unset, and only root can
+set it again. After that the HAL can no longer turn the accelerometer
+on.
+
+mocha-sensors serves net.hadess.SensorProxy from the HAL instead. Its
+bus policy sits at the path where iio-sensor-proxy keeps its own, so the
+two packages cannot both be installed.
+
+The device package brings mocha-sensors and its OpenRC service in place
+of the ones dropped here.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ main/postmarketos-base-ui-gnome/APKBUILD                 | 9 ++++-----
+ .../postmarketos-base-ui-gnome-openrc.post-install       | 1 -
+ 2 files changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/main/postmarketos-base-ui-gnome/APKBUILD b/main/postmarketos-base-ui-gnome/APKBUILD
+index 0579f32..3723020 100644
+--- a/main/postmarketos-base-ui-gnome/APKBUILD
++++ b/main/postmarketos-base-ui-gnome/APKBUILD
+@@ -1,11 +1,12 @@
+-# Upstream's 14-r3 without ModemManager: the Mi Pad has no modem. The
+-# 9999. prefix keeps apk from taking upstream's package in its place.
++# Upstream's 14-r3 without ModemManager, as the Mi Pad has no modem, and
++# without iio-sensor-proxy, as its sensors are mocha-sensors'. The 9999.
++# prefix keeps apk from taking upstream's package in its place.
+ # Co-Maintainer: Pablo Correa Gomez <pabloyoyoista@postmarketos.org>
+ # Co-Maintainer: Achill Gilgenast <achill@achill.org>
+ maintainer="Stefan Hansson <newbyte@postmarketos.org>"
+ pkgname=postmarketos-base-ui-gnome
+ pkgver=9999.14
+-pkgrel=0
++pkgrel=1
+ pkgdesc="Meta package for shared configuration for GNOME-based UIs"
+ url="https://postmarketos.org"
+ arch="noarch"
+@@ -18,7 +19,6 @@ depends="
+ 	gnome-bluetooth
+ 	gnome-keyring
+ 	gst-thumbnailers
+-	iio-sensor-proxy
+ 	polkit-elogind
+ 	nura-artwork-wallpapers
+ 	postmarketos-base-ui
+@@ -98,7 +98,6 @@ openrc() {
+ 		apk-polkit-rs-openrc
+ 		elogind
+ 		elogind-openrc
+-		iio-sensor-proxy-openrc
+ 		networkmanager-openrc
+ 		openrc
+ 	"
+diff --git a/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install b/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install
+index f595f6d..63ce6fd 100644
+--- a/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install
++++ b/main/postmarketos-base-ui-gnome/postmarketos-base-ui-gnome-openrc.post-install
+@@ -4,5 +4,4 @@ rc-update add apk-polkit-server default
+ rc-update add bluetooth default
+ rc-update add cupsd default || true
+ rc-update add elogind default
+-rc-update add iio-sensor-proxy default
+ rc-update add networkmanager default
+-- 
+2.56.1
+
