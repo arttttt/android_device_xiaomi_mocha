@@ -51,8 +51,9 @@ int light_hidl_read_supports(GBinderRemoteReply *reply, enum light_type type)
 
 	if (!reply || !read_no_exception(reply, &reader))
 		return -1;
+	/* An empty vec is read as one too, with no elements: NULL is none */
 	types = gbinder_reader_read_hidl_vec(&reader, &count, &size);
-	if (!types && count)
+	if (!types)
 		return -1;
 	if (count && size != sizeof(*types))
 		return -1;
