@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=16
+pkgrel=17
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -106,7 +106,7 @@ halium() {
 }
 
 sha512sums="
-0fc89a66ca19ba5d68def4cbe3f0b08b345f2633d66152dfe4f4fcc6c22e53c87807d959ca83526d83abc998c4d4a38a33e681b2cc78c51530f9f9c4b7ce622c  deviceinfo
+2080c0e85e8a25d02409bd0f4e711bf4f9f8ef4d3028c4dddfb7b94cee51ec801418b4658f669e58db516e0ba0fdf62698c1caaac8f72a045ca264267513975b  deviceinfo
 880f1c3fc26670e3dc8b243facdac4c9002799fd6f75a2099c28485204077a78a5ff282a85a77f7d5af845f04b0f6c1fc3dab12d90af80d6a6f866a3f4601959  initfs-hook.sh
 2b934ef3c6e566005129115afe05f8f5187cc2ac0fc173b473904d591c8c936f2a042141cd50f3460a97263649a1dfa8a9883c3e7abcd84b950bc49c53a5063f  initfs-cleanup-hook.sh
 b97445c7994da52fc4fbf0455e04bb56054d63d421a85f6102fe36ad3e69105b5e65c6854ae3eed293326e0dfb7c24207d88cfd5452c6d1945d96de9e0dbd7f8  networkmanager-wifi.conf

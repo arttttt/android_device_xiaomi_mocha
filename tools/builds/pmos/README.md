@@ -38,8 +38,9 @@ never with abuild in `aports/`.
 
 - `device-xiaomi-mocha-downstream` describes the tablet. Its boot.img has
   the Android build's layout: the DTB is passed with `--dt`
-  (`deviceinfo_bootimg_qcdt`). The kernel console and a getty are on
-  ttyS0, the UART. Its NetworkManager settings turn PMF off, as bcmdhd
+  (`deviceinfo_bootimg_qcdt`). Its cmdline is Android's, with no console
+  on ttyS0, the UART: printk to it is synchronous and cost the boot some
+  6 s. Its NetworkManager settings turn PMF off, as bcmdhd
   refuses PMF offered with two AKMs and so connected to no WPA2 network,
   and the random MAC per scan, as every MAC change reloads the WiFi
   chip's firmware.
@@ -224,7 +225,8 @@ a raw image past 2 GiB it fails to read.
 
 ## Reaching the tablet
 
-- UART, ttyS0 at 115200: the kernel log and, once booted, a login.
+- UART, ttyS0 at 115200: silent unless `console=ttyS0,115200n8` is
+  appended to the cmdline, for a boot nothing else can reach.
 - USB network: the tablet is 172.16.42.1, the host gets 172.16.42.2 by
   DHCP. With `pmos.debug-shell` on the cmdline the initramfs stops in a
   shell reachable by telnet, and over a USB serial line as well.

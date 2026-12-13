@@ -13,17 +13,20 @@ deviceinfo_chassis="tablet"
 deviceinfo_external_storage="true"
 deviceinfo_screen_width="1536"
 deviceinfo_screen_height="2048"
-# UARTD, the debug UART. The kernel console is on it as well.
-deviceinfo_getty="ttyS0;115200"
 # zramstart compresses with zstd unless told otherwise, and zram in 3.10
 # knows lzo and lz4 only. lz4, as Android on this tablet has it.
 deviceinfo_zram_swap_algo="lz4"
 
 # Bootloader related. nvtboot drops the bootargs in the device tree and
-# keeps only the boot image's cmdline, so the console has to be named here.
+# keeps only the boot image's cmdline. It is Android's, BoardConfig.mk's,
+# less what only Android reads: no console on UARTD, the debug UART, which
+# nobody reads. printk to a 115200 port is synchronous, and the boot spent
+# some 6 s writing to it. Named nowhere, the console is the first to
+# register, VT's, a dummy one with no framebuffer console in the kernel.
+# For a boot nothing else can reach, append console=ttyS0,115200n8.
 # pmos.usb-network=rndis on the cmdline switches the USB network to RNDIS;
 # NCM is the default.
-deviceinfo_kernel_cmdline="console=ttyS0,115200n8 vpr_resize"
+deviceinfo_kernel_cmdline="vpr_resize loglevel=4"
 deviceinfo_flash_method="fastboot"
 # The rootfs image in Android's sparse format, the one fastboot sends in
 # pieces as it is. A raw one it first reads whole, for an AVB footer, and
