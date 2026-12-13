@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=23
+pkgrel=24
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -12,6 +12,7 @@ options="!check !archcheck"
 depends="
 	linux-xiaomi-mocha-downstream
 	mkbootimg-osm0sis
+	mocha-charge-led
 	mocha-touchkeys
 	mocha-vibrator
 	postmarketos-base

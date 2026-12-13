@@ -113,6 +113,9 @@ never with abuild in `aports/`.
 - `device/downstream/mocha-vibrator` packages `../common/mocha-vibrator`,
   the vibrator as a force feedback device that feedbackd drives, with the
   OpenRC service. The device package depends on it.
+- `device/downstream/mocha-charge-led` packages `../common/mocha-charge-led`,
+  the battery light from the health HAL as LineageOS shows it, with the
+  OpenRC service. The device package depends on it.
 - `device/downstream/mocha-fm` packages `../common/mocha-fm`, the FM
   radio app. Its crates come from crates.io as `prepare()` runs, by the
   versions `Cargo.lock` pins.

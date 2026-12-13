@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# The battery light: mocha-charge-led sets it from the battery, both through
+# Android's HALs, as Android does.
+
+description="The battery light, as Android has it"
+
+supervisor=supervise-daemon
+command=/usr/bin/mocha-charge-led
+error_log=/var/log/mocha-charge-led.log
+# A crash is all there is to restart it for, as often as it takes: it
+# waits for the HALs itself.
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	need dev
+}
