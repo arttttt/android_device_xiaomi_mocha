@@ -4,6 +4,7 @@
 //! [`worker::Worker`] owns the tuner on a thread of its own; an app tells
 //! it what to do and hears back as [`worker::Event`]s.
 
+pub mod keeper;
 pub mod rds;
 pub mod region;
 pub mod route;

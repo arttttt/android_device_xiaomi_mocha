@@ -4,6 +4,7 @@
 //! playing on, as Android's service plays on with the app gone, controlled
 //! from MPRIS until it is stopped.
 
+mod diff;
 mod main_page;
 mod stations_page;
 

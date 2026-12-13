@@ -11,6 +11,7 @@ use fm_core::format_mhz;
 use fm_core::stations::Station;
 use gtk::glib;
 
+use super::diff::{self, Edit};
 use crate::radio::{Change, Radio, State};
 
 pub struct StationsPage {
@@ -24,8 +25,25 @@ struct Widgets {
     stack: gtk::Stack,
     search: gtk::Button,
     list: gtk::ListBox,
-    /// The row playing, to scroll to when the page opens
-    current: RefCell<Option<adw::ActionRow>>,
+    /// The list's rows, by frequency, as shown
+    rows: RefCell<Vec<Row>>,
+}
+
+/// What a row shows of a station
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowView {
+    khz: u32,
+    title: String,
+    subtitle: String,
+    starred: bool,
+    /// The station playing
+    current: bool,
+}
+
+struct Row {
+    view: RowView,
+    row: adw::ActionRow,
+    star: gtk::Button,
 }
 
 impl StationsPage {
@@ -102,7 +120,7 @@ impl StationsPage {
             stack,
             search: search.clone(),
             list,
-            current: RefCell::new(None),
+            rows: RefCell::new(Vec::new()),
         });
 
         for button in [&refresh, &search] {
@@ -129,7 +147,8 @@ impl StationsPage {
             if radio.wants_scan() && state.headphones && !state.busy {
                 radio.scan();
             }
-            if let Some(row) = widgets.current.borrow().clone() {
+            let current = widgets.rows.borrow().iter().find(|r| r.view.current).map(|r| r.row.clone());
+            if let Some(row) = current {
                 glib::idle_add_local_once(move || {
                     row.grab_focus();
                 });
@@ -185,60 +204,86 @@ impl Widgets {
         }
     }
 
+    /// The list changed where the stations did: a station found is a row
+    /// put in, not the list made anew
     fn render_stations(&self, radio: &Rc<Radio>, stations: &[Station], current: u32) {
-        self.list.remove_all();
-        *self.current.borrow_mut() = None;
-        for station in stations {
-            let row = row(radio, station);
-            if station.khz == current {
-                row.add_css_class("current");
-                *self.current.borrow_mut() = Some(row.clone());
+        let views: Vec<RowView> = stations.iter().map(|s| RowView::of(s, current)).collect();
+        let mut rows = self.rows.borrow_mut();
+        let shown: Vec<RowView> = rows.iter().map(|r| r.view.clone()).collect();
+        for edit in diff::edits(&shown, &views, |v| v.khz) {
+            match edit {
+                Edit::Insert { at, from } => {
+                    let row = Row::new(radio, views[from].clone());
+                    self.list.insert(&row.row, at as i32);
+                    rows.insert(at, row);
+                }
+                Edit::Update { at, from } => rows[at].show(views[from].clone()),
+                Edit::Remove { at } => self.list.remove(&rows.remove(at).row),
             }
-            self.list.append(&row);
         }
-        self.stack.set_visible_child_name(if stations.is_empty() { "empty" } else { "list" });
+        self.stack.set_visible_child_name(if views.is_empty() { "empty" } else { "list" });
     }
 }
 
-/// A station: its frequency and name, its radio text, and its star
-fn row(radio: &Rc<Radio>, station: &Station) -> adw::ActionRow {
-    let frequency = format!("{} MHz", format_mhz(station.khz));
-    let (title, subtitle) = match (station.title().is_empty(), station.rt.is_empty()) {
-        (true, true) => (frequency, String::new()),
-        (true, false) => (frequency, station.rt.clone()),
-        (false, true) => (station.title().to_string(), frequency),
-        (false, false) => (station.title().to_string(), format!("{frequency} · {}", station.rt)),
-    };
-    let row = adw::ActionRow::builder()
-        .title(title.as_str())
-        .subtitle(subtitle.as_str())
-        .use_markup(false)
-        .subtitle_lines(2)
-        .activatable(true)
-        .build();
+impl RowView {
+    fn of(station: &Station, current: u32) -> Self {
+        let frequency = format!("{} MHz", format_mhz(station.khz));
+        let (title, subtitle) = match (station.title().is_empty(), station.rt.is_empty()) {
+            (true, true) => (frequency, String::new()),
+            (true, false) => (frequency, station.rt.clone()),
+            (false, true) => (station.title().to_string(), frequency),
+            (false, false) => (station.title().to_string(), format!("{frequency} · {}", station.rt)),
+        };
+        RowView { khz: station.khz, title, subtitle, starred: station.starred, current: station.khz == current }
+    }
+}
 
-    // a station is a favorite on all its frequencies
-    let favorite = radio.is_favorite(station.khz);
-    let star = gtk::Button::builder()
-        .icon_name(if favorite { "starred-symbolic" } else { "non-starred-symbolic" })
-        .tooltip_text(if favorite { "Remove From Favorites" } else { "Add to Favorites" })
-        .css_classes(["flat", "circular"])
-        .valign(gtk::Align::Center)
-        .build();
-    row.add_suffix(&star);
+impl Row {
+    /// A station: its frequency and name, its radio text, and its star
+    fn new(radio: &Rc<Radio>, view: RowView) -> Self {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .subtitle_lines(2)
+            .activatable(true)
+            .build();
+        let star = gtk::Button::builder()
+            .css_classes(["flat", "circular"])
+            .valign(gtk::Align::Center)
+            .build();
+        row.add_suffix(&star);
 
-    let khz = station.khz;
-    let r = Rc::downgrade(radio);
-    star.connect_clicked(move |_| {
-        if let Some(radio) = r.upgrade() {
-            radio.set_favorite(khz, !favorite);
+        // a station is a favorite on all its frequencies
+        let khz = view.khz;
+        let r = Rc::downgrade(radio);
+        star.connect_clicked(move |_| {
+            if let Some(radio) = r.upgrade() {
+                radio.set_favorite(khz, !radio.is_favorite(khz));
+            }
+        });
+        let r = Rc::downgrade(radio);
+        row.connect_activated(move |_| {
+            if let Some(radio) = r.upgrade() {
+                radio.tune(khz);
+            }
+        });
+
+        let mut this = Row { view: view.clone(), row, star };
+        this.show(view);
+        this
+    }
+
+    fn show(&mut self, view: RowView) {
+        let r = &self.row;
+        r.set_title(&view.title);
+        r.set_subtitle(&view.subtitle);
+        if view.current {
+            r.add_css_class("current");
+        } else {
+            r.remove_css_class("current");
         }
-    });
-    let r = Rc::downgrade(radio);
-    row.connect_activated(move |_| {
-        if let Some(radio) = r.upgrade() {
-            radio.tune(khz);
-        }
-    });
-    row
+        self.star.set_icon_name(if view.starred { "starred-symbolic" } else { "non-starred-symbolic" });
+        self.star
+            .set_tooltip_text(Some(if view.starred { "Remove From Favorites" } else { "Add to Favorites" }));
+        self.view = view;
+    }
 }

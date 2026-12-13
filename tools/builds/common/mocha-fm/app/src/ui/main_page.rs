@@ -30,8 +30,16 @@ struct Widgets {
     speaker: gtk::ToggleButton,
     favorites: gtk::FlowBox,
     no_favorites: gtk::Label,
-    /// The favorites' frequencies, in the grid's order
-    shown: RefCell<Vec<u32>>,
+    /// The favorites as the grid shows them, in its order
+    shown: RefCell<Vec<CardView>>,
+}
+
+/// What a favorite's card shows
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CardView {
+    khz: u32,
+    title: String,
+    current: bool,
 }
 
 fn control(icon: &str, tooltip: &str) -> gtk::Button {
@@ -223,7 +231,7 @@ impl MainPage {
         let w = Rc::downgrade(&widgets);
         favorites.connect_child_activated(move |_, child| {
             let (Some(radio), Some(widgets)) = (r.upgrade(), w.upgrade()) else { return };
-            let khz = widgets.shown.borrow().get(child.index() as usize).copied();
+            let khz = widgets.shown.borrow().get(child.index() as usize).map(|c| c.khz);
             if let Some(khz) = khz {
                 radio.tune(khz);
             }
@@ -301,33 +309,42 @@ impl Widgets {
         }
     }
 
+    /// The grid made anew only when what it shows changed: the favorites
+    /// are few, and the stations change on every scan and every radio text
     fn render_favorites(&self, favorites: &[Station], current: u32) {
+        let views: Vec<CardView> = favorites
+            .iter()
+            .map(|s| CardView { khz: s.khz, title: s.title().to_string(), current: s.khz == current })
+            .collect();
+        if *self.shown.borrow() == views {
+            return;
+        }
         while let Some(child) = self.favorites.first_child() {
             self.favorites.remove(&child);
         }
-        for station in favorites {
-            self.favorites.append(&card(station, station.khz == current));
+        for view in &views {
+            self.favorites.append(&card(view));
         }
-        *self.shown.borrow_mut() = favorites.iter().map(|s| s.khz).collect();
-        self.no_favorites.set_visible(favorites.is_empty());
+        self.no_favorites.set_visible(views.is_empty());
+        *self.shown.borrow_mut() = views;
     }
 }
 
 /// A favorite in the grid: its frequency and name, and a menu to rename it
 /// or take its star off
-fn card(station: &Station, current: bool) -> gtk::Widget {
+fn card(view: &CardView) -> gtk::Widget {
     let frequency = gtk::Label::builder()
-        .label(format_mhz(station.khz))
+        .label(format_mhz(view.khz))
         .css_classes(["title-3", "favorite-frequency"])
         .xalign(0.0)
         .hexpand(true)
         .build();
     let menu = gio::Menu::new();
     let rename = gio::MenuItem::new(Some("_Rename…"), None);
-    rename.set_action_and_target_value(Some("win.rename"), Some(&station.khz.to_variant()));
+    rename.set_action_and_target_value(Some("win.rename"), Some(&view.khz.to_variant()));
     menu.append_item(&rename);
     let remove = gio::MenuItem::new(Some("Remove From _Favorites"), None);
-    remove.set_action_and_target_value(Some("win.unfavorite"), Some(&station.khz.to_variant()));
+    remove.set_action_and_target_value(Some("win.unfavorite"), Some(&view.khz.to_variant()));
     menu.append_item(&remove);
     let more = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
@@ -341,7 +358,7 @@ fn card(station: &Station, current: bool) -> gtk::Widget {
     top.append(&more);
 
     let name = gtk::Label::builder()
-        .label(station.title())
+        .label(view.title.as_str())
         .css_classes(["caption"])
         .xalign(0.0)
         .wrap(true)
@@ -355,7 +372,7 @@ fn card(station: &Station, current: bool) -> gtk::Widget {
         .spacing(2)
         .css_classes(["card", "favorite"])
         .build();
-    if current {
+    if view.current {
         card.add_css_class("current");
     }
     card.append(&top);

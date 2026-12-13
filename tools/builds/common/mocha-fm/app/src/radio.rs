@@ -1,7 +1,9 @@
 //! The radio as the app's windows and MPRIS see it, as the Android app's
 //! FmService has it: on and off, the station it is on and what it sends,
 //! seeks and steps, favorites, the scan, the region, and where it plays.
-//! The tuner is the worker thread's; the sound is PulseAudio's.
+//! The tuner is the worker thread's; the stations are the keeper thread's,
+//! and shown from its last answer, in memory; the sound is PulseAudio's.
+//! Nothing here waits on the tuner or the disk.
 //!
 //! Headphones are the antenna: the radio comes on only with them in, and
 //! goes off when they come out.
@@ -11,6 +13,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use fm_core::format_mhz;
+use fm_core::keeper::{Keeper, Kept, Write};
 use fm_core::rds::RdsInfo;
 use fm_core::region::{Band, Region};
 use fm_core::route;
@@ -84,7 +87,13 @@ type Listener = Rc<dyn Fn(&Change)>;
 pub struct Radio {
     worker: Worker,
     audio: Rc<dyn Sound>,
-    store: StationStore,
+    keeper: Keeper,
+    /// The stations as the keeper last said, by frequency
+    stations: RefCell<Vec<Station>>,
+    /// The radio has played before: the first play seeks
+    played: Cell<bool>,
+    /// The band has been scanned before: the list scans when first opened
+    scanned: Cell<bool>,
     state: RefCell<State>,
     listeners: RefCell<Vec<Listener>>,
     /// A scan waits on the power up it came with
@@ -131,17 +140,27 @@ impl Radio {
             .and_then(|k| k.parse().ok())
             .unwrap_or(FIRST_KHZ);
         let khz = band.clamp(khz);
+        let played = store.setting(KEY_PLAYED).ok().flatten().is_some();
+        let scanned = store.setting(KEY_SCANNED).ok().flatten().is_some();
+        let stations = store.stations().unwrap_or_default();
 
         let (tuner_tx, tuner_rx) = async_channel::unbounded();
         let worker = Worker::spawn(Tuner::new(tuner, band), move |e| {
             let _ = tuner_tx.send_blocking(e);
+        });
+        let (kept_tx, kept_rx) = async_channel::unbounded();
+        let keeper = Keeper::spawn(store, move |k| {
+            let _ = kept_tx.send_blocking(k);
         });
 
         let radio = Rc::new_cyclic(|me| Radio {
             me: me.clone(),
             worker,
             audio,
-            store,
+            keeper,
+            stations: RefCell::new(stations),
+            played: Cell::new(played),
+            scanned: Cell::new(scanned),
             state: RefCell::new(State {
                 power: Power::Off,
                 busy: false,
@@ -173,6 +192,13 @@ impl Radio {
             while let Ok(event) = audio_rx.recv().await {
                 let Some(radio) = weak.upgrade() else { break };
                 radio.on_audio(event);
+            }
+        });
+        let weak: Weak<Radio> = Rc::downgrade(&radio);
+        glib::spawn_future_local(async move {
+            while let Ok(kept) = kept_rx.recv().await {
+                let Some(radio) = weak.upgrade() else { break };
+                radio.on_kept(kept);
             }
         });
         radio
@@ -210,17 +236,21 @@ impl Radio {
     }
 
     pub fn stations(&self) -> Vec<Station> {
-        self.store.stations().unwrap_or_default()
+        self.stations.borrow().clone()
     }
 
     pub fn favorites(&self) -> Vec<Station> {
-        self.store.favorites().unwrap_or_default()
+        self.stations.borrow().iter().filter(|s| s.favorite).cloned().collect()
     }
 
     /// The station list opened for the first time, or empty: time to scan
     pub fn wants_scan(&self) -> bool {
-        let never = self.store.setting(KEY_SCANNED).ok().flatten().is_none();
-        never || self.stations().is_empty()
+        !self.scanned.get() || self.stations.borrow().is_empty()
+    }
+
+    /// A setting kept for the next start
+    fn keep(&self, key: &'static str, value: impl ToString) {
+        self.keeper.send(Write::Setting { key, value: value.to_string() });
     }
 
     // --- on and off
@@ -339,32 +369,30 @@ impl Radio {
         self.set_favorite(khz, on);
     }
 
+    /// The star shows once the keeper has it
     pub fn set_favorite(&self, khz: u32, on: bool) {
-        if let Err(e) = self.store.set_favorite(khz, on) {
-            self.error(e.to_string());
-            return;
-        }
-        self.refresh_current();
-        self.notify(Change::Stations);
+        self.keeper.send(Write::Favorite { khz, on });
     }
 
+    /// The current station's new name shows at once: an empty one gives it
+    /// back its own, which the keeper's answer would not
     pub fn rename(&self, khz: u32, name: &str) {
-        if let Err(e) = self.store.rename(khz, name) {
-            self.error(e.to_string());
-            return;
+        if self.state.borrow().khz == khz {
+            let name = name.trim();
+            let title = if name.is_empty() { self.station(khz).unwrap_or_default().ps } else { name.to_string() };
+            self.update(|s| s.title = title);
         }
-        self.refresh_current();
-        self.notify(Change::Stations);
+        self.keeper.send(Write::Rename { khz, name: name.to_string() });
     }
 
     pub fn station(&self, khz: u32) -> Option<Station> {
-        self.store.station(khz).ok().flatten()
+        self.stations.borrow().iter().find(|s| s.khz == khz).cloned()
     }
 
     /// The station on the frequency is a favorite, on it or another of its
     /// frequencies
     pub fn is_favorite(&self, khz: u32) -> bool {
-        self.store.is_favorite(khz).unwrap_or(false)
+        self.stations.borrow().iter().any(|s| s.khz == khz && s.starred)
     }
 
     // --- the scan
@@ -387,12 +415,11 @@ impl Radio {
             return;
         }
         let band = self.band();
-        let _ = self.store.clear_found();
+        self.keeper.send(Write::ClearFound);
         self.update(|s| {
             s.busy = true;
             s.scan = Some(ScanProgress { khz: band.low_khz, found: 0 });
         });
-        self.notify(Change::Stations);
         self.worker.scan(band);
     }
 
@@ -408,15 +435,14 @@ impl Radio {
         }
         let was_on = self.state.borrow().power != Power::Off;
         self.power_down();
-        let _ = self.store.set_setting(KEY_REGION, region.id());
-        let _ = self.store.clear_found();
+        self.keep(KEY_REGION, region.id());
+        self.keeper.send(Write::ClearFound);
         let band = region.band();
         self.worker.send(Command::SetBand(band));
         self.update(|s| s.region = region);
         let khz = band.clamp(self.state.borrow().khz);
         self.show_station(khz);
         self.notify(Change::State);
-        self.notify(Change::Stations);
         if was_on {
             self.power_up();
         }
@@ -445,44 +471,57 @@ impl Radio {
     /// The station on a frequency, as far as it is known: the radio's
     /// frequency, kept for the next start
     fn show_station(&self, khz: u32) {
-        let _ = self.store.set_setting(KEY_FREQUENCY, &khz.to_string());
+        self.keep(KEY_FREQUENCY, khz);
         let station = self.station(khz).unwrap_or_default();
-        let favorite = self.store.is_favorite(khz).unwrap_or(false);
         let mut s = self.state.borrow_mut();
         s.khz = khz;
         s.title = station.title().to_string();
         s.text = String::new();
         s.stereo = false;
         s.signal = 0;
-        s.favorite = favorite;
+        s.favorite = station.starred;
     }
 
-    /// What the user changed of the current station: its star and name
+    /// The current station as the keeper has it now: its star, and its
+    /// name once it has one
     fn refresh_current(&self) {
         let khz = self.state.borrow().khz;
-        let station = self.station(khz).unwrap_or_default();
-        let favorite = self.store.is_favorite(khz).unwrap_or(false);
+        let Some(station) = self.station(khz) else { return };
         self.update(|s| {
-            s.favorite = favorite;
+            s.favorite = station.starred;
             if !station.title().is_empty() {
                 s.title = station.title().to_string();
             }
         });
     }
 
+    /// What the station says shows at once; the keeper keeps it after
     fn take_rds(&self, rds: RdsInfo) {
         let khz = self.state.borrow().khz;
-        let known = self.station(khz).unwrap_or_default();
-        let _ = self.store.update_rds(khz, &rds);
         let station = self.station(khz).unwrap_or_default();
-        let favorite = self.store.is_favorite(khz).unwrap_or(false);
+        let title = match (station.name.is_empty(), rds.ps.is_empty()) {
+            (false, _) => station.name.clone(),
+            (true, false) => rds.ps.clone(),
+            (true, true) => station.ps.clone(),
+        };
         self.update(|s| {
-            s.title = station.title().to_string();
+            s.title = title;
             s.text = rds.rt.clone();
-            s.favorite = favorite;
         });
-        if known.title() != station.title() || known.pi != station.pi {
-            self.notify(Change::Stations);
+        self.keeper.send(Write::Rds { khz, rds });
+    }
+
+    fn on_kept(&self, kept: Kept) {
+        match kept {
+            Kept::Stations(stations) => {
+                if *self.stations.borrow() == stations {
+                    return;
+                }
+                *self.stations.borrow_mut() = stations;
+                self.refresh_current();
+                self.notify(Change::Stations);
+            }
+            Kept::Failed(message) => self.error(message),
         }
     }
 
@@ -507,8 +546,10 @@ impl Radio {
                         radio.power_down();
                     }
                 }));
-                let first = self.store.setting(KEY_PLAYED).ok().flatten().is_none();
-                let _ = self.store.set_setting(KEY_PLAYED, "1");
+                let first = !self.played.replace(true);
+                if first {
+                    self.keep(KEY_PLAYED, 1);
+                }
                 if self.scan_after_power_up.take() {
                     self.scan();
                 } else if first {
@@ -544,9 +585,20 @@ impl Radio {
                 self.error("No station found");
             }
             Event::Moved(khz) => {
-                let from = self.state.borrow().khz;
-                let _ = self.store.moved(from, khz);
+                let (from, title, favorite) = {
+                    let s = self.state.borrow();
+                    (s.khz, s.title.clone(), s.favorite)
+                };
+                // the same station, if it said who it is: its name and star
+                // go along before the keeper has them on the new frequency
+                let same = self.station(from).is_some_and(|s| s.pi.is_some());
+                self.keeper.send(Write::Moved { from, to: khz });
                 self.show_station(khz);
+                if same {
+                    let mut s = self.state.borrow_mut();
+                    s.title = title;
+                    s.favorite = favorite;
+                }
                 self.notify(Change::State);
             }
             Event::Rds(rds) => self.take_rds(rds),
@@ -555,17 +607,17 @@ impl Radio {
                 s.stereo = stereo;
             }),
             Event::ScanFound { khz, found } => {
-                let _ = self.store.add_found(khz);
+                self.keeper.send(Write::Found(khz));
                 self.update(|s| s.scan = Some(ScanProgress { khz, found }));
-                self.notify(Change::Stations);
             }
             Event::ScanDone { found, cancelled } => {
-                let _ = self.store.set_setting(KEY_SCANNED, "1");
+                if !self.scanned.replace(true) {
+                    self.keep(KEY_SCANNED, 1);
+                }
                 self.update(|s| {
                     s.scan = None;
                     s.busy = false;
                 });
-                self.notify(Change::Stations);
                 self.notify(Change::ScanDone { found: found.len(), cancelled });
             }
             Event::Failed(message) => {

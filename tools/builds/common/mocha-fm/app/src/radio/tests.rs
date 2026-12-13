@@ -284,6 +284,8 @@ fn a_scan_with_the_radio_off_turns_it_on_and_plays_after() {
         b.radio.scan();
         b.until("scan", |b| b.scan_done().is_some());
         assert_eq!(b.scan_done(), Some((3, false)));
+        // the stations come from the keeper's thread, once it has them
+        b.until("stations", |b| b.radio.stations().len() == 3);
         let found: Vec<u32> = b.radio.stations().iter().map(|s| s.khz).collect();
         assert_eq!(found, [88_000, 95_000, 102_000]);
         assert!(!b.radio.wants_scan());
@@ -359,14 +361,15 @@ fn a_favorite_keeps_its_star_on_an_alternative_frequency() {
         b.air().rds = ps_groups(0x7201, b"RADIO 1 ");
         b.until("name", |b| b.radio.state().title == "RADIO 1");
         b.radio.toggle_favorite();
-        assert!(b.radio.state().favorite);
+        b.until("star", |b| b.radio.state().favorite);
 
         // the driver follows the station to its AF by itself
         b.air().at = units(101_000);
         b.until("move", |b| b.radio.state().khz == 101_000);
+        // name and star at once, the keeper's answer after
         let s = b.radio.state();
         assert_eq!((s.title.as_str(), s.favorite), ("RADIO 1", true));
-        assert!(b.radio.is_favorite(101_000));
+        b.until("kept", |b| b.radio.is_favorite(101_000));
         assert_eq!(b.radio.favorites().len(), 1);
     });
 }

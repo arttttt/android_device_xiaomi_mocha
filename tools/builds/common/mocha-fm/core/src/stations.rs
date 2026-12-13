@@ -25,6 +25,8 @@ pub struct Station {
     pub ps: String,
     pub rt: String,
     pub pi: Option<u16>,
+    /// A favorite, on this frequency or another of the station's
+    pub starred: bool,
 }
 
 impl Station {
@@ -39,7 +41,11 @@ impl Station {
 const SAME_STATION: &str =
     "(frequency = ?1 OR (pi <> 0 AND pi = (SELECT pi FROM stations WHERE frequency = ?1)))";
 
-const COLUMNS: &str = "frequency, favorite, name, ps, rt, pi";
+/// A station's row, as `s`, with whether it is a favorite on any of its
+/// frequencies
+const COLUMNS: &str = "s.frequency, s.favorite, s.name, s.ps, s.rt, s.pi,
+     EXISTS (SELECT 1 FROM stations f WHERE f.favorite
+             AND (f.frequency = s.frequency OR (s.pi <> 0 AND f.pi = s.pi)))";
 
 pub struct StationStore {
     db: Connection,
@@ -79,11 +85,12 @@ impl StationStore {
             ps: r.get(3)?,
             rt: r.get(4)?,
             pi: (pi != 0).then_some(pi as u16),
+            starred: r.get(6)?,
         })
     }
 
     fn query(&self, filter: &str) -> Result<Vec<Station>> {
-        let sql = format!("SELECT {COLUMNS} FROM stations {filter} ORDER BY frequency");
+        let sql = format!("SELECT {COLUMNS} FROM stations s {filter} ORDER BY s.frequency");
         let mut st = self.db.prepare(&sql)?;
         st.query_map([], Self::row)?.collect()
     }
@@ -94,12 +101,12 @@ impl StationStore {
     }
 
     pub fn favorites(&self) -> Result<Vec<Station>> {
-        self.query("WHERE favorite")
+        self.query("WHERE s.favorite")
     }
 
     pub fn station(&self, khz: u32) -> Result<Option<Station>> {
         self.db
-            .query_row(&format!("SELECT {COLUMNS} FROM stations WHERE frequency = ?1"), [khz], Self::row)
+            .query_row(&format!("SELECT {COLUMNS} FROM stations s WHERE s.frequency = ?1"), [khz], Self::row)
             .optional()
     }
 
@@ -180,6 +187,14 @@ impl StationStore {
         self.ensure(khz)
     }
 
+    /// What f writes, in one transaction: one sync to the disk for all of it
+    pub fn batch<T>(&self, f: impl FnOnce(&Self) -> T) -> Result<T> {
+        let tx = self.db.unchecked_transaction()?;
+        let out = f(self);
+        tx.commit()?;
+        Ok(out)
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         self.db
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
@@ -221,6 +236,22 @@ mod tests {
         s.set_favorite(98_300, false).unwrap();
         assert!(!s.is_favorite(102_000).unwrap());
         assert_eq!(s.station(102_000).unwrap().unwrap().name, "");
+    }
+
+    #[test]
+    fn every_station_says_whether_it_is_starred() {
+        let s = StationStore::open_in_memory().unwrap();
+        s.update_rds(102_000, &rds(Some(0x7201), "RADIO 1", "")).unwrap();
+        s.update_rds(98_300, &rds(Some(0x7201), "RADIO 1", "")).unwrap();
+        s.add_found(90_000).unwrap();
+        s.set_favorite(102_000, true).unwrap();
+        // the star as is_favorite has it, from the one query
+        for st in s.stations().unwrap() {
+            assert_eq!(st.starred, s.is_favorite(st.khz).unwrap(), "{st:?}");
+        }
+        let starred: Vec<u32> = s.stations().unwrap().iter().filter(|st| st.starred).map(|st| st.khz).collect();
+        assert_eq!(starred, [98_300, 102_000]);
+        assert!(s.station(98_300).unwrap().unwrap().starred);
     }
 
     #[test]
