@@ -7,7 +7,7 @@ pkgname=linux-xiaomi-mocha-downstream
 pkgver=3.10.108
 # Up with every kernel a running tablet is to take: apk upgrades by version
 # alone, and pkgver is the kernel's, which does not move.
-pkgrel=2
+pkgrel=3
 pkgdesc="Xiaomi Mi Pad kernel (SmokeR24.1, prebuilt)"
 arch="armv7"
 _flavor="xiaomi-mocha-downstream"
