@@ -84,6 +84,16 @@ pub enum Change {
 
 type Listener = Rc<dyn Fn(&Change)>;
 
+/// A power up's purpose: Android's scan powers the radio up on its own,
+/// leaving the first play still the first, and a scan stopped before the
+/// radio is on leaves it playing where it is
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerUpFor {
+    Play,
+    Scan,
+    StoppedScan,
+}
+
 pub struct Radio {
     worker: Worker,
     audio: Rc<dyn Sound>,
@@ -96,8 +106,8 @@ pub struct Radio {
     scanned: Cell<bool>,
     state: RefCell<State>,
     listeners: RefCell<Vec<Listener>>,
-    /// A scan waits on the power up it came with
-    scan_after_power_up: Cell<bool>,
+    /// What the power up under way is for
+    powering_for: Cell<PowerUpFor>,
     /// Itself, for what calls back later
     me: Weak<Radio>,
 }
@@ -176,7 +186,7 @@ impl Radio {
                 region,
             }),
             listeners: RefCell::new(Vec::new()),
-            scan_after_power_up: Cell::new(false),
+            powering_for: Cell::new(PowerUpFor::Play),
         });
         radio.show_station(khz);
 
@@ -287,7 +297,7 @@ impl Radio {
             return;
         }
         self.audio.stop_fm();
-        self.scan_after_power_up.set(false);
+        self.powering_for.set(PowerUpFor::Play);
         // the scan ends as well, with what it found so far
         if self.state.borrow().scan.is_some() {
             self.worker.stop_scan();
@@ -303,6 +313,7 @@ impl Radio {
         self.update(|s| {
             s.power = Power::Off;
             s.busy = false;
+            s.scan = None;
             s.stereo = false;
             s.signal = 0;
         });
@@ -410,7 +421,7 @@ impl Radio {
         }
         // the radio on first, as Android's service does, and playing after
         if self.state.borrow().power == Power::Off {
-            self.scan_after_power_up.set(true);
+            self.powering_for.set(PowerUpFor::Scan);
             self.power_up();
             return;
         }
@@ -423,7 +434,13 @@ impl Radio {
         self.worker.scan(band);
     }
 
+    /// The scan under way ended after its seek; one asked for with the radio
+    /// still coming on, not started: the radio plays where it is, as
+    /// Android's does when its scan is stopped
     pub fn stop_scan(&self) {
+        if self.powering_for.get() == PowerUpFor::Scan {
+            self.powering_for.set(PowerUpFor::StoppedScan);
+        }
         self.worker.stop_scan();
     }
 
@@ -546,18 +563,20 @@ impl Radio {
                         radio.power_down();
                     }
                 }));
-                let first = !self.played.replace(true);
-                if first {
-                    self.keep(KEY_PLAYED, 1);
-                }
-                if self.scan_after_power_up.take() {
-                    self.scan();
-                } else if first {
-                    self.seek(false);
+                match self.powering_for.replace(PowerUpFor::Play) {
+                    PowerUpFor::Scan => self.scan(),
+                    PowerUpFor::StoppedScan => {}
+                    // the first play the first, a scan's power up aside
+                    PowerUpFor::Play => {
+                        if !self.played.replace(true) {
+                            self.keep(KEY_PLAYED, 1);
+                            self.seek(false);
+                        }
+                    }
                 }
             }
             Event::PowerUpFailed(message) => {
-                self.scan_after_power_up.set(false);
+                self.powering_for.set(PowerUpFor::Play);
                 self.update(|s| {
                     s.power = Power::Off;
                     s.busy = false;
@@ -570,8 +589,9 @@ impl Radio {
                 self.error(format!("The tuner went off: {message}"));
             }
             // what was on its way as the radio went off, its sound failing
-            // to come on, say: the next power up tunes anew
-            Event::Tuned(_) | Event::Sought(_) if self.state.borrow().power == Power::Off => {}
+            // to come on, say: the next power up tunes anew, and a seek
+            // that failed on the way is the radio's no more
+            Event::Tuned(_) | Event::Sought(_) | Event::Failed(_) if self.state.borrow().power == Power::Off => {}
             Event::Tuned(khz) => {
                 self.show_station(khz);
                 self.update(|s| s.busy = false);
@@ -606,19 +626,25 @@ impl Radio {
                 s.signal = percent;
                 s.stereo = stereo;
             }),
+            // a scan the radio let go of, going off, keeps what it finds,
+            // and has nothing more to show or tell
             Event::ScanFound { khz, found } => {
                 self.keeper.send(Write::Found(khz));
-                self.update(|s| s.scan = Some(ScanProgress { khz, found }));
+                if self.state.borrow().scan.is_some() {
+                    self.update(|s| s.scan = Some(ScanProgress { khz, found }));
+                }
             }
             Event::ScanDone { found, cancelled } => {
                 if !self.scanned.replace(true) {
                     self.keep(KEY_SCANNED, 1);
                 }
-                self.update(|s| {
-                    s.scan = None;
-                    s.busy = false;
-                });
-                self.notify(Change::ScanDone { found: found.len(), cancelled });
+                if self.state.borrow().scan.is_some() {
+                    self.update(|s| {
+                        s.scan = None;
+                        s.busy = false;
+                    });
+                    self.notify(Change::ScanDone { found: found.len(), cancelled });
+                }
             }
             Event::Failed(message) => {
                 self.update(|s| s.busy = false);

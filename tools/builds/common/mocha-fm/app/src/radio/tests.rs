@@ -307,11 +307,15 @@ fn stopping_the_radio_ends_its_scan() {
             b.radio.scan();
             b.radio.power_down();
         }
-        b.until("scan", |b| b.scan_done().is_some());
-        assert_eq!(b.scan_done(), Some((0, true)));
+        // off at once, its search with it
         let s = b.radio.state();
         assert_eq!((s.power, s.busy, s.scan), (Power::Off, false, None));
-        b.until("tuner closed", |b| b.air().muted == Some(true));
+        // on again: the tuner's thread is through with the scan before
+        // it powers up, and its end is not the new radio's
+        b.play();
+        assert_eq!(b.scan_done(), None);
+        assert!(b.errors().is_empty(), "{:?}", b.errors());
+        assert_eq!(b.radio.state().scan, None);
     });
 }
 
@@ -390,3 +394,36 @@ fn a_region_takes_the_radio_onto_its_band() {
         assert_eq!(b.sound.calls(), ["start", "stop", "start"]);
     });
 }
+
+#[test]
+fn a_scan_stopped_before_the_radio_is_on_leaves_it_playing_there() {
+    // as Android's back from its list: no scan, and no first play's seek
+    bench(&[88_000, 95_000, 102_000], &[], |b| {
+        b.plug(true);
+        b.radio.scan();
+        b.radio.stop_scan();
+        b.until("power", |b| {
+            let s = b.radio.state();
+            s.power == Power::On && !s.busy
+        });
+        let s = b.radio.state();
+        assert_eq!((s.scan, s.khz), (None, FIRST_KHZ));
+        assert_eq!(b.scan_done(), None);
+        assert_eq!(b.air().at, units(FIRST_KHZ));
+    });
+}
+
+#[test]
+fn a_scan_does_not_count_as_the_first_play() {
+    bench(&[88_000, 95_000, 102_000], &[], |b| {
+        b.plug(true);
+        b.radio.scan();
+        b.until("scan", |b| b.scan_done().is_some());
+        b.radio.power_down();
+        // the first play proper still seeks down from where it is
+        b.radio.tune(102_000);
+        b.until("station", |b| b.radio.state().khz == 95_000);
+        assert_eq!(b.air().at, units(95_000));
+    });
+}
+

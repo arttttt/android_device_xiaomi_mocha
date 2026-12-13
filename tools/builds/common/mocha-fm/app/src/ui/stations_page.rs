@@ -158,9 +158,8 @@ impl StationsPage {
         // back from the list stops its scan, as in Android's
         let r = Rc::downgrade(radio);
         page.connect_hidden(move |_| {
-            if let Some(radio) = r.upgrade()
-                && radio.state().scan.is_some()
-            {
+            // the one asked for with the radio coming on too
+            if let Some(radio) = r.upgrade() {
                 radio.stop_scan();
             }
         });
