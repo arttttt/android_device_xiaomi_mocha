@@ -14,6 +14,7 @@
 #include <glib-unix.h>
 
 #include "orientation.h"
+#include "retry.h"
 #include "sensor-proxy.h"
 #include "sensors-hal.h"
 
@@ -28,22 +29,43 @@ static const int32_t types[SENSOR_KINDS] = {
 };
 
 struct daemon {
-	struct sensors_hal *hal;
+	GMainLoop *loop;
+	struct sensors_hal *hal;	/* from when the name is ours */
 	struct sensor_proxy *proxy;
 	int32_t handles[SENSOR_KINDS];	/* -1: none, or no HAL now */
+	bool powered[SENSOR_KINDS];	/* on, as the HAL said */
+	struct retry retry;		/* of what the HAL refused */
 	enum orientation orientation;
+	int status;
 };
 
-/* With no HAL now, a sensor claimed is turned on once one is ready */
-static bool power(void *ctx, enum sensor_kind kind, bool on)
+/*
+ * Each sensor turned on or off as its claims want it now, as far as there
+ * is a HAL to ask: one with none is, once there is. What the HAL refuses is
+ * asked for again later, as wanted then.
+ */
+static void power(void *ctx)
 {
 	struct daemon *d = ctx;
-	int32_t handle = d->handles[kind];
+	bool refused = false;
+	int kind;
 
-	if (handle < 0)
-		return true;
-	return on ? sensors_hal_enable(d->hal, handle, PERIOD_NS) :
-		    sensors_hal_disable(d->hal, handle);
+	for (kind = 0; kind < SENSOR_KINDS; kind++) {
+		int32_t handle = d->handles[kind];
+		bool on = sensor_proxy_claimed(d->proxy, kind);
+
+		if (handle < 0 || on == d->powered[kind])
+			continue;
+		if (on ? sensors_hal_enable(d->hal, handle, PERIOD_NS) :
+			 sensors_hal_disable(d->hal, handle))
+			d->powered[kind] = on;
+		else
+			refused = true;
+	}
+	if (refused)
+		retry_later(&d->retry);
+	else
+		retry_reset(&d->retry);
 }
 
 /* The HAL turned everything off as it was set up */
@@ -54,26 +76,38 @@ static void on_ready(void *ctx)
 
 	for (kind = 0; kind < SENSOR_KINDS; kind++) {
 		d->handles[kind] = sensors_hal_find(d->hal, types[kind]);
-		sensor_proxy_set_present(d->proxy, kind, d->handles[kind] >= 0);
-		if (d->handles[kind] >= 0 &&
-		    sensor_proxy_claimed(d->proxy, kind) &&
-		    !power(d, kind, true))
-			g_warning("Sensor type %d, claimed, not turned on",
-				  (int)types[kind]);
+		d->powered[kind] = false;
 	}
+	for (kind = 0; kind < SENSOR_KINDS; kind++)
+		sensor_proxy_set_present(d->proxy, kind, d->handles[kind] >= 0);
+	power(d);
 }
 
 /*
- * The sensors are kept as present: the HAL is restarted with the
- * container, and comes back with them.
+ * The sensors are kept as present, and their claims: the HAL is restarted
+ * with the container, and comes back with them.
  */
 static void on_lost(void *ctx)
 {
 	struct daemon *d = ctx;
 	int kind;
 
-	for (kind = 0; kind < SENSOR_KINDS; kind++)
+	for (kind = 0; kind < SENSOR_KINDS; kind++) {
 		d->handles[kind] = -1;
+		d->powered[kind] = false;
+	}
+	retry_reset(&d->retry);
+}
+
+/* What is on turned off, on the way out */
+static void power_off(struct daemon *d)
+{
+	int kind;
+
+	for (kind = 0; kind < SENSOR_KINDS; kind++)
+		if (d->powered[kind] &&
+		    sensors_hal_disable(d->hal, d->handles[kind]))
+			d->powered[kind] = false;
 }
 
 static void accelerometer(struct daemon *d, const struct sensor_event *e)
@@ -90,6 +124,22 @@ static void accelerometer(struct daemon *d, const struct sensor_event *e)
 	sensor_proxy_orientation(d->proxy, orientation);
 }
 
+/* Which of the sensors an event is of, or SENSOR_KINDS for none */
+static int kind_of(const struct daemon *d, const struct sensor_event *e)
+{
+	int kind;
+
+	for (kind = 0; kind < SENSOR_KINDS; kind++)
+		if (e->handle >= 0 && e->handle == d->handles[kind] &&
+		    e->type == types[kind])
+			break;
+	return kind;
+}
+
+/*
+ * One late from a sensor nobody claims any longer is not a reading, and
+ * the orientation is not turned by it.
+ */
 static void on_events(void *ctx, const struct sensor_event *events, size_t n)
 {
 	struct daemon *d = ctx;
@@ -97,33 +147,47 @@ static void on_events(void *ctx, const struct sensor_event *events, size_t n)
 
 	for (i = 0; i < n; i++) {
 		const struct sensor_event *e = &events[i];
+		int kind = kind_of(d, e);
 
-		if (e->handle < 0)
+		if (kind == SENSOR_KINDS ||
+		    !sensor_proxy_claimed(d->proxy, kind))
 			continue;
-		if (e->handle == d->handles[SENSOR_ACCELEROMETER]) {
+		if (kind == SENSOR_ACCELEROMETER) {
 			accelerometer(d, e);
-		} else if (e->handle == d->handles[SENSOR_LIGHT]) {
+		} else {
 			g_debug("Light %.1f lx", e->values[0]);
 			sensor_proxy_light(d->proxy, e->values[0]);
 		}
 	}
 }
 
+/* The HAL is set up for the one that has the name, and only for it */
 static void on_name_acquired(GDBusConnection *bus, const char *name,
 			     gpointer data)
 {
+	static const struct sensors_hal_ops hal_ops = {
+		.ready = on_ready,
+		.lost = on_lost,
+		.events = on_events,
+	};
+	struct daemon *d = data;
+
 	(void)bus;
-	(void)data;
 	g_message("%s taken", name);
+	if (!d->hal)
+		d->hal = sensors_hal_new(&hal_ops, d);
 }
 
-/* Another took it: this one waits in the bus's queue to have it back */
+/* Another has it, or the bus is gone: for the supervisor to start again */
 static void on_name_lost(GDBusConnection *bus, const char *name,
 			 gpointer data)
 {
+	struct daemon *d = data;
+
 	(void)bus;
-	(void)data;
-	g_message("%s not ours", name);
+	g_warning("%s is not ours", name);
+	d->status = 1;
+	g_main_loop_quit(d->loop);
 }
 
 static gboolean on_signal(gpointer loop)
@@ -134,21 +198,16 @@ static gboolean on_signal(gpointer loop)
 
 int main(void)
 {
-	static const struct sensors_hal_ops hal_ops = {
-		.ready = on_ready,
-		.lost = on_lost,
-		.events = on_events,
-	};
-	static const struct sensor_proxy_ops proxy_ops = { .power = power };
+	static const struct sensor_proxy_ops proxy_ops = { .claims = power };
 	struct daemon d = { .orientation = ORIENTATION_UNDEFINED };
 	GDBusConnection *bus;
-	GMainLoop *loop;
 	GError *err = NULL;
 	guint name_id;
 	int kind;
 
 	for (kind = 0; kind < SENSOR_KINDS; kind++)
 		d.handles[kind] = -1;
+	retry_init(&d.retry, power, &d);
 
 	bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &err);
 	if (!bus) {
@@ -161,30 +220,25 @@ int main(void)
 		g_object_unref(bus);
 		return 1;
 	}
-	d.hal = sensors_hal_new(&hal_ops, &d);
-	if (!d.hal) {
-		g_printerr("No hwbinder\n");
-		sensor_proxy_free(d.proxy);
-		g_object_unref(bus);
-		return 1;
-	}
-	/* As iio-sensor-proxy, which gives it up to whoever asks */
+	d.loop = g_main_loop_new(NULL, FALSE);
+	/*
+	 * Not queued for, and given up to none: a second one, as run by
+	 * hand, goes, rather than set the HAL up for itself.
+	 */
 	name_id = g_bus_own_name_on_connection(
-		bus, PROXY_NAME,
-		G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT |
-			G_BUS_NAME_OWNER_FLAGS_REPLACE,
-		on_name_acquired, on_name_lost, NULL, NULL);
+		bus, PROXY_NAME, G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,
+		on_name_acquired, on_name_lost, &d, NULL);
 
-	loop = g_main_loop_new(NULL, FALSE);
-	g_unix_signal_add(SIGTERM, on_signal, loop);
-	g_unix_signal_add(SIGINT, on_signal, loop);
-	g_main_loop_run(loop);
+	g_unix_signal_add(SIGTERM, on_signal, d.loop);
+	g_unix_signal_add(SIGINT, on_signal, d.loop);
+	g_main_loop_run(d.loop);
 
 	g_bus_unown_name(name_id);
-	/* What is claimed turned off while the HAL is still there */
+	retry_reset(&d.retry);
+	power_off(&d);
 	sensor_proxy_free(d.proxy);
 	sensors_hal_free(d.hal);
 	g_object_unref(bus);
-	g_main_loop_unref(loop);
-	return 0;
+	g_main_loop_unref(d.loop);
+	return d.status;
 }

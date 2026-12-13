@@ -37,6 +37,14 @@ int main(void)
 	       false);
 	expect("a claim after all went turns it on again",
 	       claims_add(claims, ":1.13", 0), true);
+	claims_add(claims, ":1.14", 0);
+
+	claims_clear(claims);
+	expect("a sensor gone lets everyone go", claims_empty(claims), true);
+	expect("...each of them", claims_has(claims, ":1.13") ||
+	       claims_has(claims, ":1.14"), false);
+	expect("a claim after that turns it on again",
+	       claims_add(claims, ":1.13", 0), true);
 
 	claims_free(claims);
 	return failed;

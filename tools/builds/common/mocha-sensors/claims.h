@@ -28,4 +28,7 @@ bool claims_remove(struct claims *claims, const char *sender);
 
 bool claims_empty(const struct claims *claims);
 
+/* Everyone taken off, their watches ended */
+void claims_clear(struct claims *claims);
+
 #endif

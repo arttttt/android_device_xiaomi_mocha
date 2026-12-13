@@ -82,40 +82,47 @@ static void changed(struct sensor_proxy *proxy, const char *property,
 	g_variant_builder_unref(props);
 }
 
-static void answer_waiting(struct sensor *s, const char *error)
+/* The calls waiting from sender, or from everyone for NULL, answered */
+static void answer_waiting(struct sensor *s, const char *sender,
+			   const char *error)
 {
-	guint i;
+	guint i = 0;
 
-	for (i = 0; i < s->waiting->len; i++) {
+	while (i < s->waiting->len) {
 		GDBusMethodInvocation *inv = g_ptr_array_index(s->waiting, i);
 
+		if (sender &&
+		    strcmp(g_dbus_method_invocation_get_sender(inv), sender)) {
+			i++;
+			continue;
+		}
 		if (error)
 			g_dbus_method_invocation_return_error_literal(
 				inv, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, error);
 		else
 			g_dbus_method_invocation_return_value(inv, NULL);
+		g_ptr_array_remove_index(s->waiting, i);
 	}
-	g_ptr_array_set_size(s->waiting, 0);
 }
 
-static void power_off(struct sensor_proxy *proxy, enum sensor_kind kind)
+/* No claims left: the sensor is not wanted on, and its readings stale */
+static void unclaimed(struct sensor_proxy *proxy, enum sensor_kind kind)
 {
-	struct sensor *s = &proxy->sensors[kind];
-
-	if (!proxy->ops->power(proxy->ctx, kind, false))
-		g_warning("The %s could not be turned off", kinds[kind].name);
-	s->reading = false;
-	answer_waiting(s, "Released before it had a reading");
+	g_debug("The %s is released", kinds[kind].name);
+	proxy->sensors[kind].reading = false;
+	proxy->ops->claims(proxy->ctx);
 }
 
-/* The last claim gone turns the sensor off */
 static void release(struct sensor_proxy *proxy, enum sensor_kind kind,
 		    const char *sender)
 {
-	if (!claims_remove(proxy->sensors[kind].claims, sender))
+	struct sensor *s = &proxy->sensors[kind];
+
+	if (!claims_has(s->claims, sender))
 		return;
-	g_debug("The %s is released", kinds[kind].name);
-	power_off(proxy, kind);
+	answer_waiting(s, sender, "Released before it had a reading");
+	if (claims_remove(s->claims, sender))
+		unclaimed(proxy, kind);
 }
 
 static void on_vanished(GDBusConnection *bus, const char *name, gpointer data)
@@ -135,8 +142,9 @@ static void answer_or_wait(struct sensor *s, GDBusMethodInvocation *inv)
 }
 
 /*
- * The first claim turns the sensor on; each is answered once it has a
- * reading, for the claimer to find the property holding one.
+ * The first claim wants the sensor on; each is answered once it has a
+ * reading, for the claimer to find the property holding one. One that
+ * cannot be turned on yet is waited for: the program tries again.
  */
 static void claim(struct sensor_proxy *proxy, enum sensor_kind kind,
 		  const char *sender, GDBusMethodInvocation *inv)
@@ -166,14 +174,7 @@ static void claim(struct sensor_proxy *proxy, enum sensor_kind kind,
 	if (claims_add(s->claims, sender, watch_id)) {
 		g_debug("The %s is claimed", kinds[kind].name);
 		s->reading = false;
-		if (!proxy->ops->power(proxy->ctx, kind, true)) {
-			claims_remove(s->claims, sender);
-			g_dbus_method_invocation_return_error(
-				inv, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
-				"The %s could not be turned on",
-				kinds[kind].name);
-			return;
-		}
+		proxy->ops->claims(proxy->ctx);
 	}
 	answer_or_wait(s, inv);
 }
@@ -281,9 +282,7 @@ void sensor_proxy_free(struct sensor_proxy *proxy)
 	for (kind = 0; kind < SENSOR_KINDS; kind++) {
 		struct sensor *s = &proxy->sensors[kind];
 
-		if (!claims_empty(s->claims))
-			power_off(proxy, kind);
-		answer_waiting(s, "The sensor proxy is going away");
+		answer_waiting(s, NULL, "The sensor proxy is going away");
 		claims_free(s->claims);
 		g_ptr_array_free(s->waiting, TRUE);
 	}
@@ -303,17 +302,18 @@ void sensor_proxy_set_present(struct sensor_proxy *proxy,
 	if (s->present == present)
 		return;
 	s->present = present;
+	if (!present) {
+		answer_waiting(s, NULL, "The sensor is gone");
+		if (!claims_empty(s->claims)) {
+			claims_clear(s->claims);
+			unclaimed(proxy, kind);
+		}
+	}
 	changed(proxy, kinds[kind].has, g_variant_new_boolean(present));
 }
 
 bool sensor_proxy_claimed(const struct sensor_proxy *proxy,
 			  enum sensor_kind kind)
-{
-	return !claims_empty(proxy->sensors[kind].claims);
-}
-
-/* A reading late from a sensor turned off is not one */
-static bool is_on(struct sensor_proxy *proxy, enum sensor_kind kind)
 {
 	return !claims_empty(proxy->sensors[kind].claims);
 }
@@ -324,13 +324,14 @@ static void read_done(struct sensor_proxy *proxy, enum sensor_kind kind)
 	struct sensor *s = &proxy->sensors[kind];
 
 	s->reading = true;
-	answer_waiting(s, NULL);
+	answer_waiting(s, NULL, NULL);
 }
 
+/* A reading late from a sensor turned off is not one */
 void sensor_proxy_orientation(struct sensor_proxy *proxy,
 			      enum orientation orientation)
 {
-	if (!is_on(proxy, SENSOR_ACCELEROMETER))
+	if (!sensor_proxy_claimed(proxy, SENSOR_ACCELEROMETER))
 		return;
 	if (orientation != proxy->orientation) {
 		proxy->orientation = orientation;
@@ -342,7 +343,7 @@ void sensor_proxy_orientation(struct sensor_proxy *proxy,
 
 void sensor_proxy_light(struct sensor_proxy *proxy, double lux)
 {
-	if (!is_on(proxy, SENSOR_LIGHT))
+	if (!sensor_proxy_claimed(proxy, SENSOR_LIGHT))
 		return;
 	if (lux != proxy->lux) {
 		proxy->lux = lux;

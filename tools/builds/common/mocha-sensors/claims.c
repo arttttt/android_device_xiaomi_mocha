@@ -54,3 +54,8 @@ bool claims_empty(const struct claims *claims)
 {
 	return g_hash_table_size(claims->watches) == 0;
 }
+
+void claims_clear(struct claims *claims)
+{
+	g_hash_table_remove_all(claims->watches);
+}
