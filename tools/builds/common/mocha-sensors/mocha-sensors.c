@@ -195,8 +195,14 @@ static void on_name_acquired(GDBusConnection *bus, const char *name,
 
 	(void)bus;
 	g_message("%s taken", name);
-	if (!d->hal)
-		d->hal = sensors_hal_new(&hal_ops, d);
+	if (d->hal)
+		return;
+	d->hal = sensors_hal_new(&hal_ops, d);
+	if (!d->hal) {
+		/* For the supervisor to start a process that may have them */
+		d->status = 1;
+		g_main_loop_quit(d->loop);
+	}
 }
 
 /* Another has it, or the bus is gone: for the supervisor to start again */

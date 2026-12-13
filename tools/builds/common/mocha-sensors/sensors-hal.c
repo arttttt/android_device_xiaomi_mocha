@@ -406,23 +406,35 @@ static GBinderLocalReply *on_callback(GBinderLocalObject *obj,
 }
 
 /*
+ * A queue that can be waited on. libgbinder hands one out whose event flag
+ * it could not map, with only a warning, and waiting on that one fails
+ * with ENOSYS whenever it is empty, for good: no HAL set up again with it
+ * mends it.
+ */
+static GBinderFmq *queue_new(gsize item_size, gsize items)
+{
+	GBinderFmq *queue = gbinder_fmq_new(
+		item_size, items, GBINDER_FMQ_TYPE_SYNC_READ_WRITE,
+		GBINDER_FMQ_FLAG_CONFIGURE_EVENT_FLAG, -1, 0);
+	guint32 state;
+
+	if (queue && gbinder_fmq_try_wait(queue, READ_AND_PROCESS,
+					  &state) == -ENOSYS)
+		g_clear_pointer(&queue, gbinder_fmq_unref);
+	return queue;
+}
+
+/*
  * The pair of queues, made once and given to each HAL in turn, its events'
  * reader stopped before: a HAL takes them with their pointers reset
  * (HalProxy::initialize), and libgbinder 1.1.56 does not close a queue's
- * memory as it frees the queue.
+ * memory as it frees the queue, so ones made again and again would run
+ * out of descriptors.
  */
 static bool queues(struct sensors_hal *hal)
 {
-	if (!hal->events)
-		hal->events = gbinder_fmq_new(
-			SENSOR_EVENT_SIZE, QUEUE_EVENTS,
-			GBINDER_FMQ_TYPE_SYNC_READ_WRITE,
-			GBINDER_FMQ_FLAG_CONFIGURE_EVENT_FLAG, -1, 0);
-	if (!hal->wake_locks)
-		hal->wake_locks = gbinder_fmq_new(
-			sizeof(guint32), QUEUE_WAKE_LOCKS,
-			GBINDER_FMQ_TYPE_SYNC_READ_WRITE,
-			GBINDER_FMQ_FLAG_CONFIGURE_EVENT_FLAG, -1, 0);
+	hal->events = queue_new(SENSOR_EVENT_SIZE, QUEUE_EVENTS);
+	hal->wake_locks = queue_new(sizeof(guint32), QUEUE_WAKE_LOCKS);
 	if (hal->events && hal->wake_locks)
 		return true;
 	g_warning("%s: no event or wake lock queue", SENSORS_FQNAME);
@@ -460,7 +472,7 @@ static bool initialize(struct sensors_hal *hal)
 
 static bool set_up(struct sensors_hal *hal)
 {
-	if (!read_sensors(hal) || !queues(hal) || !initialize(hal))
+	if (!read_sensors(hal) || !initialize(hal))
 		return false;
 	hal->reader = reader_start(hal, hal->events, ++hal->generation);
 	return hal->reader != NULL;
@@ -546,7 +558,10 @@ static void on_got_service(GBinderServiceManager *sm,
 	hal->ops->ready(hal->ctx);
 }
 
-/* A HAL found stays this one's until it dies, whatever its manager does */
+/*
+ * A HAL found stays this one's, whatever its manager does, until it dies
+ * or its events cannot be read
+ */
 static void on_presence(GBinderServiceManager *sm, void *data)
 {
 	if (gbinder_servicemanager_is_present(sm))
@@ -609,6 +624,10 @@ struct sensors_hal *sensors_hal_new(const struct sensors_hal_ops *ops,
 	hal->ctx = ctx;
 	hal->sensors = g_array_new(FALSE, FALSE, sizeof(struct sensor_info));
 	retry_init(&hal->retry, on_retry, hal);
+	if (!queues(hal)) {
+		sensors_hal_free(hal);
+		return NULL;
+	}
 	lookup(hal);
 	return hal;
 }

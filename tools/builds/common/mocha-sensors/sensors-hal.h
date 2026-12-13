@@ -26,7 +26,11 @@ struct sensors_hal_ops {
 
 struct sensors_hal;
 
-/* Starts looking for the HAL, and for a hwbinder until there is one */
+/*
+ * Starts looking for the HAL, and for a hwbinder until there is one. NULL
+ * if there is no memory for the queues the HAL is to be given: nothing
+ * could ever be read.
+ */
 struct sensors_hal *sensors_hal_new(const struct sensors_hal_ops *ops,
 				    void *ctx);
 
