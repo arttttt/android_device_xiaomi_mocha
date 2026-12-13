@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 02:15:29 +0200
+Subject: [PATCH] gs-app-query: Make :dedupe-flags a guint64, as
+ GsAppListFilterFlags is
+
+GsAppListFilterFlags is 64-bit (its mask is G_MAXUINT64, and
+gs-app-list.h asserts its size), and so, since GCC 13, are its values:
+an enumeration with a value outside int's range has constants of its own
+type, not int, in every C mode. They go through gs_app_query_new()'s
+varargs as 64 bits, and :dedupe-flags, a flags property, collected 32
+of them. Where varargs align 64-bit values to 8 bytes, as on 32-bit ARM,
+the next property's name was read from the padding or the value's high
+half: the overview page crashed in g_param_spec_pool_lookup() as it
+loaded, and Software never showed a window.
+
+A guint64 property collects all 64 bits, wherever the values come from.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ lib/gs-app-query.c    | 18 +++++++-----
+ lib/tests/app-query.c | 65 +++++++++++++++++++++++++++++++++++++++++++
+ lib/tests/meson.build |  1 +
+ 3 files changed, 77 insertions(+), 7 deletions(-)
+ create mode 100644 lib/tests/app-query.c
+
+diff --git a/lib/gs-app-query.c b/lib/gs-app-query.c
+index c7df7ad..99cb52e 100644
+--- a/lib/gs-app-query.c
++++ b/lib/gs-app-query.c
+@@ -251,7 +251,7 @@ gs_app_query_get_property (GObject    *object,
+ 		g_value_set_uint (value, self->max_results);
+ 		break;
+ 	case PROP_DEDUPE_FLAGS:
+-		g_value_set_flags (value, self->dedupe_flags);
++		g_value_set_uint64 (value, self->dedupe_flags);
+ 		break;
+ 	case PROP_SORT_FUNC:
+ 		g_value_set_pointer (value, self->sort_func);
+@@ -358,7 +358,7 @@ gs_app_query_set_property (GObject      *object,
+ 	case PROP_DEDUPE_FLAGS:
+ 		/* Construct only. */
+ 		g_assert (self->dedupe_flags == 0);
+-		self->dedupe_flags = g_value_get_flags (value);
++		self->dedupe_flags = g_value_get_uint64 (value);
+ 		break;
+ 	case PROP_SORT_FUNC:
+ 		/* Construct only. */
+@@ -601,14 +601,18 @@ gs_app_query_class_init (GsAppQueryClass *klass)
+ 	 *
+ 	 * Flags to specify how to deduplicate the returned apps, if at all.
+ 	 *
++	 * A #guint64, as #GsAppListFilterFlags is: its values are of that
++	 * type too, so they are passed as 64 bits through the varargs of
++	 * gs_app_query_new(), which a flags property would collect 32 of.
++	 *
+ 	 * Since: 43
+ 	 */
+ 	props[PROP_DEDUPE_FLAGS] =
+-		g_param_spec_flags ("dedupe-flags", "Dedupe Flags",
+-				    "Flags to specify how to deduplicate the returned apps, if at all.",
+-				    GS_TYPE_APP_LIST_FILTER_FLAGS, GS_APP_LIST_FILTER_FLAG_NONE,
+-				    G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
+-				    G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
++		g_param_spec_uint64 ("dedupe-flags", "Dedupe Flags",
++				     "Flags to specify how to deduplicate the returned apps, if at all.",
++				     0, G_MAXUINT64, GS_APP_LIST_FILTER_FLAG_NONE,
++				     G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY |
++				     G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+ 
+ 	/**
+ 	 * GsAppQuery:sort-func: (nullable)
+diff --git a/lib/tests/app-query.c b/lib/tests/app-query.c
+new file mode 100644
+index 0000000..5704f2e
+--- /dev/null
++++ b/lib/tests/app-query.c
+@@ -0,0 +1,65 @@
++/* -*- Mode: C; tab-width: 8; indent-tabs-mode: t; c-basic-offset: 8 -*-
++ * vi:set noexpandtab tabstop=8 shiftwidth=8:
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include <glib.h>
++#include <gnome-software.h>
++
++static void
++test_dedupe_flags_varargs (void)
++{
++	g_autoptr(GsAppQuery) query = NULL;
++
++	g_test_summary ("Test that the properties after dedupe-flags in "
++			"gs_app_query_new() get what was passed for them");
++
++	/* The values of GsAppListFilterFlags are 64-bit, and go through the
++	 * varargs as such: as the overview page passes them, with properties
++	 * after them. Where varargs align 64-bit values to 8 bytes, as on
++	 * 32-bit ARM, a property collecting 32 bits of them reads the rest
++	 * as the next property's name. */
++	query = gs_app_query_new ("is-featured", GS_APP_QUERY_TRISTATE_TRUE,
++				  "max-results", 5,
++				  "dedupe-flags", GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
++						  GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES,
++				  "license-type", GS_APP_QUERY_LICENSE_FOSS,
++				  NULL);
++
++	g_assert_cmpint (gs_app_query_get_is_featured (query), ==, GS_APP_QUERY_TRISTATE_TRUE);
++	g_assert_cmpuint (gs_app_query_get_max_results (query), ==, 5);
++	g_assert_cmphex (gs_app_query_get_dedupe_flags (query), ==,
++			 GS_APP_LIST_FILTER_FLAG_PREFER_INSTALLED |
++			 GS_APP_LIST_FILTER_FLAG_KEY_ID_PROVIDES);
++	g_assert_cmpint (gs_app_query_get_license_type (query), ==, GS_APP_QUERY_LICENSE_FOSS);
++}
++
++static void
++test_dedupe_flags_default (void)
++{
++	g_autoptr(GsAppQuery) query = NULL;
++
++	g_test_summary ("Test that GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT goes through "
++			"gs_app_query_new() whole");
++
++	query = gs_app_query_new ("dedupe-flags", GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT,
++				  "max-results", 7,
++				  NULL);
++
++	g_assert_cmphex (gs_app_query_get_dedupe_flags (query), ==,
++			 GS_APP_QUERY_DEDUPE_FLAGS_DEFAULT);
++	g_assert_cmpuint (gs_app_query_get_max_results (query), ==, 7);
++}
++
++int
++main (int    argc,
++      char **argv)
++{
++	g_test_init (&argc, &argv, NULL);
++
++	g_test_add_func ("/app-query/dedupe-flags/varargs", test_dedupe_flags_varargs);
++	g_test_add_func ("/app-query/dedupe-flags/default", test_dedupe_flags_default);
++
++	return g_test_run ();
++}
+diff --git a/lib/tests/meson.build b/lib/tests/meson.build
+index 37aae15..cc4682c 100644
+--- a/lib/tests/meson.build
++++ b/lib/tests/meson.build
+@@ -4,6 +4,7 @@
+ 
+ libgnomesoftware_tests = {
+   'app-permissions': {},
++  'app-query': {},
+   'css': {},
+   'utils': {},
+ }

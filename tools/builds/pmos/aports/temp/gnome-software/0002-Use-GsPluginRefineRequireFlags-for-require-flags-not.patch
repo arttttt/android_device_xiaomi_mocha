@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 02:25:44 +0200
+Subject: [PATCH 2/2] Use GsPluginRefineRequireFlags for require flags, not
+ guint64
+
+The refine require flags were a guint64 once; they are
+GsPluginRefineRequireFlags, of int's size, and GsAppQuery's
+:refine-require-flags is a flags property. The updates page and
+gnome-software-cmd still held them in guint64s and passed those
+through gs_app_query_new()'s varargs, where the property collected 32
+of the 64 bits. Where varargs align 64-bit values to 8 bytes, as on
+32-bit ARM, it read the padding as the flags and the flags as the next
+property's name: Software crashed as it loaded its updates page.
+
+gnome-software-cmd's parser keeps its guint64, for the G_MAXUINT64 it
+returns for an unknown flag.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ lib/gs-cmd.c          | 8 +++++---
+ src/gs-updates-page.c | 4 ++--
+ 2 files changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/lib/gs-cmd.c b/lib/gs-cmd.c
+index 859e467..769b6e1 100644
+--- a/lib/gs-cmd.c
++++ b/lib/gs-cmd.c
+@@ -19,7 +19,7 @@
+ 
+ typedef struct {
+ 	GsPluginLoader	*plugin_loader;
+-	guint64		 require_flags;
++	GsPluginRefineRequireFlags require_flags;
+ 	guint		 max_results;
+ 	gboolean	 interactive;
+ 	gboolean	 only_freely_licensed;
+@@ -287,6 +287,7 @@ main (int argc, char **argv)
+ 	gboolean verbose = FALSE;
+ 	gint i;
+ 	guint64 cache_age_secs = 0;
++	guint64 parsed_require_flags;
+ 	gint repeat = 1;
+ 	g_auto(GStrv) plugin_blocklist = NULL;
+ 	g_auto(GStrv) plugin_allowlist = NULL;
+@@ -347,11 +348,12 @@ main (int argc, char **argv)
+ 		g_setenv ("GNOME_SOFTWARE_PREFER_LOCAL", "true", TRUE);
+ 
+ 	/* parse any refine flags */
+-	self->require_flags = gs_cmd_parse_refine_require_flags (refine_flags_str, &error);
+-	if (self->require_flags == G_MAXUINT64) {
++	parsed_require_flags = gs_cmd_parse_refine_require_flags (refine_flags_str, &error);
++	if (parsed_require_flags == G_MAXUINT64) {
+ 		g_print ("Flag unknown: %s\n", error->message);
+ 		return EXIT_FAILURE;
+ 	}
++	self->require_flags = parsed_require_flags;
+ 
+ 	/* load plugins */
+ 	self->plugin_loader = gs_plugin_loader_new (NULL, NULL);
+diff --git a/src/gs-updates-page.c b/src/gs-updates-page.c
+index e303a78..9a49612 100644
+--- a/src/gs-updates-page.c
++++ b/src/gs-updates-page.c
+@@ -613,7 +613,7 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
+ 					GAsyncResult *res,
+ 					gpointer user_data)
+ {
+-	guint64 require_flags;
++	GsPluginRefineRequireFlags require_flags;
+ 	GsPluginLoader *plugin_loader = GS_PLUGIN_LOADER (source_object);
+ 	GsUpdatesPage *self = user_data;
+ 	GsPageHelper *helper;
+@@ -647,7 +647,7 @@ gs_updates_page_get_system_finished_cb (GObject *source_object,
+ static void
+ gs_updates_page_load (GsUpdatesPage *self)
+ {
+-	guint64 require_flags;
++	GsPluginRefineRequireFlags require_flags;
+ 	g_autoptr(GsAppQuery) query = NULL;
+ 	g_autoptr(GsPluginJob) plugin_job = NULL;
+ 

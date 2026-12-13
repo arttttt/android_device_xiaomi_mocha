@@ -57,6 +57,14 @@ never with abuild in `aports/`.
   init without `CLONE_PIDFD`, as LXC does on arm64: the kernel carries
   `CLONE_PIDFD` as Linux 5.2 added it, and its legacy clone refuses
   LXC's pidfd argument. The patch goes once the kernel has clone3.
+- `temp/gnome-software` is Alpine's GNOME Software 51.1 with fixes of
+  ours to 64-bit values that `gs_app_query_new()`'s varargs passed to
+  32-bit properties, which on 32-bit ARM shifted the arguments after them,
+  and Software crashed as it started (pmaports#2515): the 64-bit
+  `GsAppListFilterFlags` to `:dedupe-flags`, and the refine require flags
+  held in `guint64`s. Its library's tests, with one for the first fix, run
+  in `check()`. The `9999.` version keeps apk on it; it goes once upstream
+  has the fixes.
 - `hybris/android-headers` is Android 12's headers for building libhybris,
   extracted from the tree by `aports` with the tree's own
   `vendor/halium/libhybris/utils/extract-headers.sh`, which
@@ -138,6 +146,7 @@ Graphics and Phosh:
 | feedbackd | 0.8.11 | 0.8.11 | |
 | gnome-session | 48.0 | 48.0 | |
 | GNOME Settings | 51.2.1 | 51.2.1 | |
+| GNOME Software | 51.1 (`9999.`, ours) | 51.1 | see `temp/gnome-software` above |
 | GTK 4 / GTK 3 | 4.24.2 / 3.24.52 | 4.24.2 / 3.24.52 | |
 | libadwaita | 1.10.0 | 1.10.0 | |
 | GLib | 2.90.2 | 2.90.2 | |

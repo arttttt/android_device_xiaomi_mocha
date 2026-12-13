@@ -1,0 +1,120 @@
+# Forked from Alpine edge (community/gnome-software, 51.1-r0) for fixes of
+# ours to values of 64 bits that gs_app_query_new()'s varargs pass to
+# properties of 32, which on 32-bit ARM shifted the varargs after them and
+# crashed Software as it started (pmaports#2515):
+# - 0001: GsAppQuery:dedupe-flags collected 32 bits of the 64-bit
+#   GsAppListFilterFlags, on the overview page;
+# - 0002: the updates page and gnome-software-cmd held the refine require
+#   flags, of int's size, in guint64s.
+# The tests are built for 0001's, which
+# check() runs with the rest of libgnomesoftware's; Alpine runs none, as
+# lots of the others fail. The 9999. prefix keeps apk from taking
+# Alpine's gnome-software in its place.
+# Contributor: Rasmus Thomsen <oss@cogitri.dev>
+maintainer="team/gnome <achill@achill.org>"
+pkgname=gnome-software
+_pkgver=51.1
+pkgver=9999.$_pkgver
+pkgrel=1
+pkgdesc="Software lets you install and update applications and system extensions"
+url="https://apps.gnome.org/Software"
+arch="all"
+license="GPL-2.0-or-later"
+depends="gnome-app-list"
+makedepends="
+	appstream-dev
+	flatpak-dev
+	fwupd-dev
+	gdk-pixbuf-dev
+	glib-dev
+	gsettings-desktop-schemas-dev
+	gtk-doc
+	gtk4.0-dev
+	itstool
+	json-glib-dev
+	libadwaita-dev
+	libglib-testing-dev
+	libgudev-dev
+	libsoup3-dev
+	libxmlb-dev
+	meson
+	ostree-dev
+	polkit-dev
+	"
+install="$pkgname.post-upgrade"
+subpackages="
+	$pkgname-bash-completion
+	$pkgname-dbg
+	$pkgname-dev
+	$pkgname-doc
+	$pkgname-lang
+	$pkgname-lib
+	$pkgname-plugin-flatpak:flatpak_plugin
+	$pkgname-plugin-sysupdate:sysupdate_plugin
+	$pkgname-systemd
+	"
+source="https://download.gnome.org/sources/gnome-software/${_pkgver%.*}/gnome-software-$_pkgver.tar.xz
+	org.gnome.software.gschema.override
+	0001-gs-app-query-Make-dedupe-flags-a-guint64-as-GsAppLis.patch
+	0002-Use-GsPluginRefineRequireFlags-for-require-flags-not.patch
+	"
+builddir="$srcdir/$pkgname-$_pkgver"
+
+build() {
+	abuild-meson \
+		-Dmalcontent=false \
+		-Dpackagekit=false \
+		-Dhardcoded_proprietary_webapps=false \
+		-Dtests=true \
+		-Dexternal_appstream=true \
+		-Dfwupd=true \
+		-Dsystemd-sysupdate=true \
+		. output
+	meson compile -C output
+}
+
+check() {
+	meson test --print-errorlogs -C output --suite libgnomesoftware
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+	install -Dm644 "$srcdir"/org.gnome.software.gschema.override \
+		-t "$pkgdir"/usr/share/glib-2.0/schemas/
+}
+
+dev() {
+	default_dev
+
+	amove usr/lib/gnome-software/libgnomesoftware.so
+}
+
+lib() {
+	pkgdesc="$pkgdesc (shared library)"
+	depends=""
+
+	amove usr/lib/gnome-software/libgnomesoftware.so.*
+}
+
+flatpak_plugin() {
+	pkgdesc="$pkgdesc (flatpak plugin)"
+	install_if="$pkgname=$pkgver-r$pkgrel flatpak"
+	depends=""
+
+	amove usr/lib/gnome-software/plugins-23/libgs_plugin_flatpak.so
+	amove usr/share/metainfo/org.gnome.Software.Plugin.Flatpak.metainfo.xml
+}
+
+sysupdate_plugin() {
+	pkgdesc="$pkgdesc (systemd sysupdate plugin)"
+	depends=""
+
+	amove usr/lib/gnome-software/plugins-23/libgs_plugin_systemd-sysupdate.so
+}
+
+sha512sums="
+3fc983c3ec0620e067d04ec89f85dd56953b1d9e3e48d747e568be9f70712b8f0ef88d7481e072b061ce1aff790ad7191f147806097fb0fe2b98b159a7e9413b  gnome-software-51.1.tar.xz
+fa82dfdaaa89554ae0882be6ed25ebcb48e7c9120c645401f369d1f888712002b2627900f629515136d66cf05dcb7d3a09d2bfd775c8063d3ec2d39c64cb1a5b  org.gnome.software.gschema.override
+cde0a7fb321ac65bf425cb8a304f1162d885a7c045e5cbffebb77bfd6faa56f7ca4162677d58533c1f316cc714a1ffa02f1bc9407b49047a6e04c14333f79187  0001-gs-app-query-Make-dedupe-flags-a-guint64-as-GsAppLis.patch
+a5433aced214f31b1e1bded6b7ef5dd152edc09cdbc93884199f1829f5d00c8601ccc5b3f6ae8506b1d9ce4d852a87fd1f1683aa5071f2f52ab1c08b152e3881  0002-Use-GsPluginRefineRequireFlags-for-require-flags-not.patch
+"
