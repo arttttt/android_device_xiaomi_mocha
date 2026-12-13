@@ -1,0 +1,18 @@
+[package]
+name = "mocha-fm"
+description = "FM radio for the Mi Pad's tuner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fm-core = { path = "../core" }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+async-channel = "2"
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+libpulse-binding = "2.30"
+libpulse-glib-binding = "2.29"
+
+[dev-dependencies]
+fm-core = { path = "../core", features = ["fake"] }

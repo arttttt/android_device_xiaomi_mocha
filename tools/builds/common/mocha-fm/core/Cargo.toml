@@ -1,0 +1,15 @@
+[package]
+name = "fm-core"
+description = "The Mi Pad's FM tuner: V4L2, RDS, bands and stations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc = "0.2"
+rusqlite = "0.44"
+
+[features]
+# fake: a tuner for tests, for the app's
+fake = []

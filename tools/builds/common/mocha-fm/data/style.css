@@ -1,0 +1,43 @@
+/* The frequency big, as Android's app has it */
+.frequency {
+  font-size: 60pt;
+  font-weight: 300;
+  font-feature-settings: "tnum";
+}
+
+.frequency-unit {
+  font-size: 15pt;
+}
+
+button.control {
+  min-width: 52px;
+  min-height: 52px;
+}
+
+button.control image {
+  -gtk-icon-size: 22px;
+}
+
+button.play {
+  min-width: 84px;
+  min-height: 84px;
+}
+
+button.play image {
+  -gtk-icon-size: 34px;
+}
+
+.favorite {
+  padding: 8px 4px 10px 12px;
+}
+
+.favorite-frequency {
+  font-weight: 700;
+  font-feature-settings: "tnum";
+}
+
+/* The station playing, in the grid and the list */
+.favorite.current .favorite-frequency,
+row.current .title {
+  color: var(--accent-color);
+}

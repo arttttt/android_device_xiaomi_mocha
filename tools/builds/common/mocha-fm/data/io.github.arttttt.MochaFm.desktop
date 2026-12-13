@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=FM Radio
+Name[ru]=FM-радио
+Comment=Listen to FM radio on the tablet's tuner
+Comment[ru]=FM-радио на тюнере планшета
+Exec=mocha-fm
+Icon=io.github.arttttt.MochaFm
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=radio;fm;tuner;rds;station;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

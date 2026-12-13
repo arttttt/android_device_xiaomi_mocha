@@ -1,0 +1,15 @@
+# FM radio for the Mi Pad's tuner: fm-core is the radio without a face
+# (the tuner through V4L2, RDS, the bands, the stations kept), mocha-fm
+# the app, GTK 4 and libadwaita, with its sound through PulseAudio.
+[workspace]
+members = ["core", "app"]
+resolver = "3"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT AND Apache-2.0"
+rust-version = "1.92"
+
+[profile.release]
+lto = "thin"

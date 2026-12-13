@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.arttttt.MochaFm</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT AND Apache-2.0</project_license>
+  <name>FM Radio</name>
+  <summary>FM radio on the Xiaomi Mi Pad's tuner</summary>
+  <description>
+    <p>
+      The tablet's FM radio, as its Android app has it: the station's name
+      and radio text from RDS, seeking and stepping through the band,
+      favorites, and a station list filled by a scan of the band. The
+      headphones are the antenna.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.arttttt.MochaFm.desktop</launchable>
+  <url type="homepage">https://github.com/arttttt/android_device_xiaomi_mocha</url>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
+  <releases>
+    <release version="1.0.0" date="2026-12-13"/>
+  </releases>
+</component>

@@ -2,9 +2,9 @@
 
 What is here can serve any Linux that runs on mocha over Halium, whatever
 its packaging, init system or libc: whole programs, each with a build of
-its own (meson) and its tests, and files that need no build, installed as
-they are. A system takes what it wants of it, the way it takes anyone's
-program.
+its own (meson, or Cargo) and its tests, and files that need no build,
+installed as they are. A system takes what it wants of it, the way it
+takes anyone's program.
 
 What is a system's alone stays under `tools/builds/<system>/`: its init
 scripts, the settings of its desktop, and its patches, to its libc or to
@@ -21,6 +21,7 @@ and its sum are pmOS's form; another system takes `<name>/` in its own.
 |---|---|
 | `mocha-touchkeys` | the touch keys below the screen, for Phosh: home as `KEY_HOMEPAGE` (the overview), a tap on menu as `KEY_MENU` (the app list), a long press as F10 (the app's menu), back that hides the screen keyboard while it is shown (told by `mocha-touchkeys-session`, its part in the session), and the keys' light through Android's light HAL |
 | `mocha-vibrator` | the vibrator as Linux has vibrators: a force feedback input device, which feedbackd drives, its effects played through Android's vibrator HAL |
+| `mocha-fm` | FM radio on the tablet's tuner, as its Android app has it, for any desktop (Phosh, GNOME, Plasma): the kernel's V4L2 radio, RDS (the station's name and text), seeks, favorites and a scanned station list, in Rust, GTK 4 and libadwaita; its sound the audio HAL's patch from the tuner, through PulseAudio's `module-droid-fm`, and MPRIS for the lock screen and media keys |
 | `halium-lxc` | the Halium container: LXC's `config` and its `pre-start.sh` hook, both for `/var/lib/lxc/android/` |
 
 A udev rule that says what a program's device is goes with the program,
