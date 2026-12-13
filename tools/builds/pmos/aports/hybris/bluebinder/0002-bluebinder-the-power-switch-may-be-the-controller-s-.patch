@@ -1,0 +1,99 @@
+From 349af88e275a52384d5e481064c0d624c8566d1d Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 04:53:14 +0200
+Subject: [PATCH 2/2] bluebinder: the power switch may be the controller's own
+ rfkill
+
+The host's Bluetooth power is read from the rfkill switch named
+"bluetooth". A board may have none: on Tegra boards the platform's
+Bluetooth switch is "bluedroid_pm", the chip's power, which the HAL
+side (brcm-uim) turns on and off around every initialize() and close().
+Nothing then tells the HAL to close when the host turns Bluetooth off
+or to initialize when it turns it back on; a block of every Bluetooth
+switch cuts the chip's power under an initialized HAL, and the
+controller never answers again.
+
+BLUEBINDER_POWER_RFKILL names the switch instead, and "controller" is
+the vhci controller's own, which the host blocks along with the rest.
+The recovery hint taken from other switches' unblocks is off then: one
+of them is the chip's power, which the HAL unblocks in the middle of
+an initialization, and a second initialize() there is the wrong answer.
+
+Without the variable nothing changes.
+---
+ bluebinder.c | 33 +++++++++++++++++++++++++++++----
+ 1 file changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/bluebinder.c b/bluebinder.c
+index 2adac5e..65b763f 100644
+--- a/bluebinder.c
++++ b/bluebinder.c
+@@ -236,6 +236,9 @@ struct proxy {
+     int rfkill_watch_id;
+     int own_hci_index;
+     int global_bt_rfkill_index;
++    /* The switch is the controller's own rfkill, not one by this name. */
++    bool power_rfkill_is_controller;
++    const char *power_rfkill_name;
+     bool bluetooth_powered;
+     bool bluetooth_powered_known;
+ 
+@@ -313,8 +316,12 @@ is_global_bt_rfkill_index(
+         return proxy->global_bt_rfkill_index == idx;
+     }
+ 
+-    if (!read_rfkill_name(idx, name, sizeof(name))
+-            || strcmp(name, "bluetooth")) {
++    if (proxy->power_rfkill_is_controller) {
++        if (idx != proxy->own_hci_index) {
++            return FALSE;
++        }
++    } else if (!read_rfkill_name(idx, name, sizeof(name))
++            || strcmp(name, proxy->power_rfkill_name)) {
+         return FALSE;
+     }
+ 
+@@ -1148,7 +1155,7 @@ rfkill_callback(
+                 gboolean bluetooth_on = !(event.soft || event.hard);
+                 if (is_global_bt_rfkill_index(proxy, event.idx)) {
+                     /*
+-                     * The global "bluetooth" rfkill is the requested host power
++                     * The global power rfkill is the requested host power
+                      * state, so mirror changes to binder. An on event also
+                      * retries HAL initialization if binder is still not ready.
+                      */
+@@ -1166,8 +1173,13 @@ rfkill_callback(
+                         configure_bt(proxy, bluetooth_on);
+                         configured_power_event = true;
+                     }
+-                } else {
++                } else if (!proxy->power_rfkill_is_controller) {
+                     /*
++                     * With the controller's own rfkill as the power switch,
++                     * the others are left alone: one of them may be the
++                     * chip's power, which the HAL itself unblocks in the
++                     * middle of an initialization.
++                     *
+                      * Per-controller unblocked events are recovery hints: if
+                      * binder should already be powered but HAL init has not
+                      * completed, retry once for this rfkill batch.
+@@ -1220,6 +1232,19 @@ int main(int argc, char *argv[])
+     proxy.own_hci_index = -1;
+     proxy.global_bt_rfkill_index = -1;
+ 
++    /*
++     * The rfkill switch whose state is the power the host asks for: the one
++     * named "bluetooth", or the one BLUEBINDER_POWER_RFKILL names, where
++     * "controller" is the vhci controller's own. That suits a board whose
++     * only other Bluetooth switch is the chip's power, which the HAL holds.
++     */
++    proxy.power_rfkill_name = getenv("BLUEBINDER_POWER_RFKILL");
++    if (!proxy.power_rfkill_name || !*proxy.power_rfkill_name) {
++        proxy.power_rfkill_name = "bluetooth";
++    }
++    proxy.power_rfkill_is_controller =
++        !strcmp(proxy.power_rfkill_name, "controller");
++
+     proxy.sm = gbinder_servicemanager_new(GBINDER_DEFAULT_BINDER);
+     if (!proxy.sm) {
+         fprintf(stderr, "Failed to connect to %s servicemanager\n", GBINDER_DEFAULT_BINDER);

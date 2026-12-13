@@ -1,0 +1,105 @@
+From 87d8ea3a317952c2b63cbf7777d29e07d270b56c Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 04:52:17 +0200
+Subject: [PATCH 1/2] bluebinder: quit when the HAL dies, not reconnect to
+ close it
+
+On the HAL's death bluebinder looked up the new instance and sent it
+close(). A new instance has never been initialized, and the default
+HIDL implementation does not survive that: BluetoothHci::close() calls
+the unlink callback initialize() sets, finds it empty and aborts. The
+HAL is started again, bluebinder sends close() again, and Bluetooth
+stays down in a crash loop for as long as both run.
+
+Initializing the new instance instead is not enough either: the
+controller behind it has lost what the host configured, and a kernel
+without the Hardware Error event cannot be told to set it up again.
+
+So quit, with a status that says something went wrong. The service
+manager starts bluebinder again; the new one creates a new vhci device,
+and the host sets that controller up from the start.
+---
+ bluebinder.c | 55 +++++++++++++++-------------------------------------
+ 1 file changed, 16 insertions(+), 39 deletions(-)
+
+diff --git a/bluebinder.c b/bluebinder.c
+index e0cdcd9..2adac5e 100644
+--- a/bluebinder.c
++++ b/bluebinder.c
+@@ -245,6 +245,7 @@ struct proxy {
+     const struct bluetooth_hal_protocol *protocol;
+ 
+     bool bluetooth_hal_initialized;
++    bool remote_died;
+ 
+     int death_id;
+ 
+@@ -771,46 +772,18 @@ binder_remote_died(
+     void* user_data)
+ {
+     struct proxy *proxy = user_data;
+-    char *fqname = NULL;
+-    int status;
+-
+-    fprintf(stderr, "Remote has died, trying to reconnect...\n");
+-    clear_pending_acls(proxy);
+-
+-    gbinder_client_unref(proxy->binder_client);
+-    proxy->binder_client = NULL;
+-
+-    gbinder_remote_object_remove_handler(proxy->remote, proxy->death_id);
+-    gbinder_remote_object_unref(proxy->remote);
+-
+-    fqname = g_strdup_printf("%s/%s", proxy->protocol->service_name, proxy->protocol->service_slot);
+-
+-    int retries = 0;
+-    while (retries < 10) {
+-        proxy->remote = gbinder_remote_object_ref
+-            (gbinder_servicemanager_get_service_sync(proxy->sm, fqname, &status));
+-
+-        if (proxy->remote) {
+-            proxy->death_id = gbinder_remote_object_add_death_handler
+-                    (proxy->remote, binder_remote_died, proxy);
+-            break;
+-        }
+ 
+-        sleep(1);
+-        retries++;
+-    }
+-
+-    g_free(fqname);
+-
+-    if (!proxy->remote) goto failed;
+-
+-    proxy->binder_client = gbinder_client_new(proxy->remote, proxy->protocol->service_iface);
+-
+-    configure_bt(proxy, FALSE);
+-
+-    return;
+-
+-failed:
++    /*
++     * What comes up in the HAL's place is a new instance, never initialized:
++     * the default HIDL one aborts on a close() before initialize(), and the
++     * controller behind it has lost what the host set up, which a kernel
++     * without the Hardware Error event has no way to redo. A new vhci
++     * device does it: the service manager starts bluebinder again, and the
++     * host sets the new controller up from the start.
++     */
++    fprintf(stderr, "Remote has died, quitting\n");
++    proxy->bluetooth_hal_initialized = FALSE;
++    proxy->remote_died = TRUE;
+     g_main_loop_quit(proxy->loop);
+ }
+ 
+@@ -1350,6 +1323,10 @@ int main(int argc, char *argv[])
+         proxy.loop = g_main_loop_new(NULL, FALSE);
+         g_main_loop_run(proxy.loop);
+         g_main_loop_unref(proxy.loop);
++
++        if (proxy.remote_died) {
++            err = 1;
++        }
+     }
+ 
+     if (proxy.bluetooth_hal_initialized) {

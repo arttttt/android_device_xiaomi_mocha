@@ -4,9 +4,15 @@ description="Bluetooth of the Android container's HAL, as BlueZ's controller"
 
 supervisor=supervise-daemon
 command=/usr/sbin/bluebinder
+# The host's Bluetooth switch is the controller's own rfkill: the board's
+# other one, bluedroid_pm, is the chip's power, and brcm-uim in the
+# container turns it on and off around the HAL's initialize() and close().
+# A switch-off then closes the HAL and a switch-on initializes it, as
+# Android's Bluetooth toggle does.
+supervise_daemon_args="--env BLUEBINDER_POWER_RFKILL=controller"
 # Until the container's HAL is up, bluebinder finds no service and exits;
-# and when the HAL dies for longer than it waits, it gives up. Either way
-# it is started again, and a new one initialises the HAL anew.
+# and when the HAL dies, it quits (0001). Either way it is started again,
+# and a new one initialises the HAL anew on a new controller.
 respawn_delay=2
 respawn_max=0
 
