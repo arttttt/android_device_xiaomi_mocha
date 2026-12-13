@@ -3,7 +3,8 @@
 description="Bluetooth of the Android container's HAL, as BlueZ's controller"
 
 supervisor=supervise-daemon
-command=/usr/sbin/bluebinder
+# Waits for the container's brcm-uim, then runs /usr/sbin/bluebinder.
+command=/usr/libexec/bluebinder-container-ready
 # The host's Bluetooth switch is the controller's own rfkill: the board's
 # other one, bluedroid_pm, is the chip's power, and brcm-uim in the
 # container turns it on and off around the HAL's initialize() and close().
@@ -20,4 +21,10 @@ depend() {
 	# The HAL is in the container, which stops it with itself.
 	need lxc-android
 	before bluetooth
+	# util-linux's rfkill service saves one state per type, the last
+	# switch's, at its stop. The controller's own comes after the chip's
+	# power (bluedroid_pm), which brcm-uim blocks whenever the HAL closes:
+	# without the controller, Bluetooth would be saved as blocked and come
+	# up off at every boot. Stopping after rfkill keeps it there.
+	before rfkill
 }

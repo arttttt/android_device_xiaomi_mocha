@@ -1,0 +1,17 @@
+#!/bin/sh
+# bluebinder, once the Android container can take Bluetooth.
+#
+# hwservicemanager starts the Bluetooth HAL on the first request, early in
+# the container's boot, and a HAL initialised then is too early: the
+# address it reads is named by ro.bt.bdaddr_path, which init sets at
+# post-fs-data, and the controller's line discipline is attached by
+# brcm-uim, which starts with class main. The first aborts the HAL, the
+# second fails the initialisation. uim running means both are there.
+#
+# The service supervisor runs this in the background, so the wait holds
+# up nothing else at boot; exec leaves it bluebinder's pid.
+while [ "$(lxc-attach -n android --clear-env -- \
+		/system/bin/getprop init.svc.uim 2>/dev/null)" != running ]; do
+	sleep 1
+done
+exec /usr/sbin/bluebinder "$@"
