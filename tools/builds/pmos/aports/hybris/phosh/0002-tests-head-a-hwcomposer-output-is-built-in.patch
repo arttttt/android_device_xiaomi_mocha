@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Sun, 13 Dec 2026 01:44:35 +0200
+Subject: [PATCH 2/2] tests: head: a hwcomposer output is built in
+
+phoc's hwcomposer backend names its outputs HWCOMPOSER-<n>: Android's
+composer drives the device's own panel.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/test-head.c | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/tests/test-head.c b/tests/test-head.c
+index 9b90f0ad..09e5c1fd 100644
+--- a/tests/test-head.c
++++ b/tests/test-head.c
+@@ -131,6 +131,39 @@ test_phosh_head_set_transform (void)
+ }
+ 
+ 
++/* A head takes its connector type from its name (phosh_head_handle_name),
++ * and whether it is built in from that type (phosh_head_is_builtin) */
++static void
++test_phosh_head_conn_type_hwcomposer (void)
++{
++  PhoshMonitorConnectorType type;
++
++  /* the outputs of phoc's hwcomposer backend: Android's composer drives the
++   * device's own panel */
++  type = phosh_monitor_connector_type_from_name ("HWCOMPOSER-1");
++  g_assert_cmpint (type, ==, PHOSH_MONITOR_CONNECTOR_TYPE_HWC);
++  g_assert_true (phosh_monitor_connector_is_builtin (type));
++
++  type = phosh_monitor_connector_type_from_name ("HWCOMPOSER-2");
++  g_assert_cmpint (type, ==, PHOSH_MONITOR_CONNECTOR_TYPE_HWC);
++
++  /* the prefix, not a name that merely starts alike */
++  type = phosh_monitor_connector_type_from_name ("HWCOMPOSER");
++  g_assert_cmpint (type, ==, PHOSH_MONITOR_CONNECTOR_TYPE_Unknown);
++  g_assert_false (phosh_monitor_connector_is_builtin (type));
++
++  /* the others as they were */
++  type = phosh_monitor_connector_type_from_name ("DSI-1");
++  g_assert_cmpint (type, ==, PHOSH_MONITOR_CONNECTOR_TYPE_DSI);
++  g_assert_true (phosh_monitor_connector_is_builtin (type));
++  type = phosh_monitor_connector_type_from_name ("HDMI-A-1");
++  g_assert_cmpint (type, ==, PHOSH_MONITOR_CONNECTOR_TYPE_HDMIA);
++  g_assert_false (phosh_monitor_connector_is_builtin (type));
++  type = phosh_monitor_connector_type_from_name ("HEADLESS-1");
++  g_assert_false (phosh_monitor_connector_is_builtin (type));
++}
++
++
+ int
+ main (int   argc,
+       char *argv[])
+@@ -138,6 +171,7 @@ main (int   argc,
+   g_test_init (&argc, &argv, NULL);
+ 
+   g_test_add_func("/phosh/head/layout/set_transform", test_phosh_head_set_transform);
++  g_test_add_func("/phosh/head/conn_type/hwcomposer", test_phosh_head_conn_type_hwcomposer);
+ 
+   return g_test_run();
+ }

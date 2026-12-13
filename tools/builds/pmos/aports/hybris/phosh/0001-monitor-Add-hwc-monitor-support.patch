@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Erfan Abdi <erfangplus@gmail.com>
+Date: Thu, 22 Oct 2020 04:28:12 +0330
+Subject: [PATCH 1/2] monitor: Add hwc monitor support
+
+(cherry picked from https://github.com/droidian/phosh commit
+d775d8152bd2d291560e4fb19041e5fc218eabcc, as Droidian carries it to 0.55)
+---
+ src/monitor/monitor.c | 3 +++
+ src/monitor/monitor.h | 2 ++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/src/monitor/monitor.c b/src/monitor/monitor.c
+index 413e7002..f832af6f 100644
+--- a/src/monitor/monitor.c
++++ b/src/monitor/monitor.c
+@@ -665,6 +665,8 @@ phosh_monitor_connector_type_from_name (const char *name)
+     return PHOSH_MONITOR_CONNECTOR_TYPE_eDP;
+   else if (g_str_has_prefix (name, "DSI-"))
+     return PHOSH_MONITOR_CONNECTOR_TYPE_DSI;
++  else if (g_str_has_prefix (name, "HWCOMPOSER-"))
++    return PHOSH_MONITOR_CONNECTOR_TYPE_HWC;
+   else if (g_str_has_prefix (name, "HEADLESS-"))
+     return PHOSH_MONITOR_CONNECTOR_TYPE_VIRTUAL;
+   else if (g_str_has_prefix (name, "WL-"))
+@@ -683,6 +685,7 @@ phosh_monitor_connector_is_builtin (PhoshMonitorConnectorType conn_type)
+   case PHOSH_MONITOR_CONNECTOR_TYPE_eDP:
+   case PHOSH_MONITOR_CONNECTOR_TYPE_LVDS:
+   case PHOSH_MONITOR_CONNECTOR_TYPE_DSI:
++  case PHOSH_MONITOR_CONNECTOR_TYPE_HWC:
+     return TRUE;
+   case PHOSH_MONITOR_CONNECTOR_TYPE_Unknown:
+   case PHOSH_MONITOR_CONNECTOR_TYPE_VGA:
+diff --git a/src/monitor/monitor.h b/src/monitor/monitor.h
+index 30763dd8..8aaa0bfe 100644
+--- a/src/monitor/monitor.h
++++ b/src/monitor/monitor.h
+@@ -36,6 +36,7 @@ G_BEGIN_DECLS
+  * @PHOSH_MONITOR_CONNECTOR_TYPE_eDP: a eDP connector
+  * @PHOSH_MONITOR_CONNECTOR_TYPE_VIRTUAL: a Virtual connector
+  * @PHOSH_MONITOR_CONNECTOR_TYPE_DSI: a DSI connector
++ * @PHOSH_MONITOR_CONNECTOR_TYPE_HWC: a HWC connector
+  *
+  * This matches the values in drm_mode.h
+  */
+@@ -58,6 +59,7 @@ typedef enum _PhoshMonitorConnectorType
+   PHOSH_MONITOR_CONNECTOR_TYPE_eDP = 14,
+   PHOSH_MONITOR_CONNECTOR_TYPE_VIRTUAL = 15,
+   PHOSH_MONITOR_CONNECTOR_TYPE_DSI = 16,
++  PHOSH_MONITOR_CONNECTOR_TYPE_HWC = 17,
+ } PhoshMonitorConnectorType;
+ 
+ /**

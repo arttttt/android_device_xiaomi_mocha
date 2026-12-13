@@ -73,6 +73,10 @@ never with abuild in `aports/`.
   wlroots renders with GLES2 alone. `/usr/bin/phoc` names the hwcomposer
   backend to the binary, whatever backends the session asks for. The
   `9999.` version keeps apk on it.
+- `hybris/phosh` is Alpine's Phosh with Droidian's patch that takes the
+  hwcomposer backend's outputs, `HWCOMPOSER-<n>`, for the built-in panel:
+  Phosh drives the backlight, and so the brightness slider, and rotates
+  only a built-in panel. The `9999.` version keeps apk on it.
 - `hybris/pulseaudio-pulsecore-dev` is PulseAudio's core headers and
   `pulsecore.pc`, from the release Alpine's pulseaudio is built from.
   Upstream does not install them, for modules built outside PulseAudio;
@@ -127,7 +131,7 @@ Graphics and Phosh:
 
 | Component | In use | Latest stable | Notes |
 |---|---|---|---|
-| Phosh | 0.59.0 | 0.59.0 | |
+| Phosh | 0.59.0 (`9999.`, ours) | 0.59.0 | see `hybris/phosh` above |
 | phoc | 0.59.0 (`9999.`, ours) | 0.59.0 | see `hybris/phoc` above |
 | wlroots, in phoc | 0.20.2 | 0.20.2 | |
 | Squeekboard | 1.43.1 | 1.43.1 | |

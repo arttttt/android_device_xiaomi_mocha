@@ -1,0 +1,147 @@
+# Forked from Alpine edge (community/phosh, 0.59.0-r3) for the outputs of
+# phoc's hwcomposer backend, HWCOMPOSER-<n>: with Droidian's 0001 Phosh
+# takes them for the built-in panel they are, which Phosh's backlight, the
+# brightness slider, and its rotation need; 0002 tests it. Without it a
+# hwcomposer output is of an unknown connector, which Phosh looks for no
+# platform backlight for. The 9999. prefix keeps apk from taking Alpine's
+# phosh in its place. No LTO, as phoc has none: lto1 crashed in its IPA
+# passes linking phoc where pmbootstrap builds armv7, under qemu-arm.
+# Contributor: Bart Ribbers <bribbers@disroot.org>
+# Contributor: Danct12 <danct12@disroot.org>
+# Contributor: Newbyte <newbyte@disroot.org>
+# Contributor: Rasmus Thomsen <oss@cogitri.dev>
+maintainer="team/phosh <newbyte@postmarketos.org>"
+pkgname=phosh
+_pkgver=0.59.0
+pkgver=9999.$_pkgver
+pkgrel=0
+pkgdesc="Wayland shell for GNOME on mobile devices"
+arch="armv7"
+url="https://gitlab.gnome.org/World/Phosh/phosh"
+license="GPL-3.0-only"
+triggers="$pkgname.trigger=/usr/lib/phosh/plugins/prefs"
+depends="
+	$pkgname-schemas
+	adwaita-fonts
+	adwaita-icon-theme
+	bash
+	dbus-x11
+	dbus:org.freedesktop.Secrets
+	desktop-file-utils
+	gnome-control-center
+	gnome-session
+	gnome-settings-daemon
+	gnome-shell-schemas
+	gsettings-desktop-schemas
+	phoc
+	phosh-keyboard
+	polkit-elogind
+	slurp
+	xwayland
+	"
+makedepends="
+	appstream-dev
+	callaudiod-dev
+	dconf-dev
+	elogind-dev
+	evince-dev
+	evolution-data-server-dev
+	feedbackd-dev
+	gcr-dev
+	gettext-dev
+	glib-dev
+	gmobile-dev
+	gnome-bluetooth-dev
+	gnome-desktop-dev
+	gtk+3.0-dev
+	libadwaita-dev
+	libgudev-dev
+	libhandy1-dev
+	libsecret-dev
+	linux-pam-dev
+	meson
+	modemmanager-dev
+	networkmanager-dev
+	pipewire-dev
+	polkit-elogind-dev
+	pulseaudio-dev
+	py3-docutils
+	qrcodegen-dev
+	upower-dev
+	wayland-dev
+	wayland-protocols
+	"
+# bash: tools/check-exported-symbols and check-deprecated-ui-props, which
+# the tests run, are bash scripts, and bash is in depends alone, which
+# abuild does not install to build
+checkdepends="bash xvfb-run xmlstarlet"
+# the ordering here is important - libphosh split functions need to run first to move the libphosh-0
+# headers/pkgconfig/lib into the libphosh packages, before the top level -dev package gobbles
+# up the rest.
+subpackages="
+	libphosh:libs
+	libphosh-dev:libphosh_dev
+	$pkgname-dbg
+	$pkgname-dev
+	$pkgname-doc
+	$pkgname-lang
+	$pkgname-portalsconf::noarch
+	$pkgname-schemas::noarch
+	$pkgname-systemd
+	"
+source="https://sources.phosh.mobi/releases/phosh/phosh-$_pkgver.tar.xz
+	firefox-esr.patch
+	0001-monitor-Add-hwc-monitor-support.patch
+	0002-tests-head-a-hwcomposer-output-is-built-in.patch
+	"
+builddir="$srcdir/$pkgname-$_pkgver"
+somask="libphoshsearch.so"
+
+prepare() {
+	default_prepare
+	sed -i 's/\.rc/_rc/' meson.build
+}
+
+build() {
+	# phoc tests need a running Wayland compositor
+	abuild-meson \
+		-Db_lto=false \
+		-Dphoc_tests=disabled \
+		-Dman=true \
+		-Dbindings-lib=true \
+		. output
+	meson compile -C output
+}
+
+check() {
+	xvfb-run -a meson test --print-errorlogs -C output
+}
+
+package() {
+	DESTDIR="$pkgdir/" meson install --no-rebuild --skip-subprojects -C output
+}
+
+portalsconf() {
+	install_if="$pkgname=$pkgver-r$pkgrel xdg-desktop-portal>=1.17.1"
+	amove usr/share/xdg-desktop-portal/phosh-portals.conf
+}
+
+libphosh_dev() {
+	amove usr/include/libphosh-*
+	amove usr/lib/libphosh-*.so
+	amove usr/lib/pkgconfig/libphosh-*.pc
+}
+
+schemas() {
+	pkgdesc="$pkgdesc (schemas)"
+	depends=
+
+	amove usr/share/glib-2.0/schemas
+}
+
+sha512sums="
+dbbe0149092f350c7eda01c12a4729c7b36e38ae782ed79adcf30825f8a0bf06efc3b7d40ba1d50e039427fc6ef97dd6663538882cb8e3d1ae426a0e3a9aadac  phosh-0.59.0.tar.xz
+e8b1df4cef1eb4386e603c1455aac87d9bf83b02298a39d6cf081543c12c11a6ace958db643153fd0bb8f70a70523fc427b98a672083fb81cf81542f2a5abad2  firefox-esr.patch
+48d66da4d3955ce76efe6239cdad374359e60b2ee21ec4e4e30aa50f8ca333969f1fe8e56c1296d69bf234019273172f27cfa876e176e6cf4f09f1feb35b097d  0001-monitor-Add-hwc-monitor-support.patch
+e433d6ea03b63f4f19e3adcd9095a0303b05733c8fcc2075d4caa3155cd3bdc0de641332283a628874297e2320d5b1be28114f20363e27877ae9d5ba88a2a61b  0002-tests-head-a-hwcomposer-output-is-built-in.patch
+"
