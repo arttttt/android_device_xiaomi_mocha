@@ -8,7 +8,7 @@
 # aports packs as mocha-fm.tar and sums here.
 pkgname=mocha-fm
 pkgver=1.0.0
-pkgrel=0
+pkgrel=1
 pkgdesc="FM radio for the Xiaomi Mi Pad's tuner"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT AND Apache-2.0"
