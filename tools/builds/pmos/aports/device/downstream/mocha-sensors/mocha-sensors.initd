@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# The accelerometer and the light sensor: mocha-sensors reads them from
+# Android's sensors HAL and gives them as iio-sensor-proxy does, on the
+# system bus.
+
+description="The accelerometer and light sensor, as iio-sensor-proxy gives them"
+
+supervisor=supervise-daemon
+command=/usr/bin/mocha-sensors
+output_log=/var/log/mocha-sensors.log
+error_log=/var/log/mocha-sensors.log
+# A crash is all there is to restart it for, as often as it takes: it
+# waits for the HAL itself.
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	need dbus
+}

@@ -123,6 +123,10 @@ never with abuild in `aports/`.
 - `device/downstream/mocha-charge-led` packages `../common/mocha-charge-led`,
   the battery light from the health HAL as LineageOS shows it, with the
   OpenRC service. The device package depends on it.
+- `device/downstream/mocha-sensors` packages `../common/mocha-sensors`,
+  the accelerometer and the light sensor as `net.hadess.SensorProxy`,
+  iio-sensor-proxy's interface, from Android's sensors HAL, with the
+  OpenRC service.
 - `device/downstream/mocha-fm` packages `../common/mocha-fm`, the FM
   radio app. Its crates come from crates.io as `prepare()` runs, by the
   versions `Cargo.lock` pins.

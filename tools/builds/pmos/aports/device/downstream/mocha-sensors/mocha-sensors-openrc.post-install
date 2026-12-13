@@ -1,0 +1,3 @@
+#!/bin/sh
+rc-update -q add mocha-sensors default
+exit 0
