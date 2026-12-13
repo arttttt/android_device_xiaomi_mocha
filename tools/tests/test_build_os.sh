@@ -752,11 +752,22 @@ check "aports: ...the sums of its sources from URLs kept" \
 check "aports: two programs for one aport" in_tar "$W/main/both/world.tar" world/world.c
 check "aports: ...both summed, from sha512sums=\"\"" \
     grep -qx "$(sha512 "$W/main/both/hello.tar")  hello.tar" "$W/main/both/APKBUILD"
+# A program that sets lights takes the light HAL's calls as a subproject,
+# packed beside it from common/ and summed; the link to them is its own
+takes_light_hal() {
+    check "aports: $(basename "$1") gets the light HAL's calls from common/" \
+        in_tar "$1/mocha-light-hal.tar" mocha-light-hal/light-hidl.c
+    check "aports: ...summed" \
+        grep -qx "$(sha512 "$1/mocha-light-hal.tar")  mocha-light-hal.tar" "$1/APKBUILD"
+}
 TK="$W/device/downstream/mocha-touchkeys"
 check "aports: mocha-touchkeys gets its program from common/" \
     in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/meson.build
 check "aports: ...summed" \
     grep -qx "$(sha512 "$TK/mocha-touchkeys.tar")  mocha-touchkeys.tar" "$TK/APKBUILD"
+check "aports: ...with its link to the light HAL's calls" \
+    in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/subprojects/mocha-light-hal
+takes_light_hal "$TK"
 VB="$W/device/downstream/mocha-vibrator"
 check "aports: mocha-vibrator gets its program from common/" \
     in_tar "$VB/mocha-vibrator.tar" mocha-vibrator/meson.build
@@ -767,15 +778,13 @@ check "aports: mocha-charge-led gets its program from common/" \
     in_tar "$CL/mocha-charge-led.tar" mocha-charge-led/meson.build
 check "aports: ...summed" \
     grep -qx "$(sha512 "$CL/mocha-charge-led.tar")  mocha-charge-led.tar" "$CL/APKBUILD"
-check "aports: ...and the light HAL's calls, from common/ too" \
-    in_tar "$CL/mocha-light-hal.tar" mocha-light-hal/light-hidl.c
-check "aports: ...summed" \
-    grep -qx "$(sha512 "$CL/mocha-light-hal.tar")  mocha-light-hal.tar" "$CL/APKBUILD"
+check "aports: ...with its link to the light HAL's calls" \
+    in_tar "$CL/mocha-charge-led.tar" mocha-charge-led/subprojects/mocha-light-hal
+takes_light_hal "$CL"
 FB="$W/hybris/feedbackd"
-check "aports: feedbackd gets the light HAL's calls from common/" \
-    in_tar "$FB/mocha-light-hal.tar" mocha-light-hal/light-hidl.c
-check "aports: ...summed" \
-    grep -qx "$(sha512 "$FB/mocha-light-hal.tar")  mocha-light-hal.tar" "$FB/APKBUILD"
+takes_light_hal "$FB"
+check "aports: ...its link made by its APKBUILD" \
+    grep -q 'ln -s "$srcdir"/mocha-light-hal subprojects/mocha-light-hal' "$FB/APKBUILD"
 
 # The Halium container as its package installs it: the config and the
 # pre-start hook from common/, in the tarball aports made and abuild
