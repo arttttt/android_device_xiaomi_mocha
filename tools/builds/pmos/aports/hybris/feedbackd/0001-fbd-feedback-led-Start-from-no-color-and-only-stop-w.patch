@@ -1,7 +1,7 @@
 From 151b145f1fb65c670ea0f08432c2e31a5a618788 Mon Sep 17 00:00:00 2001
 From: arttttt <artem-bambalov@yandex.ru>
 Date: Sun, 13 Dec 2026 22:26:25 +0200
-Subject: [PATCH 1/2] fbd-feedback-led: Start from no color and only stop what
+Subject: [PATCH 1/3] fbd-feedback-led: Start from no color and only stop what
  was started
 
 run() handed the LED backend an uninitialized FbdLedRgbColor: for
@@ -66,3 +66,6 @@ index edd4cb3..d84244a 100644
    fbd_feedback_base_done (FBD_FEEDBACK_BASE (self));
  }
  
+-- 
+2.56.1
+

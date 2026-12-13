@@ -4,10 +4,12 @@
 # built with -Ddroid-leds=true, feedbackd's LED feedbacks are the HAL's
 # notification light, over hwbinder with libgbinder, above the battery light
 # mocha-charge-led sets; 0001 fixes the colour run() hands the LED and keeps
-# end() from turning off a light it did not light. The HAL's calls come from
-# tools/builds/common/mocha-light-hal, which build_os.sh pmos aports packs as
-# mocha-light-hal.tar and sums here, a subproject of the build. check() runs
-# its test; Alpine runs none, as feedbackd's own need what a build has not.
+# end() from turning off a light it did not light; 0003 keeps a client that
+# goes with two of the same LED event running from ending a freed one. The
+# HAL's calls come from tools/builds/common/mocha-light-hal, which build_os.sh
+# pmos aports packs as mocha-light-hal.tar and sums here, a subproject of the
+# build. check() runs its tests; Alpine runs none, as feedbackd's own need
+# what a build has not.
 # The 9999. prefix keeps apk from taking Alpine's feedbackd in its place.
 # No LTO, as for phosh: lto1 has crashed in pmbootstrap's armv7 builds,
 # under qemu-arm.
@@ -16,7 +18,7 @@ maintainer="team/phosh <newbyte@postmarketos.org>"
 pkgname=feedbackd
 _pkgver=0.8.11
 pkgver=9999.$_pkgver
-pkgrel=0
+pkgrel=1
 pkgdesc="Daemon to provide haptic, LED, and audio feedback triggered by application events"
 url="https://gitlab.freedesktop.org/feedbackd/feedbackd"
 arch="armv7"
@@ -46,6 +48,7 @@ subpackages="
 source="https://sources.phosh.mobi/releases/feedbackd/feedbackd-$_pkgver.tar.xz
 	0001-fbd-feedback-led-Start-from-no-color-and-only-stop-w.patch
 	0002-Add-an-LED-backend-for-Android-s-light-HAL.patch
+	0003-fbd-feedback-manager-End-a-vanished-client-s-events-.patch
 	mocha-light-hal.tar
 	"
 install="$pkgname.pre-install $pkgname.pre-upgrade"
@@ -84,6 +87,7 @@ _media_roles() {
 
 sha512sums="
 4a1c6e5dd19fa49877c36b22d50d3aebdbb0392b254c1bbea4e052fcf689317ccf59e1c0226169edd8a02d54a9e8828d1496d515a7b5e3b3c1e0d136e76ad6ce  feedbackd-0.8.11.tar.xz
-cae3d9aad5a35a5f0da0231dc5337349e489a04f70275de7f9d700044fefe6c1e73ee8cc14e460db9b652076daff5a3ab07e0ac67b205d2d55c009aab2c5cb85  0001-fbd-feedback-led-Start-from-no-color-and-only-stop-w.patch
-ecd3587919df35ce14571870068ba0729911cd50e5b701ef41056f7ce7de8249efe450b66a516215e42daee05d9782f0b0959bc7f4d0fa048e20be17c30f77d2  0002-Add-an-LED-backend-for-Android-s-light-HAL.patch
+9ce55c07ce799a8e2e46478daae36d6ca16a2a9cb1c0950600f1e23cd6c51db0aa76b30de0b1ea7e568807e4dd94dc202283c6ab999a80afd1376daef90c82d4  0001-fbd-feedback-led-Start-from-no-color-and-only-stop-w.patch
+c6fd8b1c759aa8a7538880a1f826f62ea65a3c18e13da15324f3d5ec6d75e27058a498954c2d8c5056e158ea93265efb980871b4841ab03a4369d7d5b26b6f87  0002-Add-an-LED-backend-for-Android-s-light-HAL.patch
+2af6964107c279925d34be996f8769cb18c990d24853e5fce16e989f013a4453a6f87e44adeb0d94929bc2800a558c7f7868e81f976063d4abfeffcf210a60f3  0003-fbd-feedback-manager-End-a-vanished-client-s-events-.patch
 "

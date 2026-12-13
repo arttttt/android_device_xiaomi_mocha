@@ -1,7 +1,7 @@
-From a04037ec9e604fb7626ff87a6fd972d6f1d58809 Mon Sep 17 00:00:00 2001
+From b3ef10dbafa095726aceed339ab60d1361659913 Mon Sep 17 00:00:00 2001
 From: arttttt <artem-bambalov@yandex.ru>
 Date: Sun, 13 Dec 2026 22:27:46 +0200
-Subject: [PATCH 2/2] Add an LED backend for Android's light HAL
+Subject: [PATCH 2/3] Add an LED backend for Android's light HAL
 
 On Halium devices the LED belongs to Android's light HAL in the
 container: the kernel may expose it, but without a pattern trigger, and
@@ -10,22 +10,29 @@ smooth pulse. With -Ddroid-leds=true, FbdDevLeds drives it as the HAL's
 notification light (android.hardware.light@2.0::ILight, over hwbinder)
 instead of looking for LEDs in sysfs.
 
-The HAL calls go out asynchronously on the main loop, one setLight at a
-time, sending the light last asked for once the one before is answered.
-A HAL that is missing, or dies and comes back, is found again through
-the service manager's notifications and gets the light again. Nothing
-is sent before a feedback asks for the light, so a daemon whose session
-never gets events leaves the light alone; the light it lit is turned
-off as it exits.
+The HAL is looked for, watched and asked for its lights on the main
+loop. The setLight calls go out one at a time from a thread of their
+own, so they reach the HAL in the order they are made, and each answer
+comes back to the main loop, which then sends the light last asked for
+if the HAL is not known to show it. A call that is not answered may or
+may not have been taken: it is made again, at a growing interval. A HAL
+that is missing, or dies and comes back, is found again through the
+service manager's notifications and gets the light again; one that only
+lost its service manager is kept. Nothing is sent before a feedback
+asks for the light, so a daemon whose session never gets events leaves
+the light alone. As the daemon exits, the light it may have lit is put
+out by a last call, queued after any still under way and waited for.
 
-The light HAL's states and calls come from the mocha-light-hal
-subproject (MIT), which the device's other programs setting lights use
-too.
+The light HAL's states, calls, and what was asked of the HAL and is
+known shown, come from the mocha-light-hal subproject (MIT), which the
+device's other programs setting lights use too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  meson.options        |   3 +
- src/fbd-droid-leds.c | 496 +++++++++++++++++++++++++++++++++++++++++++
+ src/fbd-droid-leds.c | 580 +++++++++++++++++++++++++++++++++++++++++++
  src/meson.build      |  13 +-
- 3 files changed, 511 insertions(+), 1 deletion(-)
+ 3 files changed, 595 insertions(+), 1 deletion(-)
  create mode 100644 src/fbd-droid-leds.c
 
 diff --git a/meson.options b/meson.options
@@ -41,10 +48,10 @@ index 6fe9ec9..3876ac8 100644
 +       description: 'Drive the LED through Android\'s light HAL over hwbinder (Halium) instead of sysfs')
 diff --git a/src/fbd-droid-leds.c b/src/fbd-droid-leds.c
 new file mode 100644
-index 0000000..d89d153
+index 0000000..af3b299
 --- /dev/null
 +++ b/src/fbd-droid-leds.c
-@@ -0,0 +1,496 @@
+@@ -0,0 +1,580 @@
 +/*
 + * Copyright (C) 2026 arttttt
 + * SPDX-License-Identifier: GPL-3.0-or-later
@@ -55,12 +62,18 @@ index 0000000..d89d153
 + * (Type::NOTIFICATIONS), which the HAL shows above its attention and battery
 + * lights and puts back the battery light under when it goes off.
 + *
-+ * Everything runs on the main loop, which is also where libgbinder delivers
-+ * its replies and news: the calls go out asynchronously, one setLight at a
-+ * time, and when one comes back the light last asked for is sent, if the
-+ * HAL does not show it yet. Nothing is sent before a feedback asks for the
-+ * light, so a feedbackd whose session has no events, a greeter's, never
-+ * touches it. A HAL that dies and comes back gets the light again.
++ * The HAL is looked for, watched and asked for its lights on the main loop,
++ * where libgbinder delivers its replies and news. Its setLight calls go out
++ * one at a time from a thread of their own, in the order they are made, and
++ * each one's answer comes back to the main loop: the light last asked for
++ * is then sent, if the HAL is not known to show it (light-sync.h). A call
++ * not answered is made again, at a growing interval. As feedbackd goes, the
++ * light it may have lit is put out by a last call, made after all those
++ * before it, and waited for.
++ *
++ * Nothing is sent before a feedback asks for the light, so a feedbackd
++ * whose session has no events, a greeter's, never touches it. A HAL that
++ * dies and comes back gets the light again.
 + */
 +
 +#define G_LOG_DOMAIN "fbd-droid-leds"
@@ -68,11 +81,22 @@ index 0000000..d89d153
 +#include "fbd-dev-leds.h"
 +
 +#include "light-hidl.h"
++#include "light-sync.h"
 +
 +#include <gbinder.h>
 +
 +#define RETRY_FIRST_MS 1000
 +#define RETRY_MOST_MS  60000
++
++/* A setLight, made on the writer's thread, and its answer */
++typedef struct {
++  GBinderClient       *client;
++  GBinderLocalRequest *request;
++  struct light_state   state;
++  GBinderRemoteReply  *reply;
++  int                  status;
++  GSource             *done;    /* the answer told on the main loop, if it is */
++} FbdLightWrite;
 +
 +/**
 + * FbdDevLeds:
@@ -86,7 +110,7 @@ index 0000000..d89d153
 +  gulong                 presence_id;
 +  gulong                 registration_id;
 +  gulong                 lookup_id;   /* a get_service waiting for its answer */
-+  guint                  retry_id;
++  guint                  retry_id;    /* the HAL looked for, the light sent, again */
 +  guint                  retry_ms;
 +
 +  GBinderRemoteObject   *remote;
@@ -94,13 +118,11 @@ index 0000000..d89d153
 +  guint                  died_id;     /* the death, handled from an idle */
 +  GBinderClient         *client;
 +  gulong                 probe_id;    /* getSupportedTypes under way */
-+  gulong                 set_id;      /* setLight under way */
 +  gboolean               unsupported; /* the HAL has no notification light */
 +
-+  struct light_state     wanted;      /* the light the feedbacks ask for */
-+  struct light_state     sending;     /* what the setLight under way sets */
-+  struct light_state     shown;       /* what the HAL took from us last */
-+  gboolean               refused;     /* the HAL failed to take wanted */
++  GThreadPool           *writer;      /* one thread: the setLight calls, in turn */
++  FbdLightWrite         *writing;     /* the setLight under way */
++  struct light_sync      light;
 +} FbdDevLeds;
 +
 +G_DEFINE_TYPE (FbdDevLeds, fbd_dev_leds, G_TYPE_OBJECT)
@@ -118,6 +140,7 @@ index 0000000..d89d153
 +
 +  self->retry_id = 0;
 +  connect_hal (self);
++  send_wanted (self);
 +  return G_SOURCE_REMOVE;
 +}
 +
@@ -133,18 +156,133 @@ index 0000000..d89d153
 +}
 +
 +
-+/* What was asked of this HAL is cancelled: its replies are not delivered */
++static FbdLightWrite *
++write_new (GBinderClient *client, const struct light_state *state)
++{
++  GBinderLocalRequest *request = gbinder_client_new_request (client);
++  FbdLightWrite *write;
++
++  if (!request || !light_hidl_write_set_light (request, LIGHT_TYPE_NOTIFICATIONS, state)) {
++    g_warning ("%s: no request for setLight", LIGHT_HAL_FQNAME);
++    g_clear_pointer (&request, gbinder_local_request_unref);
++    return NULL;
++  }
++
++  write = g_new0 (FbdLightWrite, 1);
++  write->client = gbinder_client_ref (client);
++  write->request = request;
++  write->state = *state;
++  write->status = GBINDER_STATUS_FAILED;
++  return write;
++}
++
++
++/* On the main loop, the call made: the client is let go of where it is used */
++static void
++write_free (FbdLightWrite *write)
++{
++  if (write->done) {
++    g_source_destroy (write->done);
++    g_source_unref (write->done);
++  }
++  g_clear_pointer (&write->reply, gbinder_remote_reply_unref);
++  gbinder_local_request_unref (write->request);
++  gbinder_client_unref (write->client);
++  g_free (write);
++}
++
++
++/* On the writer's thread */
++static void
++write_light (gpointer data, gpointer unused)
++{
++  FbdLightWrite *write = data;
++
++  write->reply = gbinder_client_transact_sync_reply (write->client, LIGHT_HAL_SET_LIGHT,
++                                                     write->request, &write->status);
++  if (write->done)
++    g_source_attach (write->done, NULL);
++}
++
++
++/* setLight's Status, or -1 when it was not answered */
++static int
++write_status (FbdLightWrite *write)
++{
++  if (write->status != GBINDER_STATUS_OK)
++    return -1;
++
++  return light_hidl_read_status (write->reply);
++}
++
++
++static gboolean
++on_written (gpointer user_data)
++{
++  FbdDevLeds *self = FBD_DEV_LEDS (user_data);
++  FbdLightWrite *write = g_steal_pointer (&self->writing);
++  int status = write_status (write);
++
++  /* One a HAL gone since answered says nothing of the HAL there now */
++  if (write->client == self->client) {
++    switch (light_sync_answered (&self->light, &write->state, status)) {
++    case LIGHT_SYNC_TAKEN:
++      self->retry_ms = 0;
++      break;
++    case LIGHT_SYNC_REFUSED:
++      g_warning ("%s refused the notification light %08x (status %d)",
++                 LIGHT_HAL_FQNAME, write->state.color, status);
++      break;
++    case LIGHT_SYNC_UNKNOWN:
++    default:
++      g_warning ("%s: no answer to the notification light %08x (transport %d), sent again later",
++                 LIGHT_HAL_FQNAME, write->state.color, write->status);
++      retry_later (self);
++      break;
++    }
++  }
++
++  write_free (write);
++  send_wanted (self);
++  return G_SOURCE_REMOVE;
++}
++
++
++static void
++send_wanted (FbdDevLeds *self)
++{
++  FbdLightWrite *write;
++
++  if (!self->client || self->probe_id || self->writing || self->retry_id || self->unsupported)
++    return;
++  if (!light_sync_due (&self->light))
++    return;
++
++  write = write_new (self->client, &self->light.wanted);
++  if (!write) {
++    retry_later (self);
++    return;
++  }
++
++  g_debug ("Notification light %08x, %d/%d ms", write->state.color,
++           write->state.flash_on_ms, write->state.flash_off_ms);
++  write->done = g_idle_source_new ();
++  g_source_set_callback (write->done, on_written, self, NULL);
++  self->writing = write;
++  g_thread_pool_push (self->writer, write, NULL);
++}
++
++
++/*
++ * The HAL let go of, its getSupportedTypes cancelled. A setLight under way
++ * goes on, its answer no longer this HAL's.
++ */
 +static void
 +drop_remote (FbdDevLeds *self)
 +{
-+  if (self->client) {
-+    if (self->probe_id)
-+      gbinder_client_cancel (self->client, self->probe_id);
-+    if (self->set_id)
-+      gbinder_client_cancel (self->client, self->set_id);
-+  }
++  if (self->client && self->probe_id)
++    gbinder_client_cancel (self->client, self->probe_id);
 +  self->probe_id = 0;
-+  self->set_id = 0;
 +
 +  if (self->remote && self->death_id)
 +    gbinder_remote_object_remove_handler (self->remote, self->death_id);
@@ -154,62 +292,8 @@ index 0000000..d89d153
 +  g_clear_pointer (&self->client, gbinder_client_unref);
 +  g_clear_pointer (&self->remote, gbinder_remote_object_unref);
 +  self->unsupported = FALSE;
-+  self->refused = FALSE;
 +  /* The HAL that comes next starts with its lights off */
-+  self->shown = light_state_make (0, 0, 0, 0);
-+}
-+
-+
-+static void
-+on_set (GBinderClient *client, GBinderRemoteReply *reply, int status, void *user_data)
-+{
-+  FbdDevLeds *self = FBD_DEV_LEDS (user_data);
-+  int result = -1;
-+
-+  self->set_id = 0;
-+  if (status == GBINDER_STATUS_OK)
-+    result = light_hidl_read_status (reply);
-+
-+  if (result == LIGHT_HAL_STATUS_SUCCESS) {
-+    self->shown = self->sending;
-+    self->refused = FALSE;
-+  } else {
-+    g_warning ("%s: setLight failed (transport %d, status %d)",
-+               LIGHT_HAL_FQNAME, status, result);
-+    /* Not sent again until another light is asked for, or another HAL comes */
-+    if (light_state_equal (&self->sending, &self->wanted))
-+      self->refused = TRUE;
-+  }
-+
-+  send_wanted (self);
-+}
-+
-+
-+static void
-+send_wanted (FbdDevLeds *self)
-+{
-+  GBinderLocalRequest *request;
-+
-+  if (!self->client || self->probe_id || self->set_id || self->unsupported)
-+    return;
-+  if (self->refused || light_state_equal (&self->wanted, &self->shown))
-+    return;
-+
-+  request = gbinder_client_new_request (self->client);
-+  if (!request || !light_hidl_write_set_light (request, LIGHT_TYPE_NOTIFICATIONS, &self->wanted)) {
-+    g_warning ("%s: no request for setLight", LIGHT_HAL_FQNAME);
-+    g_clear_pointer (&request, gbinder_local_request_unref);
-+    return;
-+  }
-+
-+  g_debug ("Notification light %08x, %d/%d ms", self->wanted.color,
-+           self->wanted.flash_on_ms, self->wanted.flash_off_ms);
-+  self->sending = self->wanted;
-+  self->set_id = gbinder_client_transact (self->client, LIGHT_HAL_SET_LIGHT, 0, request,
-+                                          on_set, NULL, self);
-+  gbinder_local_request_unref (request);
-+  if (!self->set_id)
-+    g_warning ("%s: setLight not sent", LIGHT_HAL_FQNAME);
++  light_sync_restart (&self->light);
 +}
 +
 +
@@ -293,7 +377,7 @@ index 0000000..d89d153
 +    return;
 +  }
 +  /* The same HAL told of again, alive: what it was asked stands */
-+  if (remote == self->remote && !gbinder_remote_object_is_dead (remote))
++  if (remote == self->remote)
 +    return;
 +
 +  drop_remote (self);
@@ -306,6 +390,8 @@ index 0000000..d89d153
 +    return;
 +  }
 +  self->death_id = gbinder_remote_object_add_death_handler (self->remote, on_died, self);
++  /* What the last HAL did not answer, this one is asked at once */
++  g_clear_handle_id (&self->retry_id, g_source_remove);
 +  self->retry_ms = 0;
 +  g_debug ("Found %s", LIGHT_HAL_FQNAME);
 +  probe (self);
@@ -327,17 +413,19 @@ index 0000000..d89d153
 +}
 +
 +
++/*
++ * A HAL found stays this one's until it dies, whatever its service manager
++ * does: one that is back looks for it only if it died meanwhile.
++ */
 +static void
 +on_presence (GBinderServiceManager *sm, void *user_data)
 +{
 +  FbdDevLeds *self = FBD_DEV_LEDS (user_data);
 +
-+  if (gbinder_servicemanager_is_present (sm)) {
++  if (gbinder_servicemanager_is_present (sm))
 +    lookup (self);
-+  } else {
++  else
 +    g_debug ("%s's service manager is gone", LIGHT_HAL_FQNAME);
-+    drop_remote (self);
-+  }
 +}
 +
 +
@@ -377,48 +465,36 @@ index 0000000..d89d153
 +static void
 +set_wanted (FbdDevLeds *self, const struct light_state *state)
 +{
-+  if (light_state_equal (&self->wanted, state))
++  if (!light_sync_want (&self->light, state))
 +    return;
 +
-+  self->wanted = *state;
-+  self->refused = FALSE;
++  /* Sent now, not when one not answered would be sent again */
++  g_clear_handle_id (&self->retry_id, g_source_remove);
 +  connect_hal (self);
 +  send_wanted (self);
 +}
 +
 +
 +/*
-+ * The light this feedbackd lit, put out as it goes: waited for, as nothing
-+ * after it would send it.
++ * The light this feedbackd may have lit, put out as it goes: queued after
++ * the setLight under way, if there is one, as nothing after it would send
++ * it again.
 + */
-+static void
-+turn_off (FbdDevLeds *self)
++static FbdLightWrite *
++put_out (FbdDevLeds *self)
 +{
 +  struct light_state off = light_state_make (0, 0, 0, 0);
-+  GBinderLocalRequest *request;
-+  GBinderRemoteReply *reply;
-+  int status = GBINDER_STATUS_FAILED;
++  FbdLightWrite *last;
 +
 +  if (!self->client || gbinder_remote_object_is_dead (self->remote))
-+    return;
-+  /* One still waiting to go out would go after: it goes no more */
-+  if (self->set_id) {
-+    gbinder_client_cancel (self->client, self->set_id);
-+    self->set_id = 0;
-+  } else if (light_state_is_off (&self->shown)) {
-+    return;
-+  }
++    return NULL;
++  if (!self->writing && !light_sync_may_be_lit (&self->light))
++    return NULL;
 +
-+  request = gbinder_client_new_request (self->client);
-+  if (!request || !light_hidl_write_set_light (request, LIGHT_TYPE_NOTIFICATIONS, &off)) {
-+    g_clear_pointer (&request, gbinder_local_request_unref);
-+    return;
-+  }
-+  reply = gbinder_client_transact_sync_reply (self->client, LIGHT_HAL_SET_LIGHT, request,
-+                                              &status);
-+  gbinder_local_request_unref (request);
-+  if (reply)
-+    gbinder_remote_reply_unref (reply);
++  last = write_new (self->client, &off);
++  if (last)
++    g_thread_pool_push (self->writer, last, NULL);
++  return last;
 +}
 +
 +
@@ -428,7 +504,22 @@ index 0000000..d89d153
 +  FbdDevLeds *self = FBD_DEV_LEDS (object);
 +
 +  g_clear_handle_id (&self->retry_id, g_source_remove);
-+  turn_off (self);
++  if (self->writer) {
++    FbdLightWrite *last = put_out (self);
++
++    /* Each setLight made, in turn, the last one too */
++    g_thread_pool_free (g_steal_pointer (&self->writer), FALSE, TRUE);
++    if (last) {
++      int status = write_status (last);
++
++      if (status != LIGHT_HAL_STATUS_SUCCESS)
++        g_warning ("%s: the notification light not put out (transport %d, status %d)",
++                   LIGHT_HAL_FQNAME, last->status, status);
++      write_free (last);
++    }
++  }
++  /* Its answer, told on a main loop that no longer asks */
++  g_clear_pointer (&self->writing, write_free);
 +  drop_remote (self);
 +
 +  if (self->sm) {
@@ -458,9 +549,9 @@ index 0000000..d89d153
 +static void
 +fbd_dev_leds_init (FbdDevLeds *self)
 +{
-+  self->wanted = light_state_make (0, 0, 0, 0);
-+  self->sending = self->wanted;
-+  self->shown = self->wanted;
++  light_sync_init (&self->light);
++  /* Not exclusive, it cannot fail */
++  self->writer = g_thread_pool_new (write_light, NULL, 1, FALSE, NULL);
 +}
 +
 +/**
@@ -572,3 +663,6 @@ index cbf4868..a0086ea 100644
    fbd_inc = [include_directories('.'), libfeedback_inc, dbus_inc]
  
    fbd_lib = static_library(
+-- 
+2.56.1
+
