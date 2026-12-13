@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Eugenio Paolantonio (g7)" <me@medesimo.eu>
+Date: Wed, 1 Feb 2023 01:46:50 +0100
+Subject: [PATCH] hybris: egl: override eglSwapBufferWithDamageKHR as well
+
+Signed-off-by: Eugenio Paolantonio (g7) <me@medesimo.eu>
+
+[mocha: droidian/libhybris 3a49f62d, unchanged: NVIDIA's EGL on Tegra K1
+ offers EGL_KHR_swap_buffers_with_damage, which GTK 4 prefers; without
+ this, the driver's own swap ran, with no finishSwap after it, so the
+ Wayland platform never attached nor committed the frame, and GTK 4's
+ window stood still after its first whole-surface swaps, waiting for a
+ frame callback that never came.]
+---
+ hybris/egl/egl.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/hybris/egl/egl.c b/hybris/egl/egl.c
+index 0051d37..914c728 100644
+--- a/hybris/egl/egl.c
++++ b/hybris/egl/egl.c
+@@ -551,6 +551,7 @@ struct FuncNamePair {
+ static struct FuncNamePair _eglHybrisOverrideFunctions[] = {
+ 	OVERRIDE_MY(eglCreateImageKHR),
+ 	OVERRIDE_MY(eglSwapBuffersWithDamageEXT),
++	OVERRIDE_TO(eglSwapBuffersWithDamageKHR, _my_eglSwapBuffersWithDamageEXT),
+ 	OVERRIDE_MY(glEGLImageTargetTexture2DOES),
+ 	OVERRIDE_MY(glEGLImageTargetRenderbufferStorageOES),
+ 	OVERRIDE_MY(eglDestroyImageKHR),
+-- 
+2.56.1
+
