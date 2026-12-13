@@ -427,5 +427,13 @@ act_package() {
         return 1
     fi
     act_aports || return 1
+    # The kernel's sums are those of the build act_aports has just packed
+    # in, as act_image fills them in.
+    local p
+    for p in "$@"; do
+        if [ "$p" = "$PMOS_KERNEL_PKG" ]; then
+            pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
+        fi
+    done
     pmb -y build --arch "$arch" "$@"
 }
