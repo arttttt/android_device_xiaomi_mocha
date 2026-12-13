@@ -752,6 +752,8 @@ check "aports: ...the sums of its sources from URLs kept" \
 check "aports: two programs for one aport" in_tar "$W/main/both/world.tar" world/world.c
 check "aports: ...both summed, from sha512sums=\"\"" \
     grep -qx "$(sha512 "$W/main/both/hello.tar")  hello.tar" "$W/main/both/APKBUILD"
+# A link packed as one, to where it points: tar lists it as "name -> target"
+link_in_tar() { tar -tvf "$1" | grep -q -- " $2 -> $3\$"; }
 # A program that sets lights takes the light HAL's calls as a subproject,
 # packed beside it from common/ and summed; the link to them is its own
 takes_light_hal() {
@@ -766,7 +768,7 @@ check "aports: mocha-touchkeys gets its program from common/" \
 check "aports: ...summed" \
     grep -qx "$(sha512 "$TK/mocha-touchkeys.tar")  mocha-touchkeys.tar" "$TK/APKBUILD"
 check "aports: ...with its link to the light HAL's calls" \
-    in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/subprojects/mocha-light-hal
+    link_in_tar "$TK/mocha-touchkeys.tar" mocha-touchkeys/subprojects/mocha-light-hal ../../mocha-light-hal
 takes_light_hal "$TK"
 VB="$W/device/downstream/mocha-vibrator"
 check "aports: mocha-vibrator gets its program from common/" \
@@ -779,7 +781,7 @@ check "aports: mocha-charge-led gets its program from common/" \
 check "aports: ...summed" \
     grep -qx "$(sha512 "$CL/mocha-charge-led.tar")  mocha-charge-led.tar" "$CL/APKBUILD"
 check "aports: ...with its link to the light HAL's calls" \
-    in_tar "$CL/mocha-charge-led.tar" mocha-charge-led/subprojects/mocha-light-hal
+    link_in_tar "$CL/mocha-charge-led.tar" mocha-charge-led/subprojects/mocha-light-hal ../../mocha-light-hal
 takes_light_hal "$CL"
 FB="$W/hybris/feedbackd"
 takes_light_hal "$FB"
