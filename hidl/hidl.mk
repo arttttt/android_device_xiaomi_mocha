@@ -16,9 +16,14 @@
 # provider. The same service registers it as an optional interface when it
 # is installed; the Bluetooth stack then streams A2DP through it to
 # audio.bluetooth.default (device.mk).
+#
+# On Halium the service itself is not in the image. The host's PulseAudio
+# loads audio.primary.tegra through libhybris (pulseaudio-modules-droid),
+# and the HAL is to have one owner: a second instance in the container
+# opens the same mixer and plays its own init path over the host's. Nothing
+# in the container is its client either -- there is no audioserver.
 PRODUCT_PACKAGES += \
     android.hardware.audio@5.0-impl \
-    android.hardware.audio@2.0-service \
     android.hardware.audio.effect@5.0-impl \
     android.hardware.bluetooth.audio@2.0-impl \
 
