@@ -9,11 +9,14 @@
 # What is postmarketOS's is here: the OpenRC service.
 pkgname=mocha-sensors
 pkgver=1
-pkgrel=0
+pkgrel=1
 pkgdesc="Accelerometer and light sensor of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
+# The system bus it serves on; iio-sensor-proxy serves the same name, from
+# the same policy file
+depends="dbus !iio-sensor-proxy"
 makedepends="glib-dev libgbinder-dev meson"
 subpackages="$pkgname-openrc"
 source="
@@ -47,5 +50,5 @@ openrc() {
 }
 
 sha512sums="
-ad9183be6ce8b5cdab47d6b0bdba36c0042b56aff517665bb1a4babc70611ab899d99d178aaf9a46092553dc48bc889c86cc9c61bf061bd243fd08bab31c5a34  mocha-sensors.initd
+b01495edac6cde24cd79fc0962ad1bb676996e634f75eac4a8faff86925e05a10eed70d28e1f834a55dbb23972e7986b68d4a9139a6920278248561e8c16ecad  mocha-sensors.initd
 "
