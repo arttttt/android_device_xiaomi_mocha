@@ -79,6 +79,9 @@
 #   refresh.
 # - 0041-0042: a move of the pointer the composer places alone asks for no
 #   frame; the composer is told at most once a refresh.
+# - 0043: a frame refused drops what it set that no validate or present
+#   sent, through libhybris' hwc2_compat_display_discard_commands (libhybris
+#   0021), rather than leave it to go with the next batch.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -98,7 +101,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=26
+pkgrel=27
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -193,6 +196,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0040-output-a-still-fullscreen-view-is-committed-once-not.patch
 	0041-output-a-cursor-move-a-backend-shows-at-once-asks-fo.patch
 	0042-backend-hwcomposer-a-pointer-s-move-with-no-frame-on.patch
+	0043-backend-hwcomposer-a-frame-refused-drops-what-it-set.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -304,5 +308,6 @@ a553897c17baefa812d2263118e3e39c34b0c6474c40afcdef7ff0c064b47d1cfe748052ac2c7eb9
 fbb6bb13b74e64642592f2b760700b41b47be9f26511e3f4ce98ccc13b8481e1f05eff263de905329199bbe44b11c81c9d64ace363605e65ec06e849e3ea688a  0040-output-a-still-fullscreen-view-is-committed-once-not.patch
 3dbfb1cda4a1d643959aa9a9d0df9c1ff832c120ffe13c663f60f403dff1fe9c0ac67332861fd0f48252d4b834fb99cd24928ed40a47a26d67a614456c3ae2ff  0041-output-a-cursor-move-a-backend-shows-at-once-asks-fo.patch
 56d808530dfb721167311f6837e98ef988ceb8cce80aa889e41daa2408099e568bb1c842552d9282df4b2a2088ef3feb5e057664433b3aee3acc4a5d71a9b1d0  0042-backend-hwcomposer-a-pointer-s-move-with-no-frame-on.patch
+0255cada80cc3ef6237b7d53e7533217a6ee858a90ef66ae47231433dba821f42706372a6537f36b41b6e016fa73da17502d25e68c995e39d0ac300fac011c96  0043-backend-hwcomposer-a-frame-refused-drops-what-it-set.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

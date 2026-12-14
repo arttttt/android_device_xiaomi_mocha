@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:22:07 +0200
+Subject: [PATCH] backend/hwcomposer: a frame refused drops what it set
+
+What a frame set before its validate, or between it and its present,
+waited in the composer client's queue when the frame was refused there,
+and went with the next batch: for layers destroyed since, and buffers
+released since, the display gone off between - the queue names them
+only by address.
+
+The queue is dropped with every frame refused. After a validate or a
+present ran it is empty already.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index f9ff44b..ec2146d 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -395,6 +395,10 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 		hwcomposer_cursor_taken(output, cursor_refused);
+ 		return true;
+ 	}
++	// What the frame set and no validate or present sent is dropped, not left
++	// to go with the next batch: for layers that may be gone by then, and
++	// buffers the queue names only by address
++	hwc2_compat_display_discard_commands(output->display);
+ 	hwcomposer_layer_forget(&output->layer);
+ 	hwcomposer_output_layers_forget(output);
+ 	hwcomposer_cursor_forget(output, cursor_refused);
+-- 
+2.56.1
+
