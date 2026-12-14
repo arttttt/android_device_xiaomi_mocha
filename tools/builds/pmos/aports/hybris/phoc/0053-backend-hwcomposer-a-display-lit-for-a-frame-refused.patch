@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 21:20:31 +0200
+Subject: [PATCH 53/53] backend/hwcomposer: a display lit for a frame refused
+ goes off again
+
+A commit that lit the display and had its frame refused left the
+display on while wlroots took it for off, and the frame's buffers held
+with no frame shown again to let them go: a few such commits held every
+buffer of wlroots' swapchain, and the display could not be lit again.
+
+The display goes off again, and what the frame held is let go once it
+is off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 51a2122..682a752 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -481,14 +481,22 @@ static bool output_commit(struct wlr_output *wlr_output,
+ 	}
+ 
+ 	uint32_t commit_seq = wlr_output->commit_seq + 1;
++	bool presented;
+ 	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+-		return output_present(output, state->buffer, state, &commit_seq);
++		presented = output_present(output, state->buffer, state, &commit_seq);
++	} else if (state->committed & WLR_OUTPUT_STATE_LAYERS) {
++		presented = output_present(output, output->primary, state, &commit_seq);
++	} else {
++		hwcomposer_present_skip(&output->present, commit_seq);
++		return true;
+ 	}
+-	if (state->committed & WLR_OUTPUT_STATE_LAYERS) {
+-		return output_present(output, output->primary, state, &commit_seq);
++	// A display lit for a frame refused goes off again, as wlroots takes it
++	// for: off, what the frame held is let go, for the next try to have
++	if (!presented && (state->committed & WLR_OUTPUT_STATE_ENABLED) &&
++			!wlr_output->enabled) {
++		output_set_power(output, false);
+ 	}
+-	hwcomposer_present_skip(&output->present, commit_seq);
+-	return true;
++	return presented;
+ }
+ 
+ static const struct wlr_drm_format_set *output_get_primary_formats(
+-- 
+2.56.1
+

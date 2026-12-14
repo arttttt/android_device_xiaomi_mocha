@@ -95,6 +95,10 @@
 #   damages all of it, for a view scanned out to be drawn at the new one;
 #   the shield covers all of the output's pixels at its scale now, and an
 #   output gone while it faded no longer aborts phoc.
+# - 0052-0053: the backend shows the last frame again for as long as frames
+#   retired wait - a frame taken but not known to show included - each
+#   refresh for a second, then less and less often, holding each of their
+#   buffers once; and a display lit for a frame refused goes off again.
 # 0043 calls a function of libhybris' hwc2 C API from libhybris 0021 on,
 # hence the least libhybris it runs with.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
@@ -116,7 +120,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=29
+pkgrel=30
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -221,6 +225,8 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0049-surface-a-change-of-alpha-multiplier-damages-all-of-.patch
 	0050-output-shield-a-shield-going-away-is-not-lowered-by-.patch
 	0051-output-shield-the-shield-covers-all-of-the-output-at.patch
+	0052-backend-hwcomposer-the-last-frame-shown-again-until-.patch
+	0053-backend-hwcomposer-a-display-lit-for-a-frame-refused.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -341,5 +347,7 @@ c1045cd949cb94dd282fefdd91ec3ded46aa5beb691a20e3ac3659faa5f2d72bfa080727678cac79
 9a00c209a8bad5768241d1e1a927a7fb6ee402b24fa00f3802dfbd5cd815874d424fa474102c29942b3cfe860d6ae338eb2d8f86ee5c47771cd511f4b41d670b  0049-surface-a-change-of-alpha-multiplier-damages-all-of-.patch
 8129950b9fcc93f58a7df8d351c4c1e0a2ba35cdcbb1e85b0029aae12bebe88c87f0f0b7db1757eed2be63554dffd4d36728944e382b47ea1c01bae6030cd7d8  0050-output-shield-a-shield-going-away-is-not-lowered-by-.patch
 afc95aa2281ac295cf44e41c43a03fbdae88023b73a12a4f56bb7966ac6fda92b5e8307c862581e5fbe0de5fa8d16ac4ede12c973445d3e08ecee1a29889bae5  0051-output-shield-the-shield-covers-all-of-the-output-at.patch
+0ce94a128b95ab9242eca3c5d2509fccbf00899ecf5b06dccc6de489c8ff5e32a668680634192ca25fa551f87e49405d49874ba4451fe33ad209ee0e96bb9ecd  0052-backend-hwcomposer-the-last-frame-shown-again-until-.patch
+34a501d9e041d2e0ac40d7f5da02a634a7384df717cbff6e8ee9c9b4473ff86757ed47e4ab57b8b12f67dca33c9dab58d7afd8868320ec137d6afcf9980669bb  0053-backend-hwcomposer-a-display-lit-for-a-frame-refused.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
