@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:27:09 +0200
+Subject: [PATCH] tests: what a client is told of a command the composer
+ refused
+
+test_hwc2_errors composes a client layer three times. A buffer the
+composer can read goes through with no failed command in the validate or
+the present. A BLOB, which the composer cannot show, comes back as one
+failed SET_LAYER_BUFFER that names the display and the layer, while the
+validate itself succeeds. A good buffer after it is told of nothing: what
+is reported belongs to the last batch.
+
+A layer that was not in the frame has no record among the frame's
+release fences, which the checked getter tells apart from a fence of
+none.
+
+The composer serves one client at a time, so the test runs with no
+compositor up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/Makefile.am        |  15 +++
+ hybris/tests/test_hwc2_errors.c | 232 ++++++++++++++++++++++++++++++++
+ 2 files changed, 247 insertions(+)
+ create mode 100644 hybris/tests/test_hwc2_errors.c
+
+diff --git a/hybris/tests/Makefile.am b/hybris/tests/Makefile.am
+index a637dcc..8a5a002 100644
+--- a/hybris/tests/Makefile.am
++++ b/hybris/tests/Makefile.am
+@@ -27,6 +27,11 @@ bin_PROGRAMS += \
+ endif
+ endif
+ 
++if HAS_HWCOMPOSER2_HEADERS
++bin_PROGRAMS += \
++	test_hwc2_errors
++endif
++
+ test_dlopen_SOURCES = test_dlopen.c
+ test_dlopen_CFLAGS = \
+ 	-I$(top_srcdir)/include \
+@@ -195,6 +200,16 @@ test_hwcomposer_CXXFLAGS += \
+ 	-DHAS_HWCOMPOSER2_HEADERS=0
+ endif
+ 
++test_hwc2_errors_SOURCES = test_hwc2_errors.c
++test_hwc2_errors_CFLAGS = \
++	-I$(top_srcdir)/include \
++	$(ANDROID_HEADERS_CFLAGS)
++test_hwc2_errors_LDADD = \
++	$(top_builddir)/common/libhybris-common.la \
++	$(top_builddir)/hardware/libhardware.la \
++	$(top_builddir)/gralloc/libgralloc.la \
++	$(top_builddir)/hwc2/libhwc2.la
++
+ 
+ if HAS_ANDROID_4_2_0
+ test_hwcomposer_LDADD += \
+diff --git a/hybris/tests/test_hwc2_errors.c b/hybris/tests/test_hwc2_errors.c
+new file mode 100644
+index 0000000..67b301e
+--- /dev/null
++++ b/hybris/tests/test_hwc2_errors.c
+@@ -0,0 +1,232 @@
++/*
++ * Copyright (C) 2026 arttttt
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/*
++ * What a client is told of a command the composer refused.
++ *
++ * A frame of one client layer over a buffer the composer can read goes
++ * through whole: no command of its validate or its present fails. A buffer
++ * the composer cannot show -- a BLOB, which holds bytes and no pixels -- is
++ * refused, and the refusal comes back with the validate that ran it, naming
++ * the display, the layer and SET_LAYER_BUFFER, while the validate itself
++ * succeeds. The next frame over a good buffer is told of nothing: what is
++ * reported is the last batch's, not everything since the start.
++ *
++ * The composer serves one client at a time, so run this with no compositor
++ * holding it.
++ */
++
++#include <android-config.h>
++#include <inttypes.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <hardware/gralloc.h>
++#include <hybris/gralloc/gralloc.h>
++#include <hybris/hwc2/hwc2_compatibility_layer.h>
++
++/* IComposerClient::Command::SET_LAYER_BUFFER, as a command's opcode. */
++#define COMMAND_SET_LAYER_BUFFER (0x301 << 16)
++
++static hwc2_compat_device_t *device;
++static int failures;
++
++static void on_vsync(HWC2EventListener *listener, int32_t sequence,
++                     hwc2_display_t display, int64_t timestamp)
++{
++}
++
++static void on_hotplug(HWC2EventListener *listener, int32_t sequence,
++                       hwc2_display_t display, bool connected, bool primary)
++{
++	hwc2_compat_device_on_hotplug(device, display, connected);
++}
++
++static void on_refresh(HWC2EventListener *listener, int32_t sequence,
++                       hwc2_display_t display)
++{
++}
++
++static HWC2EventListener listener = {
++	on_vsync,
++	on_hotplug,
++	on_refresh,
++};
++
++static void check(bool ok, const char *what)
++{
++	printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
++	if (!ok)
++		failures++;
++}
++
++static bool allocate(struct ANativeWindowBuffer *buffer, int width,
++                     int height, int format, int usage)
++{
++	buffer_handle_t handle = NULL;
++	uint32_t stride = 0;
++
++	if (hybris_gralloc_allocate(width, height, format, usage, &handle,
++	                            &stride) != 0 || handle == NULL) {
++		fprintf(stderr, "gralloc refused a %dx%d buffer of format 0x%x\n",
++		        width, height, format);
++		return false;
++	}
++
++	memset(buffer, 0, sizeof(*buffer));
++	buffer->width = width;
++	buffer->height = height;
++	buffer->stride = stride;
++	buffer->format = format;
++	buffer->usage = usage;
++	buffer->handle = handle;
++	return true;
++}
++
++struct frame {
++	hwc2_error_t validate;
++	size_t validate_failed;
++	HWC2CommandError first;	/* the validate's first, when it had any */
++	hwc2_error_t present;
++	size_t present_failed;
++};
++
++/* One frame of the layer over the buffer, onto the client target. */
++static void compose(hwc2_compat_display_t *display, hwc2_compat_layer_t *layer,
++                    struct ANativeWindowBuffer *buffer,
++                    struct ANativeWindowBuffer *target, struct frame *frame)
++{
++	uint32_t types = 0, requests = 0;
++	int32_t present_fence = -1;
++
++	memset(frame, 0, sizeof(*frame));
++
++	hwc2_compat_layer_set_buffer(layer, 0, buffer, -1);
++	hwc2_compat_display_set_client_target(display, 0, target, -1,
++	                                      HAL_DATASPACE_UNKNOWN);
++
++	frame->validate = hwc2_compat_display_validate(display, &types,
++	                                               &requests);
++	frame->validate_failed =
++		hwc2_compat_device_get_command_errors(device, &frame->first, 1);
++	if (types != 0 || requests != 0)
++		hwc2_compat_display_accept_changes(display);
++
++	frame->present = hwc2_compat_display_present(display, &present_fence);
++	frame->present_failed =
++		hwc2_compat_device_get_command_errors(device, NULL, 0);
++	if (present_fence >= 0)
++		close(present_fence);
++}
++
++int main(int argc, char **argv)
++{
++	hwc2_compat_display_t *display = NULL;
++	struct ANativeWindowBuffer target, pixels, blob;
++	struct frame frame;
++	char what[160];
++
++	device = hwc2_compat_device_new(false);
++	if (device == NULL) {
++		fprintf(stderr, "no composer\n");
++		return 1;
++	}
++	hwc2_compat_device_register_callback(device, &listener, 0);
++
++	for (int i = 0; i < 5 * 1000 && display == NULL; ++i) {
++		display = hwc2_compat_device_get_display_by_id(device, 0);
++		if (display == NULL)
++			usleep(1000);
++	}
++	if (display == NULL) {
++		fprintf(stderr, "no display in 5 s: does a compositor hold the composer?\n");
++		return 1;
++	}
++	hwc2_compat_display_set_power_mode(display, HWC2_POWER_MODE_ON);
++
++	HWC2DisplayConfig *config = hwc2_compat_display_get_active_config(display);
++	const int width = config->width, height = config->height;
++
++	hybris_gralloc_initialize(0);
++	const int scanout = GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_TEXTURE |
++		GRALLOC_USAGE_HW_COMPOSER;
++	if (!allocate(&target, width, height, HAL_PIXEL_FORMAT_RGBA_8888, scanout) ||
++	    !allocate(&pixels, width, height, HAL_PIXEL_FORMAT_RGBA_8888, scanout) ||
++	    !allocate(&blob, 4096, 1, HAL_PIXEL_FORMAT_BLOB,
++	              GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN))
++		return 1;
++
++	hwc2_compat_layer_t *layer = hwc2_compat_display_create_layer(display);
++	hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_CLIENT);
++	hwc2_compat_layer_set_blend_mode(layer, HWC2_BLEND_MODE_NONE);
++	hwc2_compat_layer_set_source_crop(layer, 0.0f, 0.0f, width, height);
++	hwc2_compat_layer_set_display_frame(layer, 0, 0, width, height);
++	hwc2_compat_layer_set_visible_region(layer, 0, 0, width, height);
++	const hwc2_layer_t layer_id = hwc2_compat_layer_get_id(layer);
++
++	compose(display, layer, &pixels, &target, &frame);
++	check(frame.validate == HWC2_ERROR_NONE, "a good buffer: the validate succeeds");
++	check(frame.validate_failed == 0, "a good buffer: no command of the validate failed");
++	check(frame.present == HWC2_ERROR_NONE, "a good buffer: the present succeeds");
++	check(frame.present_failed == 0, "a good buffer: no command of the present failed");
++
++	/* A layer that was not in the frame has no record among its fences, and
++	 * that is told apart from a record of no fence. */
++	hwc2_compat_out_fences_t *fences = NULL;
++	if (hwc2_compat_display_get_release_fences(display, &fences) ==
++	    HWC2_ERROR_NONE) {
++		hwc2_compat_layer_t *stranger =
++			hwc2_compat_display_create_layer(display);
++		int32_t fence = 0;
++		check(hwc2_compat_out_fences_get_fence_checked(fences, stranger,
++		                                               &fence) == HWC2_ERROR_BAD_LAYER &&
++		      fence == -1,
++		      "a layer the frame did not have: no record of its fence");
++		hwc2_compat_display_destroy_layer(display, stranger);
++		hwc2_compat_out_fences_destroy(fences);
++	} else {
++		check(false, "the release fences of the frame");
++	}
++
++	compose(display, layer, &blob, &target, &frame);
++	check(frame.validate == HWC2_ERROR_NONE, "a BLOB: the validate itself succeeds");
++	check(frame.validate_failed == 1, "a BLOB: one command of the validate failed");
++	if (frame.validate_failed > 0) {
++		snprintf(what, sizeof(what),
++		         "a BLOB: it is command 0x%08" PRIx32 " for display %" PRIu64
++		         ", layer %" PRIu64 " (made %" PRIu64 "), error %d",
++		         (uint32_t)frame.first.command, frame.first.display,
++		         frame.first.layer, layer_id, frame.first.error);
++		check(frame.first.command == COMMAND_SET_LAYER_BUFFER &&
++		      frame.first.display == config->display &&
++		      frame.first.layer == layer_id &&
++		      frame.first.error != HWC2_ERROR_NONE, what);
++	}
++	check(frame.present_failed == 0, "a BLOB: no command of the present failed");
++
++	compose(display, layer, &pixels, &target, &frame);
++	check(frame.validate_failed == 0 && frame.present_failed == 0,
++	      "a good buffer again: the BLOB's refusal is not told twice");
++
++	hwc2_compat_display_destroy_layer(display, layer);
++	hybris_gralloc_release(blob.handle, 1);
++	hybris_gralloc_release(pixels.handle, 1);
++	hybris_gralloc_release(target.handle, 1);
++
++	printf("%s\n", failures == 0 ? "all passed" : "FAILED");
++	return failures == 0 ? 0 : 1;
++}
+-- 
+2.56.1
+

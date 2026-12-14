@@ -15,16 +15,21 @@
 #   Android allocator calls;
 # - 0011, from Droidian: eglSwapBuffersWithDamageKHR through libhybris,
 #   which then commits the frame on Wayland, as GTK 4 clients need.
-# - 0012-0013, ours: the hwc2 C API sets a layer's z order and reads what
-#   a validate asked for, for the hwcomposer backend; the Android half of
-#   libhybris carries the same patches, from the device tree's patches/
-#   (0013 there written against Halium's older compat/hwc2).
+# - 0012-0015, ours: the hwc2 C API sets a layer's z order, reads what
+#   a validate asked for, reports the commands of a batch the composer
+#   refused and tells a missing release fence from a fence of none, for
+#   the hwcomposer backend; the Android half of libhybris carries the same
+#   patches, from the device tree's patches/ (0013-0015 there written
+#   against Halium's older compat/hwc2, so 0014-0015 here are only their
+#   hybris/ half);
+# - 0016, ours: test_hwc2_errors, which runs a frame the composer refuses
+#   a command of, with no compositor up.
 # The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
 # the way of Mesa's and the Vulkan loader's.
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=4
+pkgrel=5
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -60,6 +65,9 @@ source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive
 	0011-hybris-egl-override-eglSwapBufferWithDamageKHR-as-we.patch
 	0012-hwc2-expose-a-layer-s-z-order.patch
 	0013-hwc2-what-a-validate-asked-of-the-client.patch
+	0014-hwc2-the-errors-of-a-batch-s-commands-with-what-they.patch
+	0015-hwc2-fences-a-client-can-tell-apart.patch
+	0016-tests-what-a-client-is-told-of-a-command-the-compose.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite; the test_* programs need the device
@@ -170,4 +178,7 @@ b4ba069749dff5fd1d01c19ca46e9c66531b425baa0eb88ecdcfaa7997c47baf4013b1912f2e52fe
 d6d64dc6f3ddd9e20a549f2aa3b372120ba9fa7ea8de386aa840b1e6240305d571260f9d45fc251875f74dfb1e5b7782a33f462f202758dc5269ed4a848f7890  0011-hybris-egl-override-eglSwapBufferWithDamageKHR-as-we.patch
 76f07c1442ba500c83a2b0aee1e5e31fc7d4aeeffecdb7dac052fdc49dfd02f49e5ac5d32ff5547db91fa8eee5ac905f4ff2a24e1f5380677fc5a7ed2b7f59c0  0012-hwc2-expose-a-layer-s-z-order.patch
 d5deb8e167c07e33d132f7198f3fbc1ea5e7576e6f150e2057234236f309e547f36d88d2ba79fbef93dbd52892fa19f90727400646bb89c35825e6fe4f5a7465  0013-hwc2-what-a-validate-asked-of-the-client.patch
+71de2b4fecccb24e5307abaa462bcec46b56b50b0495707341920eb4905199ce7af9bdbf51262ca54047b23ba7c2c8999ebbe6fea3f7bc6c99b64d8f3ea1f388  0014-hwc2-the-errors-of-a-batch-s-commands-with-what-they.patch
+60c4b869361f5d1a9016b274270515650e228df3fe3a1116e8860e07e7b50968738e76b42da415f1a26d22865dda56618edf200c7995f81989ef6b5618e91790  0015-hwc2-fences-a-client-can-tell-apart.patch
+f7f5d213dc56376314f7583569cb79f1bc2e01d75321e5ba64a2c6ab7b44c2f2c29d1214be6c79e412ac6790cba4c3538596d7d22910633ab5f71fd62a04aa85  0016-tests-what-a-client-is-told-of-a-command-the-compose.patch
 "

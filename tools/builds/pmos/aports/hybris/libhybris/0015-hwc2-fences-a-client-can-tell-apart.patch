@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:15:52 +0200
+Subject: [PATCH] hwc2: fences a client can tell apart
+
+hwc2_compat_out_fences_get_fence gives -1 both for a layer the composer
+gave no release fence and for a fence whose dup failed, though the
+first is an answer and the second an error: a client that took it for
+"released" would draw into a buffer still being read.
+hwc2_compat_out_fences_get_fence_checked tells the two apart, and a
+fence given as none from both.
+
+The other way, a buffer or client target whose acquire fence could not
+be duplicated went to the composer with none, to be read before it was
+drawn; it is refused with NO_RESOURCES instead.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/hwc2/hwc2.c                                    | 4 ++++
+ hybris/include/hybris/hwc2/hwc2_compatibility_layer.h | 7 +++++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/hybris/hwc2/hwc2.c b/hybris/hwc2/hwc2.c
+index 85db72f..9d28e81 100644
+--- a/hybris/hwc2/hwc2.c
++++ b/hybris/hwc2/hwc2.c
+@@ -121,6 +121,10 @@ HYBRIS_IMPLEMENT_FUNCTION1(hwc2, hwc2_layer_t, hwc2_compat_layer_get_id,
+ 
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, int32_t, hwc2_compat_out_fences_get_fence,
+                            hwc2_compat_out_fences_t*, hwc2_compat_layer_t*);
++HYBRIS_IMPLEMENT_FUNCTION3(hwc2, hwc2_error_t,
++                           hwc2_compat_out_fences_get_fence_checked,
++                           hwc2_compat_out_fences_t*, hwc2_compat_layer_t*,
++                           int32_t*);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION1(hwc2, hwc2_compat_out_fences_destroy,
+                                 hwc2_compat_out_fences_t*);
+ 
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index 8810530..99e2319 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -176,6 +176,13 @@ extern "C" {
+ 
+     int32_t hwc2_compat_out_fences_get_fence(hwc2_compat_out_fences_t* fences,
+                                              hwc2_compat_layer_t* layer);
++    // As get_fence, telling apart a layer given no release fence at all
++    // (BAD_LAYER), one whose fence is none (NONE with -1), and a fence that
++    // could not be duplicated (NO_RESOURCES).
++    hwc2_error_t hwc2_compat_out_fences_get_fence_checked(
++                                             hwc2_compat_out_fences_t* fences,
++                                             hwc2_compat_layer_t* layer,
++                                             int32_t* outFence);
+     void hwc2_compat_out_fences_destroy(hwc2_compat_out_fences_t* fences);
+ 
+     int32_t hwc2_compat_changes_get_composition_type(
+-- 
+2.56.1
+
