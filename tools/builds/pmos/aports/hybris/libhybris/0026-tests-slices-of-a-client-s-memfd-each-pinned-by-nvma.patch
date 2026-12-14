@@ -1,0 +1,542 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 00:33:47 +0200
+Subject: [PATCH] tests: slices of a client's memfd, each pinned by nvmap where
+ it lies
+
+What a Wayland client shares with its compositor is not the allocator's
+memory but a memfd it maps and writes with the processor. With -m,
+test_hwc2_slices takes its pools from there: nvmap makes the pages of
+each slice a memory of its own (NVMAP_IOC_FROM_VA), from the page the
+slice starts in to the one its rows end in, and libnvrm describes the
+slice over that memory at its offset into the first page. Each slice is
+pinned before it is painted, as a compositor pins a buffer once and is
+handed it redrawn.
+
+The display reads memory, and what the processor wrote may still sit in
+its caches: every slice is written back (NVMAP_IOC_CACHE_LIST) once
+painted, and the time it takes is told. -w leaves the write-back out, to
+show what the display reads without it. The composer tells buffers apart
+by the file of their memory, so every slice's is checked to be its own.
+
+Before the stack, nvmap is asked for what it must refuse: an address in
+a page, more than the mapping holds, an address nothing is mapped at,
+and memory the process may only read. A memfd cut short under its pin
+is no harm to the kernel either.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/test_hwc2_slices.c | 338 +++++++++++++++++++++++++++++---
+ 1 file changed, 313 insertions(+), 25 deletions(-)
+
+diff --git a/hybris/tests/test_hwc2_slices.c b/hybris/tests/test_hwc2_slices.c
+index 62ddea1..5295c23 100644
+--- a/hybris/tests/test_hwc2_slices.c
++++ b/hybris/tests/test_hwc2_slices.c
+@@ -33,6 +33,15 @@
+  * end of every row past a slice's width: a slice read from the wrong place,
+  * or with the wrong row length, shows it.
+  *
++ * With -m the pool is what a client does share: a memfd, mapped and
++ * written by the processor. nvmap makes each slice's pages, pinned where
++ * they lie, a memory of its own (NVMAP_IOC_FROM_VA), and the slice is
++ * described over that memory at its offset into the first page. What the
++ * processor writes sits in its caches until written back, and the display
++ * reads memory: each slice is written back (NVMAP_IOC_CACHE_LIST) once
++ * painted, and -w leaves that out, to show what is seen without it. Before
++ * the stack, the kernel is asked for what it must refuse.
++ *
+  * The stack (see hwc2_stack.h) is a picture over the whole display and a
+  * diagonal of tiles over it, as test_hwc2_layers has, every other tile half
+  * see-through. Each layer takes two slices in turn, of one size and with
+@@ -44,20 +53,32 @@
+  * in the right half of each row (the byte is 0) and full alpha in the left:
+  * a composer that blends a layer it was told not to shows the halves apart.
+  *
+- * test_hwc2_slices [-l layers] [-n frames] [-b] [-a]
++ * test_hwc2_slices [-l layers] [-n frames] [-b] [-a] [-m [-w]]
+  *   -l  layers, 10 when not given; the first is the size of the display
+  *   -n  frames, 300 when not given
+  *   -b  pixels in B,G,R,A order, not R,G,B,A
+  *   -a  every slice in a pool of its own, not all in one
++ *   -m  pools a client shares, each slice pinned by nvmap
++ *   -w  with -m, no slice written back from the caches
+  */
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++
+ #include <android-config.h>
+ #include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
+ #include <sys/stat.h>
++#include <sys/syscall.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ #include <cutils/native_handle.h>
+@@ -94,6 +115,33 @@
+ #define SIZE_ROWS 4
+ #define SIZE_GRAIN 131072
+ 
++/* nvmap's interface, as the kernel declares it (include/linux/nvmap.h). A
++ * memory nvmap hands out is a dma-buf, its fd the handle. */
++#define NVMAP_IOC_MAGIC 'N'
++struct nvmap_create_handle_from_va {
++	uint64_t va;
++	uint32_t size;
++	uint32_t flags;
++	union {
++		uint32_t handle;
++		uint64_t size64;
++	};
++};
++struct nvmap_cache_op_list {
++	uint64_t handles;
++	uint64_t offsets;
++	uint64_t sizes;
++	uint32_t nr;
++	int32_t op;
++};
++#define NVMAP_IOC_CACHE_LIST _IOW(NVMAP_IOC_MAGIC, 17, struct nvmap_cache_op_list)
++#define NVMAP_IOC_FROM_VA _IOWR(NVMAP_IOC_MAGIC, 22, struct nvmap_create_handle_from_va)
++#define NVMAP_CACHE_OP_WB 0
++/* Cached for the processor, inner and outer, as the client's own mapping
++ * is. The upper half is a tag, which only has to be nonzero: "ST". */
++#define NVMAP_HANDLE_CACHEABLE 0x3
++#define NVMAP_TAG 0x5354
++
+ /* The order of a pixel's bytes, as the allocator's code for it and as the
+  * format the buffer is handed on with. */
+ struct format {
+@@ -139,22 +187,36 @@ static struct {
+  * here first. */
+ static gralloc_module_t *allocator;
+ 
+-/* Memory a client would draw into: the allocator's, through libnvrm. */
++/* Memory a client would draw into: the allocator's, through libnvrm; or,
++ * with `map` set, a memfd as a client shares it. */
+ struct pool {
+ 	buffer_handle_t handle;
+ 	void *memory;
+ 	uint32_t size;
+ 	ino_t ino;
++	int memfd;
++	uint8_t *map;
+ };
+ 
+-/* A window into a pool. */
++/* A window into a pool. Its picture lies `at` bytes into `memory`, the
++ * file `ino`: the pool's own, or, for a pool a client shares, the memory
++ * nvmap made of the slice's pages, the dma-buf `pinned`. */
+ struct slice {
+ 	struct pool *pool;
+ 	uint32_t offset;
+ 	uint32_t pitch;
+ 	int width, height;
++	void *memory;
++	uint32_t at;
++	ino_t ino;
++	int pinned;
+ };
+ 
++/* The device nvmap is, for -m. */
++static int nvmap = -1;
++/* Pages to a memory nvmap makes. */
++static long page;
++
+ static bool resolve(void *library, const char *name, void **slot)
+ {
+ 	*slot = android_dlsym(library, name);
+@@ -260,14 +322,184 @@ static bool pool_open(struct pool *pool, uint64_t bytes)
+ 	return true;
+ }
+ 
++/* A pool of at least `bytes` as a client shares one: a memfd of whole
++ * pages, mapped for reading and writing as the compositor maps it, and
++ * painted magenta by the processor. */
++static bool pool_share(struct pool *pool, uint64_t bytes)
++{
++	memset(pool, 0, sizeof(*pool));
++	pool->size = align_up(bytes, page);
++	pool->memfd = syscall(SYS_memfd_create, "test_hwc2_slices", MFD_CLOEXEC);
++	if (pool->memfd < 0 || ftruncate(pool->memfd, pool->size) != 0) {
++		fprintf(stderr, "no memfd of %u bytes: %s\n", pool->size,
++		        strerror(errno));
++		return false;
++	}
++	pool->map = mmap(NULL, pool->size, PROT_READ | PROT_WRITE, MAP_SHARED,
++	                 pool->memfd, 0);
++	if (pool->map == MAP_FAILED) {
++		pool->map = NULL;
++		fprintf(stderr, "the memfd would not map: %s\n", strerror(errno));
++		return false;
++	}
++	for (uint32_t at = 0; at < pool->size; at += 4)
++		memcpy(pool->map + at, magenta, 4);
++	return true;
++}
++
+ static void pool_close(struct pool *pool)
+ {
++	if (pool->map != NULL) {
++		munmap(pool->map, pool->size);
++		close(pool->memfd);
++		return;
++	}
+ 	if (pool->memory != NULL)
+ 		nv.memory_free(pool->memory);
+ 	if (pool->handle != NULL)
+ 		hybris_gralloc_release(pool->handle, 1);
+ }
+ 
++/* What nvmap makes of `size` bytes from `va`: the dma-buf's fd, or -1 with
++ * errno. */
++static int pin(const void *va, uint32_t size)
++{
++	struct nvmap_create_handle_from_va op;
++
++	memset(&op, 0, sizeof(op));
++	op.va = (uintptr_t)va;
++	op.size = size;
++	op.flags = NVMAP_HANDLE_CACHEABLE | NVMAP_TAG << 16;
++	if (ioctl(nvmap, NVMAP_IOC_FROM_VA, &op) != 0)
++		return -1;
++	return (int)op.handle;
++}
++
++/* The slice's pages made a memory of their own, from the page it starts
++ * in to the one its last row ends in, as a compositor has them to give:
++ * a client's buffer may end where its pool does. Tells what came of it. */
++static bool slice_pin(struct slice *slice, int index)
++{
++	const uintptr_t va = (uintptr_t)slice->pool->map + slice->offset;
++	const uintptr_t first = va & ~(uintptr_t)(page - 1);
++	const uint32_t size = align_up(va - first +
++	                               (uint64_t)slice->pitch * slice->height, page);
++	struct stat st;
++	char what[200];
++
++	slice->at = va - first;
++	slice->pinned = pin((const void *)first, size);
++	if (slice->pinned < 0) {
++		snprintf(what, sizeof(what), "slice %d: nvmap pins %u bytes (%s)",
++		         index, size, strerror(errno));
++		stack_check(false, what);
++		return false;
++	}
++	const bool file = fstat(slice->pinned, &st) == 0;
++	slice->ino = file ? st.st_ino : 0;
++	const bool taken = nv.memory_from_fd(slice->pinned, &slice->memory) == 0 &&
++	                   slice->memory != NULL;
++	const uint32_t held = taken ? nv.memory_size(slice->memory) : 0;
++	snprintf(what, sizeof(what),
++	         "slice %d: nvmap pins %u bytes for it, %u in, and libnvrm holds %u",
++	         index, size, slice->at, held);
++	stack_check(file && taken && held == size, what);
++	return file && taken;
++}
++
++/* The slice's rows written back from the caches to memory. */
++static void slice_write_back(const struct slice *slice, int index)
++{
++	uint32_t handle = slice->pinned, offset = slice->at;
++	uint32_t size = slice->pitch * slice->height;
++	struct nvmap_cache_op_list op = {
++		(uintptr_t)&handle, (uintptr_t)&offset, (uintptr_t)&size, 1,
++		NVMAP_CACHE_OP_WB,
++	};
++	struct timespec start, end;
++	char what[160];
++
++	clock_gettime(CLOCK_MONOTONIC, &start);
++	const int done = ioctl(nvmap, NVMAP_IOC_CACHE_LIST, &op);
++	clock_gettime(CLOCK_MONOTONIC, &end);
++	snprintf(what, sizeof(what),
++	         "slice %d: %u bytes written back in %ld us%s%s", index, size,
++	         (long)((end.tv_sec - start.tv_sec) * 1000000 +
++	                (end.tv_nsec - start.tv_nsec) / 1000),
++	         done == 0 ? "" : ": ", done == 0 ? "" : strerror(errno));
++	stack_check(done == 0, what);
++}
++
++/* nvmap refuses an address that is no page's start, more than the mapping
++ * holds, an address nothing is mapped at, and memory the process may only
++ * read; and a pinned memfd cut short under it is no harm. */
++static void kernel_refuses(void)
++{
++	struct pool pool;
++	char what[160];
++
++	if (!pool_share(&pool, 4 * page))
++		return;
++
++	const struct {
++		const char *what;
++		const uint8_t *va;
++		uint32_t size;
++	} asks[] = {
++		{ "an address in a page", pool.map + SLICE_GRAIN, page },
++		{ "more than the mapping", pool.map, pool.size + page },
++	};
++	for (size_t i = 0; i < sizeof(asks) / sizeof(asks[0]); ++i) {
++		const int fd = pin(asks[i].va, asks[i].size);
++		snprintf(what, sizeof(what), "nvmap refuses %s (%s)", asks[i].what,
++		         fd < 0 ? strerror(errno) : "taken");
++		stack_check(fd < 0 && errno == EINVAL, what);
++		if (fd >= 0)
++			close(fd);
++	}
++
++	uint8_t *gone = mmap(NULL, page, PROT_READ | PROT_WRITE,
++	                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	if (gone != MAP_FAILED) {
++		munmap(gone, page);
++		const int fd = pin(gone, page);
++		snprintf(what, sizeof(what),
++		         "nvmap refuses an address nothing is mapped at (%s)",
++		         fd < 0 ? strerror(errno) : "taken");
++		stack_check(fd < 0, what);
++		if (fd >= 0)
++			close(fd);
++	}
++
++	char path[64];
++	snprintf(path, sizeof(path), "/proc/self/fd/%d", pool.memfd);
++	const int reader = open(path, O_RDONLY | O_CLOEXEC);
++	uint8_t *seen = reader < 0 ? MAP_FAILED :
++		mmap(NULL, page, PROT_READ, MAP_SHARED, reader, 0);
++	if (seen != MAP_FAILED) {
++		const int fd = pin(seen, page);
++		snprintf(what, sizeof(what),
++		         "nvmap refuses memory the process may only read (%s)",
++		         fd < 0 ? strerror(errno) : "taken");
++		stack_check(fd < 0, what);
++		if (fd >= 0)
++			close(fd);
++		munmap(seen, page);
++	}
++	if (reader >= 0)
++		close(reader);
++
++	const int fd = pin(pool.map, pool.size);
++	const bool cut = fd >= 0 && ftruncate(pool.memfd, 0) == 0;
++	snprintf(what, sizeof(what),
++	         "a pinned memfd cut short under nvmap, then let go");
++	stack_check(cut, what);
++	if (fd >= 0)
++		close(fd);
++	munmap(pool.map, pool.size);
++	close(pool.memfd);
++}
++
+ /* One pixel of `rgb` at `alpha`, premultiplied, in the order of
+  * `format`. */
+ static void put(uint8_t *at, const struct format *format, const uint8_t rgb[3],
+@@ -322,13 +554,16 @@ static bool paint_slice(const struct slice *slice, const struct format *format,
+ 			memcpy(row + x, magenta, 4);
+ 	}
+ 
+-	nv.memory_write(slice->pool->memory, slice->offset, pixels, bytes);
++	if (slice->pool->map != NULL)
++		memcpy(slice->pool->map + slice->offset, pixels, bytes);
++	else
++		nv.memory_write(slice->pool->memory, slice->offset, pixels, bytes);
+ 	free(pixels);
+ 	return true;
+ }
+ 
+ /* The slice as a buffer of the allocator's own: its rows described over
+- * the pool's memory, the description wrapped by libnvgr. Tells what the
++ * its memory, the description wrapped by libnvgr. Tells what the
+  * libraries made of it. */
+ static bool import_slice(struct ANativeWindowBuffer *buffer,
+                          const struct slice *slice,
+@@ -344,8 +579,7 @@ static bool import_slice(struct ANativeWindowBuffer *buffer,
+ 
+ 	memset(surface, 0, sizeof(surface));
+ 	nv.describe_rows(surface, slice->width, slice->height, 0, format->code,
+-	                 COLOR_TAG_RGB, slice->pitch, slice->pool->memory,
+-	                 slice->offset);
++	                 COLOR_TAG_RGB, slice->pitch, slice->memory, slice->at);
+ 	const uint32_t sized = nv.surface_size(surface);
+ 	snprintf(what, sizeof(what),
+ 	         "slice %d: libnvrm reckons its %dx%d rows of %u bytes as %u bytes, %u in the description, %llu by the rule",
+@@ -366,22 +600,22 @@ static bool import_slice(struct ANativeWindowBuffer *buffer,
+ 	const uint32_t *word = described;
+ 	const int fd = nv.memfd(handle);
+ 	const bool same_memory = fd >= 0 && fstat(fd, &st) == 0 &&
+-	                         st.st_ino == slice->pool->ino;
++	                         st.st_ino == slice->ino;
+ 	const bool as_described = word != NULL && count == 1 &&
+ 		word[SURFACE_WIDTH] == (uint32_t)slice->width &&
+ 		word[SURFACE_HEIGHT] == (uint32_t)slice->height &&
+ 		word[SURFACE_LAYOUT] == LAYOUT_PITCH &&
+ 		word[SURFACE_PITCH] == slice->pitch &&
+-		word[SURFACE_OFFSET] == slice->offset;
++		word[SURFACE_OFFSET] == slice->at;
+ 	snprintf(what, sizeof(what),
+ 	         "slice %d: %dx%d at %u in rows of %u: the buffer is %s, format %d, stride %d, usage 0x%x, %zu surface(s) of %ux%u at %u in rows of %u, layout %u, %s",
+-	         index, slice->width, slice->height, slice->offset, slice->pitch,
++	         index, slice->width, slice->height, slice->at, slice->pitch,
+ 	         nv.is_valid(handle) ? "valid" : "INVALID", nv.format(handle),
+ 	         nv.stride(handle), nv.usage(handle), count,
+ 	         word ? word[SURFACE_WIDTH] : 0, word ? word[SURFACE_HEIGHT] : 0,
+ 	         word ? word[SURFACE_OFFSET] : 0, word ? word[SURFACE_PITCH] : 0,
+ 	         word ? word[SURFACE_LAYOUT] : 0,
+-	         same_memory ? "the pool's memory" : "OTHER memory");
++	         same_memory ? "its own memory" : "OTHER memory");
+ 	stack_check(nv.is_valid(handle) && nv.format(handle) == format->hal &&
+ 	            nv.stride(handle) == (int)(slice->pitch / 4) &&
+ 	            as_described && same_memory, what);
+@@ -460,20 +694,23 @@ int main(int argc, char **argv)
+ {
+ 	const struct format *format = &rgba;
+ 	int count = 10, frames = 300;
+-	bool apart = false;
++	bool apart = false, client = false, write_back = true;
+ 	int width, height, opt;
+ 
+-	while ((opt = getopt(argc, argv, "l:n:ba")) != -1) {
++	while ((opt = getopt(argc, argv, "l:n:bamw")) != -1) {
+ 		switch (opt) {
+ 		case 'l': count = atoi(optarg); break;
+ 		case 'n': frames = atoi(optarg); break;
+ 		case 'b': format = &bgra; break;
+ 		case 'a': apart = true; break;
++		case 'm': client = true; break;
++		case 'w': write_back = false; break;
+ 		default: count = 0; break;
+ 		}
+ 	}
+-	if (count < 1 || frames < 1) {
+-		fprintf(stderr, "usage: %s [-l layers] [-n frames] [-b] [-a]\n",
++	if (count < 1 || frames < 1 || (!write_back && !client)) {
++		fprintf(stderr,
++		        "usage: %s [-l layers] [-n frames] [-b] [-a] [-m [-w]]\n",
+ 		        argv[0]);
+ 		return 1;
+ 	}
+@@ -484,6 +721,17 @@ int main(int argc, char **argv)
+ 	hybris_gralloc_initialize(0);
+ 	if (!load_nvidia())
+ 		return 1;
++	page = sysconf(_SC_PAGESIZE);
++	if (client) {
++		nvmap = open("/dev/nvmap", O_RDWR | O_CLOEXEC);
++		if (nvmap < 0) {
++			fprintf(stderr, "no /dev/nvmap: %s\n", strerror(errno));
++			return 1;
++		}
++		kernel_refuses();
++	}
++	bool (*open_pool)(struct pool *, uint64_t) = client ? pool_share :
++	                                                       pool_open;
+ 
+ 	const int slices = count * STACK_BUFFERS;
+ 	struct layer_plan *plans = calloc(count, sizeof(*plans));
+@@ -504,7 +752,7 @@ int main(int argc, char **argv)
+ 			if (apart) {
+ 				slice->pool = &pools[i * STACK_BUFFERS + b];
+ 				slice->offset = SLICE_GRAIN;
+-				if (!pool_open(slice->pool,
++				if (!open_pool(slice->pool,
+ 				               slice->offset + slice_reach(slice)))
+ 					return 1;
+ 				continue;
+@@ -517,20 +765,40 @@ int main(int argc, char **argv)
+ 				shared = slice->offset + slice_reach(slice);
+ 		}
+ 	}
+-	if (!apart && !pool_open(&pools[0], shared))
++	if (!apart && !open_pool(&pools[0], shared))
+ 		return 1;
+-	printf("%d layers over %dx%d in %s, %d frames, %s\n", count, width,
++	printf("%d layers over %dx%d in %s, %d frames, %s, %s\n", count, width,
+ 	       height, format->name, frames,
+-	       apart ? "each slice in a pool of its own" : "all slices in one pool");
++	       apart ? "each slice in a pool of its own" : "all slices in one pool",
++	       !client ? "the allocator's memory" :
++	       write_back ? "a client's memfd, written back" :
++	       "a client's memfd, NOT written back");
+ 
+ 	for (int i = 0; i < count; ++i) {
+ 		struct layer_plan *plan = &plans[i];
+ 
+ 		for (int b = 0; b < STACK_BUFFERS; ++b) {
+-			if (!paint_slice(&plan->slices[b], format, plan->rgb,
+-			                 plan->alpha, plan->opaque, b) ||
+-			    !import_slice(&layers[i].buffers[b], &plan->slices[b],
+-			                  format, i * STACK_BUFFERS + b))
++			struct slice *slice = &plan->slices[b];
++			const int index = i * STACK_BUFFERS + b;
++
++			/* A client's slice is pinned before the client paints
++			 * it, as a compositor pins a buffer once and is handed
++			 * it painted anew. */
++			slice->pinned = -1;
++			if (!client) {
++				slice->memory = slice->pool->memory;
++				slice->at = slice->offset;
++				slice->ino = slice->pool->ino;
++			} else if (!slice_pin(slice, index)) {
++				return stack_verdict();
++			}
++			if (!paint_slice(slice, format, plan->rgb, plan->alpha,
++			                 plan->opaque, b))
++				return stack_verdict();
++			if (client && write_back)
++				slice_write_back(slice, index);
++			if (!import_slice(&layers[i].buffers[b], slice, format,
++			                  index))
+ 				return stack_verdict();
+ 			layers[i].made++;
+ 		}
+@@ -543,14 +811,34 @@ int main(int argc, char **argv)
+ 			return 1;
+ 	}
+ 
++	char what[80];
++	if (client) {
++		/* The composer tells buffers apart by their memory's file. */
++		int alike = 0;
++		for (int s = 0; s < slices; ++s)
++			for (int t = 0; t < s; ++t)
++				alike += plans[s / STACK_BUFFERS].slices[s % STACK_BUFFERS].ino ==
++				         plans[t / STACK_BUFFERS].slices[t % STACK_BUFFERS].ino;
++		snprintf(what, sizeof(what),
++		         "every slice's memory is a file of its own (%d pairs alike)",
++		         alike);
++		stack_check(alike == 0, what);
++	}
++
+ 	stack_show(display, layers, count, frames);
+ 
+ 	stack_destroy(display, layers, count);
+ 	int kept = 0;
+ 	for (int i = 0; i < count; ++i)
+-		for (int b = 0; b < layers[i].made; ++b)
++		for (int b = 0; b < layers[i].made; ++b) {
++			struct slice *slice = &plans[i].slices[b];
++
+ 			kept += !release_slice(layers[i].buffers[b].handle);
+-	char what[80];
++			if (slice->pinned >= 0) {
++				nv.memory_free(slice->memory);
++				close(slice->pinned);
++			}
++		}
+ 	snprintf(what, sizeof(what),
+ 	         "the allocator forgets every slice (%d it would not)", kept);
+ 	stack_check(kept == 0, what);
+-- 
+2.56.1
+
