@@ -8,9 +8,10 @@
  *   by D-Bus activation GLib says nothing: its name, its desktop file's,
  *   coming on the bus is all there is to see, and only as it starts, not
  *   as one already running is activated again;
- * - the screen off or on: PowerSaveMode on Phosh's
- *   org.gnome.Mutter.DisplayConfig, which gnome-settings-daemon sets as it
- *   blanks the screen and wakes it.
+ * - the screen off or on: Phosh's org.gnome.ScreenSaver, active while the
+ *   screen is off, whoever turned it off: Phosh itself on the power key,
+ *   or gnome-settings-daemon as the session goes idle. Phosh says so as
+ *   the compositor has turned the screen off or on, not as it is asked to.
  * Told again whenever mocha-power comes. It stops with the session's bus.
  */
 #include <signal.h>
@@ -21,15 +22,21 @@
 
 #include "session.h"
 
-#define DISPLAY_NAME "org.gnome.Mutter.DisplayConfig"
-#define DISPLAY_PATH "/org/gnome/Mutter/DisplayConfig"
-#define DISPLAY_IFACE "org.gnome.Mutter.DisplayConfig"
+#define SCREENSAVER_NAME "org.gnome.ScreenSaver"
+#define SCREENSAVER_PATH "/org/gnome/ScreenSaver"
+#define SCREENSAVER_IFACE "org.gnome.ScreenSaver"
+
+/* The screen read again, when it could not be, as long as Phosh is there */
+#define RETRY_MS 2000
 
 struct agent {
 	GDBusConnection *session;
 	GDBusConnection *system;
 	bool there;		/* mocha-power, on the system bus */
-	bool interactive;	/* the screen, as the display has it: on */
+	bool interactive;	/* the screen, as Phosh has it: on */
+	char *owner;		/* Phosh's, on the session's bus */
+	GCancellable *read;	/* the screen asked of it, till it is newer */
+	guint retry_id;		/* to ask again, as it did not answer */
 };
 
 static void tell(struct agent *a, const char *method, GVariant *params)
@@ -57,13 +64,6 @@ static void set_interactive(struct agent *a, bool on)
 	a->interactive = on;
 	g_message("Screen %s", on ? "on" : "off");
 	tell_interactive(a);
-}
-
-/* -1 unknown, 0 on, 1 standby, 2 suspend, 3 off: unknown is on */
-static void set_power_save_mode(struct agent *a, GVariant *mode)
-{
-	if (g_variant_is_of_type(mode, G_VARIANT_TYPE_INT32))
-		set_interactive(a, g_variant_get_int32(mode) <= 0);
 }
 
 static void on_launched(GDBusConnection *bus, const char *sender,
@@ -103,61 +103,101 @@ static void on_name_owner_changed(GDBusConnection *bus, const char *sender,
 		tell(data, "Launched", NULL);
 }
 
-static void on_display_changed(GDBusConnection *bus, const char *sender,
-			       const char *path, const char *iface,
-			       const char *signal, GVariant *params,
-			       gpointer data)
+/* What was asked of Phosh, or is to be, not to be taken: newer is known */
+static void forget_read(struct agent *a)
 {
-	GVariant *changed, *mode;
+	g_clear_handle_id(&a->retry_id, g_source_remove);
+	if (!a->read)
+		return;
+	g_cancellable_cancel(a->read);
+	g_clear_object(&a->read);
+}
+
+static void read_active(struct agent *a);
+
+static gboolean on_retry(gpointer data)
+{
+	struct agent *a = data;
+
+	a->retry_id = 0;
+	read_active(a);
+	return G_SOURCE_REMOVE;
+}
+
+static void on_active_changed(GDBusConnection *bus, const char *sender,
+			      const char *path, const char *iface,
+			      const char *signal, GVariant *params,
+			      gpointer data)
+{
+	struct agent *a = data;
+	gboolean active;
 
 	(void)bus;
 	(void)sender;
 	(void)path;
 	(void)iface;
 	(void)signal;
-	changed = g_variant_get_child_value(params, 1);
-	mode = g_variant_lookup_value(changed, "PowerSaveMode", NULL);
-	if (mode) {
-		set_power_save_mode(data, mode);
-		g_variant_unref(mode);
-	}
-	g_variant_unref(changed);
+	forget_read(a);
+	g_variant_get(params, "(b)", &active);
+	set_interactive(a, !active);
 }
 
-static void on_display_read(GObject *bus, GAsyncResult *res, gpointer data)
+/* Unless something newer came first, which cancelled it */
+static void on_active_read(GObject *bus, GAsyncResult *res, gpointer data)
 {
-	GVariant *reply, *mode;
+	g_autoptr(GError) error = NULL;
+	struct agent *a = data;
+	GVariant *reply;
+	gboolean active;
 
 	reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), res,
-					      NULL);
-	if (!reply)
+					      &error);
+	if (!reply) {
+		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			return;
+		g_warning("The screen not read: %s", error->message);
+		a->retry_id = g_timeout_add(RETRY_MS, on_retry, a);
 		return;
-	g_variant_get(reply, "(v)", &mode);
-	set_power_save_mode(data, mode);
-	g_variant_unref(mode);
+	}
+	g_variant_get(reply, "(b)", &active);
 	g_variant_unref(reply);
+	set_interactive(a, !active);
 }
 
-static void on_display_appeared(GDBusConnection *bus, const char *name,
-				const char *owner, gpointer data)
+/* Asked of the one that has the name now, whose answer is the newest */
+static void read_active(struct agent *a)
 {
-	(void)name;
-	(void)owner;
-	g_dbus_connection_call(bus, DISPLAY_NAME, DISPLAY_PATH,
-			       "org.freedesktop.DBus.Properties", "Get",
-			       g_variant_new("(ss)", DISPLAY_IFACE,
-					     "PowerSaveMode"),
-			       G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE,
-			       -1, NULL, on_display_read, data);
+	forget_read(a);
+	a->read = g_cancellable_new();
+	g_dbus_connection_call(a->session, a->owner, SCREENSAVER_PATH,
+			       SCREENSAVER_IFACE, "GetActive", NULL,
+			       G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE,
+			       -1, a->read, on_active_read, a);
 }
 
-/* With no display to say otherwise, the screen is on */
-static void on_display_vanished(GDBusConnection *bus, const char *name,
-				gpointer data)
+static void on_screensaver_appeared(GDBusConnection *bus, const char *name,
+				    const char *owner, gpointer data)
 {
+	struct agent *a = data;
+
 	(void)bus;
 	(void)name;
-	set_interactive(data, true);
+	g_free(a->owner);
+	a->owner = g_strdup(owner);
+	read_active(a);
+}
+
+/* With no Phosh to say otherwise, the screen is on */
+static void on_screensaver_vanished(GDBusConnection *bus, const char *name,
+				    gpointer data)
+{
+	struct agent *a = data;
+
+	(void)bus;
+	(void)name;
+	forget_read(a);
+	g_clear_pointer(&a->owner, g_free);
+	set_interactive(a, true);
 }
 
 /* mocha-power started, or started again: what is so, told anew */
@@ -194,7 +234,7 @@ int main(void)
 	struct agent a = { .interactive = true };
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GMainLoop) loop = NULL;
-	guint display_id, power_id;
+	guint screensaver_id, power_id;
 
 	/* a bus that closes, as the session ends, ends this: GLib's default */
 	a.session = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
@@ -221,15 +261,14 @@ int main(void)
 					   "/org/freedesktop/DBus", NULL,
 					   G_DBUS_SIGNAL_FLAGS_NONE,
 					   on_name_owner_changed, &a, NULL);
-	g_dbus_connection_signal_subscribe(a.session, DISPLAY_NAME,
-					   "org.freedesktop.DBus.Properties",
-					   "PropertiesChanged", DISPLAY_PATH,
-					   DISPLAY_IFACE,
+	g_dbus_connection_signal_subscribe(a.session, SCREENSAVER_NAME,
+					   SCREENSAVER_IFACE, "ActiveChanged",
+					   SCREENSAVER_PATH, NULL,
 					   G_DBUS_SIGNAL_FLAGS_NONE,
-					   on_display_changed, &a, NULL);
-	display_id = g_bus_watch_name_on_connection(
-		a.session, DISPLAY_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
-		on_display_appeared, on_display_vanished, &a, NULL);
+					   on_active_changed, &a, NULL);
+	screensaver_id = g_bus_watch_name_on_connection(
+		a.session, SCREENSAVER_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
+		on_screensaver_appeared, on_screensaver_vanished, &a, NULL);
 	power_id = g_bus_watch_name_on_connection(
 		a.system, SESSION_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
 		on_power_appeared, on_power_vanished, &a, NULL);
@@ -240,7 +279,9 @@ int main(void)
 	g_main_loop_run(loop);
 
 	g_bus_unwatch_name(power_id);
-	g_bus_unwatch_name(display_id);
+	g_bus_unwatch_name(screensaver_id);
+	forget_read(&a);
+	g_free(a.owner);
 	g_object_unref(a.system);
 	g_object_unref(a.session);
 	return 0;
