@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 13:26:09 +0200
+Subject: [PATCH] backend/hwcomposer: a layer handed all it is again until the
+ composer takes it
+
+A layer of client composition was set up once, when it was made, and a
+frame of client composition set nothing of it. The commands that set it up
+go to the composer with the first validate after, and a batch refused or
+lost on its way leaves the layer as the composer made it, of no type: the
+composer asks for it to be of client composition, the frame is refused for
+it, and so is every one after, the layer never set up again.
+
+The layer is now handed what it is to be with each frame, in the composer's
+terms - its type, blending, crop, frame and z - and keeps what it was
+handed: what changed goes to the composer, as SurfaceFlinger hands it,
+and all of it again while the composer is not known to have taken the
+frame the layer was last handed with.
+
+It lives in layer.c, the layer made anew for a frame of client
+composition after a client's buffer along with it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/layer.c     | 101 +++++++++++++++++++++++++++++
+ backend/hwcomposer/meson.build |   1 +
+ backend/hwcomposer/output.c    | 113 ++++++++++++---------------------
+ include/backend/hwcomposer.h   |  45 +++++++++++--
+ 4 files changed, 184 insertions(+), 76 deletions(-)
+ create mode 100644 backend/hwcomposer/layer.c
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
+new file mode 100644
+index 0000000..9d3c14e
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
+@@ -0,0 +1,101 @@
++#include "backend/hwcomposer.h"
++
++bool hwcomposer_layer_init(struct wlr_hwcomposer_layer *layer,
++		hwc2_compat_display_t *display) {
++	*layer = (struct wlr_hwcomposer_layer){
++		.display = display,
++		.hwc = hwc2_compat_display_create_layer(display),
++	};
++	return layer->hwc != NULL;
++}
++
++void hwcomposer_layer_finish(struct wlr_hwcomposer_layer *layer) {
++	hwc2_compat_display_destroy_layer(layer->display, layer->hwc);
++	hwcomposer_slots_clear(&layer->slots);
++}
++
++// A layer keeps the last buffer it was handed, and the composer draws a layer
++// of client composition itself when it can read its buffer, as it would a
++// client's: the picture of a frame gone, where the client target was to show.
++// So a layer handed a client's buffer gives way to one made anew, which is
++// handed all it is to be.
++bool hwcomposer_layer_unbuffer(struct wlr_hwcomposer_layer *layer) {
++	if (!layer->buffered) {
++		return true;
++	}
++	hwc2_compat_layer_t *fresh =
++		hwc2_compat_display_create_layer(layer->display);
++	if (fresh == NULL) {
++		return false;
++	}
++	hwc2_compat_display_destroy_layer(layer->display, layer->hwc);
++	hwcomposer_slots_clear(&layer->slots);
++	layer->hwc = fresh;
++	layer->buffered = false;
++	layer->taken = false;
++	return true;
++}
++
++static bool fbox_equal(const struct wlr_fbox *a, const struct wlr_fbox *b) {
++	return a->x == b->x && a->y == b->y &&
++		a->width == b->width && a->height == b->height;
++}
++
++static bool box_equal(const struct wlr_box *a, const struct wlr_box *b) {
++	return a->x == b->x && a->y == b->y &&
++		a->width == b->width && a->height == b->height;
++}
++
++// The composer is handed what changed, as SurfaceFlinger hands it: a layer's
++// geometry set again is taken for a change of it. All of it, while the
++// composer is not known to have taken what the layer was handed last.
++void hwcomposer_layer_set_state(struct wlr_hwcomposer_layer *layer,
++		const struct wlr_hwcomposer_layer_state *state) {
++	const struct wlr_hwcomposer_layer_state *last = &layer->state;
++	bool all = !layer->taken;
++
++	if (all || state->composition != last->composition) {
++		hwc2_compat_layer_set_composition_type(layer->hwc, state->composition);
++	}
++	if (all || state->blend != last->blend) {
++		hwc2_compat_layer_set_blend_mode(layer->hwc, state->blend);
++	}
++	if (all || !fbox_equal(&state->crop, &last->crop)) {
++		hwc2_compat_layer_set_source_crop(layer->hwc, state->crop.x,
++			state->crop.y, state->crop.x + state->crop.width,
++			state->crop.y + state->crop.height);
++	}
++	if (all || !box_equal(&state->frame, &last->frame)) {
++		const struct wlr_box *frame = &state->frame;
++		hwc2_compat_layer_set_display_frame(layer->hwc, frame->x, frame->y,
++			frame->x + frame->width, frame->y + frame->height);
++		hwc2_compat_layer_set_visible_region(layer->hwc, frame->x, frame->y,
++			frame->x + frame->width, frame->y + frame->height);
++	}
++	if (all || state->z != last->z) {
++		hwc2_compat_layer_set_z_order(layer->hwc, state->z);
++	}
++	layer->state = *state;
++}
++
++bool hwcomposer_layer_set_buffer(struct wlr_hwcomposer_layer *layer,
++		struct wlr_buffer *buffer, struct ANativeWindowBuffer *native) {
++	// Whether the composer takes the buffer or refuses it, it may hold it
++	layer->buffered = true;
++	uint32_t slot;
++	bool held = hwcomposer_slots_find(&layer->slots, buffer, &slot);
++	return hwc2_compat_layer_set_buffer(layer->hwc, slot, held ? NULL : native,
++		-1) == HWC2_ERROR_NONE;
++}
++
++void hwcomposer_layer_taken(struct wlr_hwcomposer_layer *layer) {
++	layer->taken = true;
++}
++
++// The composer's service takes commands into its own state before the
++// composer is asked of them, and tells nothing command by command of a batch
++// refused or lost: a frame refused leaves what a layer holds in doubt.
++void hwcomposer_layer_forget(struct wlr_hwcomposer_layer *layer) {
++	layer->taken = false;
++	hwcomposer_slots_clear(&layer->slots);
++}
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+index 8ee9910..637430d 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -15,6 +15,7 @@ endif
+ 
+ wlr_files += files(
+ 	'backend.c',
++	'layer.c',
+ 	'output.c',
+ 	'slots.c',
+ )
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 1958bee..98e7f80 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -257,9 +257,9 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 		return false;
+ 	}
+ 	int32_t type = hwc2_compat_changes_get_composition_type(changes,
+-		output->layer);
++		output->layer.hwc);
+ 	int32_t layer_requests = hwc2_compat_changes_get_layer_requests(changes,
+-		output->layer);
++		output->layer.hwc);
+ 	int32_t display_requests =
+ 		hwc2_compat_changes_get_display_requests(changes);
+ 	hwc2_compat_changes_destroy(changes);
+@@ -286,55 +286,46 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 	return true;
+ }
+ 
+-static hwc2_compat_layer_t *create_client_layer(hwc2_compat_display_t *display,
+-	int width, int height);
+-
+-// The layer for the frame: of client composition, for the buffer wlroots
+-// drew to go to the composer as the client target after the validate; or of
+-// device composition over a client's buffer, which the composer reads
+-// itself. The client's EGL waited for its drawing before it handed the
+-// buffer over, so it comes with no fence.
+-//
+-// A layer keeps the last buffer it was handed, and the composer draws a layer
+-// of client composition itself when it can read its buffer, as it would a
+-// client's: the picture of a frame gone, where the client target was to show.
+-// So a layer handed a client's buffer gives way to one made anew.
++// The layer for the frame, over the whole display: of client composition,
++// for the buffer wlroots drew to go to the composer as the client target
++// after the validate; or of device composition over a client's buffer, which
++// the composer reads itself. The client's EGL waited for its drawing before
++// it handed the buffer over, so it comes with no fence.
+ static bool set_layer(struct wlr_hwcomposer_output *output,
+ 		struct android_wlegl_buffer *scanout) {
++	struct wlr_hwcomposer_layer *layer = &output->layer;
++	struct wlr_hwcomposer_layer_state state = {
++		.composition = HWC2_COMPOSITION_CLIENT,
++		.blend = HWC2_BLEND_MODE_NONE,
++		.crop = { .width = output->mode.width, .height = output->mode.height },
++		.frame = { .width = output->mode.width, .height = output->mode.height },
++		// A z of its own, as SurfaceFlinger gives every layer: the composer
++		// orders layers by z and keeps one per value. 1 rather than the 0 a
++		// layer has when none is set, for a dump of the composer to show
++		// that this one was.
++		.z = 1,
++	};
++
+ 	if (scanout == NULL) {
+-		if (!output->layer_buffered) {
+-			return true;
+-		}
+-		hwc2_compat_layer_t *fresh = create_client_layer(output->display,
+-			output->mode.width, output->mode.height);
+-		if (fresh == NULL) {
++		if (!hwcomposer_layer_unbuffer(layer)) {
+ 			wlr_log(WLR_ERROR, "Output %s: creating a layer failed",
+ 				output->wlr_output.name);
+ 			return false;
+ 		}
+-		hwc2_compat_display_destroy_layer(output->display, output->layer);
+-		hwcomposer_slots_clear(&output->layer_slots);
+-		output->layer = fresh;
+-		output->layer_buffered = false;
++		hwcomposer_layer_set_state(layer, &state);
+ 		return true;
+ 	}
+ 
+-	hwc2_compat_layer_t *layer = output->layer;
+-	bool opaque = android_wlegl_buffer_get_format(scanout) ==
+-		DRM_FORMAT_XBGR8888;
+-	// Whether the composer takes the buffer or refuses it, it may hold it
+-	output->layer_buffered = true;
+-	hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_DEVICE);
+-	hwc2_compat_layer_set_blend_mode(layer, opaque ?
+-		HWC2_BLEND_MODE_NONE : HWC2_BLEND_MODE_PREMULTIPLIED);
+-	uint32_t slot;
+-	bool held = hwcomposer_slots_find(&output->layer_slots,
+-		android_wlegl_buffer_get_base(scanout), &slot);
+-	hwc2_error_t error = hwc2_compat_layer_set_buffer(layer, slot,
+-		held ? NULL : android_wlegl_buffer_get_native(scanout), -1);
+-	if (error != HWC2_ERROR_NONE) {
+-		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed: %d",
+-			output->wlr_output.name, error);
++	state.composition = HWC2_COMPOSITION_DEVICE;
++	if (android_wlegl_buffer_get_format(scanout) != DRM_FORMAT_XBGR8888) {
++		state.blend = HWC2_BLEND_MODE_PREMULTIPLIED;
++	}
++	hwcomposer_layer_set_state(layer, &state);
++	if (!hwcomposer_layer_set_buffer(layer,
++			android_wlegl_buffer_get_base(scanout),
++			android_wlegl_buffer_get_native(scanout))) {
++		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed",
++			output->wlr_output.name);
+ 		return false;
+ 	}
+ 	return true;
+@@ -432,15 +423,17 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 	return true;
+ }
+ 
+-// A frame refused leaves the composer's slots in doubt: its service takes a
+-// buffer into a slot before the composer is asked of it, and tells nothing
+-// slot by slot. So every buffer goes with its own again after one.
++// A frame refused leaves what the composer holds in doubt: its service takes
++// commands into its own state before the composer is asked of them, and tells
++// nothing command by command of a batch refused or lost. So the layer is
++// handed all it is to be again after one, and every buffer goes with its own.
+ static bool output_present(struct wlr_hwcomposer_output *output,
+ 		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
+ 	if (present_frame(output, wlr_buffer, commit_seq)) {
++		hwcomposer_layer_taken(&output->layer);
+ 		return true;
+ 	}
+-	hwcomposer_slots_clear(&output->layer_slots);
++	hwcomposer_layer_forget(&output->layer);
+ 	hwcomposer_slots_clear(&output->target_slots);
+ 	return false;
+ }
+@@ -535,9 +528,8 @@ static void output_destroy(struct wlr_output *wlr_output) {
+ 	wl_event_source_remove(output->frame_timer);
+ 	wl_list_remove(&output->link);
+ 
+-	hwcomposer_slots_clear(&output->layer_slots);
+ 	hwcomposer_slots_clear(&output->target_slots);
+-	hwc2_compat_display_destroy_layer(output->display, output->layer);
++	hwcomposer_layer_finish(&output->layer);
+ 	hwc2_compat_device_destroy_display(output->backend->device,
+ 		output->display);
+ 
+@@ -555,28 +547,6 @@ bool wlr_output_is_hwcomposer(struct wlr_output *wlr_output) {
+ 	return wlr_output->impl == &output_impl;
+ }
+ 
+-// A layer over the whole display, of client composition, as SurfaceFlinger
+-// sets up when it composes everything itself; set_layer() turns it to device
+-// composition for a frame that shows a client's buffer.
+-static hwc2_compat_layer_t *create_client_layer(hwc2_compat_display_t *display,
+-		int width, int height) {
+-	hwc2_compat_layer_t *layer = hwc2_compat_display_create_layer(display);
+-	if (layer == NULL) {
+-		return NULL;
+-	}
+-	hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_CLIENT);
+-	hwc2_compat_layer_set_blend_mode(layer, HWC2_BLEND_MODE_NONE);
+-	hwc2_compat_layer_set_source_crop(layer, 0.0f, 0.0f, width, height);
+-	hwc2_compat_layer_set_display_frame(layer, 0, 0, width, height);
+-	hwc2_compat_layer_set_visible_region(layer, 0, 0, width, height);
+-	// A z of its own, as SurfaceFlinger gives every layer: the composer
+-	// orders layers by z and keeps one per value. 1 rather than the 0 a
+-	// layer has when none is set, for a dump of the composer to show that
+-	// this one was.
+-	hwc2_compat_layer_set_z_order(layer, 1);
+-	return layer;
+-}
+-
+ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 		struct wlr_hwcomposer_backend *backend, hwc2_display_t display_id) {
+ 	hwc2_compat_display_t *display =
+@@ -612,8 +582,7 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 		.preferred = true,
+ 	};
+ 
+-	output->layer = create_client_layer(display, config->width, config->height);
+-	if (output->layer == NULL) {
++	if (!hwcomposer_layer_init(&output->layer, display)) {
+ 		wlr_log(WLR_ERROR, "Failed to create a layer on composer display %"PRIu64,
+ 			(uint64_t)display_id);
+ 		goto error_output;
+@@ -667,7 +636,7 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	return output;
+ 
+ error_layer:
+-	hwc2_compat_display_destroy_layer(display, output->layer);
++	hwcomposer_layer_finish(&output->layer);
+ error_output:
+ 	free(output);
+ error_config:
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index 3dbe692..8084c99 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -7,6 +7,7 @@
+ #include <wlr/backend/interface.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/util/addon.h>
++#include <wlr/util/box.h>
+ 
+ #include <android-config.h>
+ #include <hybris/hwc2/hwc2_compatibility_layer.h>
+@@ -14,6 +15,7 @@
+ #define HWCOMPOSER_DEFAULT_REFRESH (60 * 1000) // 60 Hz
+ 
+ struct hwcomposer_events;
++struct ANativeWindowBuffer;
+ 
+ // How many of the composer's slots a layer or the client target is given:
+ // enough for a client's few buffers, or wlroots' swapchain. The composer holds
+@@ -36,6 +38,28 @@ struct wlr_hwcomposer_slots {
+ 	uint64_t uses;
+ };
+ 
++// What a layer is to be, in the composer's terms
++struct wlr_hwcomposer_layer_state {
++	int32_t composition; // hwc2_composition_t
++	int32_t blend; // hwc2_blend_mode_t
++	struct wlr_fbox crop; // of the buffer
++	struct wlr_box frame; // on the display, which is all visible
++	uint32_t z;
++};
++
++// A layer of the composer's display, and what it was handed
++struct wlr_hwcomposer_layer {
++	hwc2_compat_display_t *display;
++	hwc2_compat_layer_t *hwc;
++	struct wlr_hwcomposer_layer_state state; // as last handed
++	// Whether the composer took what the layer was handed: until it is known
++	// to, the layer is handed all it is to be again
++	bool taken;
++	// Whether the layer was handed a client's buffer, which it keeps
++	bool buffered;
++	struct wlr_hwcomposer_slots slots;
++};
++
+ struct wlr_hwcomposer_backend {
+ 	struct wlr_backend backend;
+ 	struct wl_event_loop *event_loop;
+@@ -59,10 +83,7 @@ struct wlr_hwcomposer_output {
+ 	hwc2_compat_display_t *display;
+ 	// The one layer: of client composition over what wlroots draws, or of
+ 	// device composition over a client's buffer the composer shows itself
+-	hwc2_compat_layer_t *layer;
+-	// Whether the layer was handed a client's buffer, which it keeps
+-	bool layer_buffered;
+-	struct wlr_hwcomposer_slots layer_slots;
++	struct wlr_hwcomposer_layer layer;
+ 	struct wlr_hwcomposer_slots target_slots;
+ 	struct wlr_output_mode mode;
+ 	int64_t refresh_period; // ns
+@@ -102,4 +123,20 @@ bool hwcomposer_slots_find(struct wlr_hwcomposer_slots *slots,
+ // layer, or what they hold is not known.
+ void hwcomposer_slots_clear(struct wlr_hwcomposer_slots *slots);
+ 
++bool hwcomposer_layer_init(struct wlr_hwcomposer_layer *layer,
++	hwc2_compat_display_t *display);
++void hwcomposer_layer_finish(struct wlr_hwcomposer_layer *layer);
++// A layer made anew in place of one handed a client's buffer, for client
++// composition
++bool hwcomposer_layer_unbuffer(struct wlr_hwcomposer_layer *layer);
++void hwcomposer_layer_set_state(struct wlr_hwcomposer_layer *layer,
++	const struct wlr_hwcomposer_layer_state *state);
++// The buffer, by its slot alone if the composer holds it there already
++bool hwcomposer_layer_set_buffer(struct wlr_hwcomposer_layer *layer,
++	struct wlr_buffer *buffer, struct ANativeWindowBuffer *native);
++// The composer took the frame, and with it what the layer was handed
++void hwcomposer_layer_taken(struct wlr_hwcomposer_layer *layer);
++// A frame refused: what the composer holds of the layer is not known
++void hwcomposer_layer_forget(struct wlr_hwcomposer_layer *layer);
++
+ #endif
+-- 
+2.56.1
+

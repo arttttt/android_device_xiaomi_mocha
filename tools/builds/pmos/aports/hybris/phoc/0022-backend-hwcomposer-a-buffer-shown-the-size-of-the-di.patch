@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 13:23:45 +0200
+Subject: [PATCH] backend/hwcomposer: a buffer shown the size of the display
+
+A buffer whole over the whole display was taken for a buffer the size of
+the display: a source box that is the whole buffer and a destination box
+that is the whole display say so only when no destination box is set. With
+one set, a buffer of another size asks for scaling, which the layer does
+not do: its source crop is the display's size, and the composer would show
+a corner of the buffer.
+
+The buffer must now be the size of the display as well.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 68516cc..1958bee 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -51,13 +51,18 @@ static bool mode_is_ours(struct wlr_hwcomposer_output *output,
+ 	return false;
+ }
+ 
++// The layer takes the whole buffer, pixel for pixel, over the whole display:
++// a buffer of another size would ask for scaling, an explicit destination
++// box saying so or not.
+ static bool buffer_fills_output(struct wlr_hwcomposer_output *output,
+ 		const struct wlr_output_state *state) {
+ 	struct wlr_fbox src;
+ 	output_state_get_buffer_src_box(state, &src);
+ 	struct wlr_box dst;
+ 	output_state_get_buffer_dst_box(state, &dst);
+-	return src.x == 0 && src.y == 0 &&
++	return state->buffer->width == output->mode.width &&
++		state->buffer->height == output->mode.height &&
++		src.x == 0 && src.y == 0 &&
+ 		src.width == state->buffer->width &&
+ 		src.height == state->buffer->height &&
+ 		dst.x == 0 && dst.y == 0 &&
+-- 
+2.56.1
+

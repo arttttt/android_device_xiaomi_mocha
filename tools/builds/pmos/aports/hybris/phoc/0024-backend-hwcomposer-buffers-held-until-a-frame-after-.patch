@@ -1,0 +1,754 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 13:30:02 +0200
+Subject: [PATCH] backend/hwcomposer: buffers held until a frame after them is
+ known to show
+
+The buffer on screen and the one before it were held, the one before
+released when the present fence of the frame after it signaled. Other
+ways to that release did not wait for the composer:
+
+- a fence the event loop could not watch, or none, let a timer release
+  it a refresh later, and so did a timer set for a commit before;
+- a fence not signaled within the wait of a commit, or failed, let the
+  commit release it all the same;
+- a frame refused or lost after its buffer was handed was not held at
+  all, though the composer's service took the buffer, the composer may
+  have set to work on it at the validate, and an error read back after a
+  present says nothing of whether the composer shows it.
+
+And a commit refused after the wait for the frame before had taken its
+frame event left wlroots waiting for one.
+
+Buffers are now held by present.c, frame by frame, from before the
+composer is handed them. A frame presented takes the place of the one
+before, which is retired; so is a frame refused. Frames retired are
+released once the present fence of a frame after them signals: a fence
+that failed or none keeps them for a frame after, and a timer only looks
+at a fence the event loop could not watch. A commit whose wait for the
+frame before runs out is refused, and the frame event comes with the
+fence; one refused after the wait took the frame event sends it at the
+next refresh. The display gone off reads nothing, and releases all.
+
+Destroying an output, the composer lets go of the buffers before wlroots
+does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/meson.build |   1 +
+ backend/hwcomposer/output.c    | 172 +++----------------
+ backend/hwcomposer/present.c   | 294 +++++++++++++++++++++++++++++++++
+ include/backend/hwcomposer.h   |  72 ++++++--
+ 4 files changed, 375 insertions(+), 164 deletions(-)
+ create mode 100644 backend/hwcomposer/present.c
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+index 637430d..f44b7bd 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -17,6 +17,7 @@ wlr_files += files(
+ 	'backend.c',
+ 	'layer.c',
+ 	'output.c',
++	'present.c',
+ 	'slots.c',
+ )
+ wlr_deps += libhwc2
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 98e7f80..2fb8e13 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -1,12 +1,8 @@
+ #include <assert.h>
+ #include <drm_fourcc.h>
+-#include <errno.h>
+ #include <inttypes.h>
+-#include <poll.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+-#include <string.h>
+-#include <time.h>
+ #include <unistd.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/types/wlr_buffer.h>
+@@ -21,9 +17,6 @@ static const uint32_t SUPPORTED_OUTPUT_STATE =
+ 	WLR_OUTPUT_STATE_ENABLED |
+ 	WLR_OUTPUT_STATE_MODE;
+ 
+-// How long a commit waits for the frame before it to show, at most
+-#define PRESENT_FENCE_TIMEOUT_MS 1000
+-
+ static struct wlr_hwcomposer_output *hwcomposer_output_from_output(
+ 		struct wlr_output *wlr_output) {
+ 	assert(wlr_output_is_hwcomposer(wlr_output));
+@@ -32,11 +25,6 @@ static struct wlr_hwcomposer_output *hwcomposer_output_from_output(
+ 	return output;
+ }
+ 
+-static int frame_delay_ms(struct wlr_hwcomposer_output *output) {
+-	int delay = output->refresh_period / 1000000;
+-	return delay > 0 ? delay : 1;
+-}
+-
+ static bool mode_is_ours(struct wlr_hwcomposer_output *output,
+ 		const struct wlr_output_state *state) {
+ 	switch (state->mode_type) {
+@@ -126,87 +114,6 @@ static bool output_test(struct wlr_output *wlr_output,
+ 	return true;
+ }
+ 
+-static void cancel_present(struct wlr_hwcomposer_output *output) {
+-	if (output->present_source != NULL) {
+-		wl_event_source_remove(output->present_source);
+-		output->present_source = NULL;
+-	}
+-	if (output->present_fence >= 0) {
+-		close(output->present_fence);
+-		output->present_fence = -1;
+-	}
+-	output->presenting = false;
+-}
+-
+-/*
+- * The frame last presented shows: the buffer it took the place of is free,
+- * and the compositor may draw the next one.
+- */
+-static void finish_present(struct wlr_hwcomposer_output *output,
+-		bool send_frame) {
+-	assert(output->presenting);
+-	uint32_t commit_seq = output->present_commit_seq;
+-	cancel_present(output);
+-
+-	wlr_buffer_unlock(output->previous);
+-	output->previous = NULL;
+-
+-	struct wlr_output_event_present event = {
+-		.commit_seq = commit_seq,
+-		.presented = true,
+-		.refresh = output->refresh_period,
+-		.flags = WLR_OUTPUT_PRESENT_VSYNC | WLR_OUTPUT_PRESENT_HW_COMPLETION,
+-	};
+-	wlr_output_send_present(&output->wlr_output, &event);
+-
+-	if (send_frame) {
+-		wlr_output_send_frame(&output->wlr_output);
+-	}
+-}
+-
+-static int handle_present_fence(int fd, uint32_t mask, void *data) {
+-	struct wlr_hwcomposer_output *output = data;
+-	finish_present(output, true);
+-	return 0;
+-}
+-
+-static int handle_frame_timer(void *data) {
+-	struct wlr_hwcomposer_output *output = data;
+-	if (output->presenting) {
+-		finish_present(output, true);
+-	} else {
+-		wlr_output_send_frame(&output->wlr_output);
+-	}
+-	return 0;
+-}
+-
+-// For a frame presented before the one before it showed
+-static void wait_present(struct wlr_hwcomposer_output *output) {
+-	if (!output->presenting) {
+-		return;
+-	}
+-
+-	if (output->present_fence >= 0) {
+-		struct pollfd pfd = {
+-			.fd = output->present_fence,
+-			.events = POLLIN,
+-		};
+-		int ret;
+-		do {
+-			ret = poll(&pfd, 1, PRESENT_FENCE_TIMEOUT_MS);
+-		} while (ret < 0 && errno == EINTR);
+-		if (ret == 0) {
+-			wlr_log(WLR_ERROR, "Output %s: the frame before took more "
+-				"than %d ms to show", output->wlr_output.name,
+-				PRESENT_FENCE_TIMEOUT_MS);
+-		} else if (ret < 0) {
+-			wlr_log_errno(WLR_ERROR, "Failed to wait for a present fence");
+-		}
+-	}
+-
+-	finish_present(output, false);
+-}
+-
+ #define MAX_COMMAND_ERRORS 8
+ 
+ // Whether the composer took every command of the batch the last validate or
+@@ -338,8 +245,8 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		target == NULL ? scanout_buffer(wlr_buffer) : NULL;
+ 	assert(target != NULL || scanout != NULL);
+ 
+-	wait_present(output);
+-
++	hwcomposer_present_hold(&output->present, scanout != NULL ?
++		android_wlegl_buffer_get_base(scanout) : wlr_buffer);
+ 	if (!set_layer(output, scanout)) {
+ 		return false;
+ 	}
+@@ -391,35 +298,13 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		return false;
+ 	}
+ 
+-	// The present fence signals when this frame shows, and the composer no
+-	// longer reads the buffer of the frame before: later than the layer's
+-	// release fence, for a client's buffer, but never lost along with it.
+-	assert(output->previous == NULL);
+-	output->previous = output->front;
+-	output->front = wlr_buffer_lock(scanout != NULL ?
+-		android_wlegl_buffer_get_base(scanout) : wlr_buffer);
++	hwcomposer_present_done(&output->present, commit_seq, present_fence);
+ 	if (output->scanning_out != (scanout != NULL)) {
+ 		wlr_log(WLR_INFO, "Output %s: %s", output->wlr_output.name,
+ 			scanout != NULL ? "the composer shows a client's buffer itself" :
+ 			"the composer shows what wlroots draws");
+ 		output->scanning_out = scanout != NULL;
+ 	}
+-
+-	output->presenting = true;
+-	output->present_commit_seq = commit_seq;
+-	output->present_fence = present_fence;
+-	if (present_fence >= 0) {
+-		output->present_source = wl_event_loop_add_fd(
+-			output->backend->event_loop, present_fence, WL_EVENT_READABLE,
+-			handle_present_fence, output);
+-		if (output->present_source != NULL) {
+-			return true;
+-		}
+-		wlr_log(WLR_ERROR, "Failed to watch a present fence");
+-	}
+-
+-	// Without a fence to watch, the frame shows by the next refresh
+-	wl_event_source_timer_update(output->frame_timer, frame_delay_ms(output));
+ 	return true;
+ }
+ 
+@@ -427,30 +312,33 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ // commands into its own state before the composer is asked of them, and tells
+ // nothing command by command of a batch refused or lost. So the layer is
+ // handed all it is to be again after one, and every buffer goes with its own.
++// A frame waits for the one before to show, which the composer takes as the
++// next to show at most.
+ static bool output_present(struct wlr_hwcomposer_output *output,
+ 		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
++	if (!hwcomposer_present_wait(&output->present)) {
++		return false;
++	}
++	// The buffer drawn for the layer, or a client's
++	if (!hwcomposer_present_begin(&output->present, 1)) {
++		hwcomposer_present_refused(&output->present);
++		return false;
++	}
+ 	if (present_frame(output, wlr_buffer, commit_seq)) {
+ 		hwcomposer_layer_taken(&output->layer);
+ 		return true;
+ 	}
+ 	hwcomposer_layer_forget(&output->layer);
+ 	hwcomposer_slots_clear(&output->target_slots);
++	hwcomposer_present_refused(&output->present);
+ 	return false;
+ }
+ 
+-static void release_buffers(struct wlr_hwcomposer_output *output) {
+-	cancel_present(output);
+-	wlr_buffer_unlock(output->previous);
+-	output->previous = NULL;
+-	wlr_buffer_unlock(output->front);
+-	output->front = NULL;
+-	output->scanning_out = false;
+-}
+-
+ static bool output_set_power(struct wlr_hwcomposer_output *output,
+ 		bool enabled) {
++	// Shown or not in time, the frame goes with the display
+ 	if (!enabled) {
+-		wait_present(output);
++		hwcomposer_present_wait(&output->present);
+ 	}
+ 
+ 	hwc2_error_t error = hwc2_compat_display_set_power_mode(output->display,
+@@ -458,13 +346,13 @@ static bool output_set_power(struct wlr_hwcomposer_output *output,
+ 	if (error != HWC2_ERROR_NONE) {
+ 		wlr_log(WLR_ERROR, "Output %s: setting the power mode failed: %d",
+ 			output->wlr_output.name, error);
++		hwcomposer_present_refused(&output->present);
+ 		return false;
+ 	}
+ 
+ 	if (!enabled) {
+-		// The display is off, and nothing on it is read any more
+-		release_buffers(output);
+-		wl_event_source_timer_update(output->frame_timer, 0);
++		hwcomposer_present_off(&output->present);
++		output->scanning_out = false;
+ 	}
+ 	return true;
+ }
+@@ -491,16 +379,7 @@ static bool output_commit(struct wlr_output *wlr_output,
+ 	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+ 		return output_present(output, state->buffer, commit_seq);
+ 	}
+-
+-	// Nothing new to show: the next frame comes after a refresh
+-	output_defer_present(wlr_output, (struct wlr_output_event_present){
+-		.commit_seq = commit_seq,
+-		.presented = false,
+-	});
+-	if (!output->presenting) {
+-		wl_event_source_timer_update(output->frame_timer,
+-			frame_delay_ms(output));
+-	}
++	hwcomposer_present_skip(&output->present, commit_seq);
+ 	return true;
+ }
+ 
+@@ -523,15 +402,14 @@ static void output_destroy(struct wlr_output *wlr_output) {
+ 		hwcomposer_output_from_output(wlr_output);
+ 
+ 	wlr_output_finish(wlr_output);
+-
+-	release_buffers(output);
+-	wl_event_source_remove(output->frame_timer);
+ 	wl_list_remove(&output->link);
+ 
++	// The composer lets go of the buffers it was handed before wlroots does
+ 	hwcomposer_slots_clear(&output->target_slots);
+ 	hwcomposer_layer_finish(&output->layer);
+ 	hwc2_compat_device_destroy_display(output->backend->device,
+ 		output->display);
++	hwcomposer_present_finish(&output->present);
+ 
+ 	free(output);
+ }
+@@ -572,7 +450,6 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	output->backend = backend;
+ 	output->display_id = display_id;
+ 	output->display = display;
+-	output->present_fence = -1;
+ 	output->refresh_period = config->vsyncPeriod > 0 ? config->vsyncPeriod :
+ 		1000000000000LL / HWCOMPOSER_DEFAULT_REFRESH;
+ 	output->mode = (struct wlr_output_mode){
+@@ -588,9 +465,8 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 		goto error_output;
+ 	}
+ 
+-	output->frame_timer = wl_event_loop_add_timer(backend->event_loop,
+-		handle_frame_timer, output);
+-	if (output->frame_timer == NULL) {
++	if (!hwcomposer_present_init(&output->present, &output->wlr_output,
++			backend->event_loop, output->refresh_period)) {
+ 		wlr_log(WLR_ERROR, "Failed to create a frame timer");
+ 		goto error_layer;
+ 	}
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+new file mode 100644
+index 0000000..65747d5
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+@@ -0,0 +1,294 @@
++#include <assert.h>
++#include <errno.h>
++#include <poll.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <wlr/interfaces/wlr_output.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/util/log.h>
++#include "backend/hwcomposer.h"
++#include "types/wlr_output.h"
++
++/*
++ * Buffers handed to the composer are held until it reads them no more, and
++ * what tells is the present fence of a frame after them: it signals when that
++ * frame shows, the composer done with every frame before, as it takes them in
++ * order. A frame presented takes the place of the one before, which is
++ * retired; so is a frame refused, which the composer may hold too: its
++ * service took the buffers, and the composer may have set to work on them at
++ * the validate. Frames retired are released once a frame after them is known
++ * to show - not by a fence that failed, nor by a timer.
++ */
++
++// How long a commit waits for the frame before it to show, at most
++#define PRESENT_FENCE_TIMEOUT_MS 1000
++
++struct wlr_hwcomposer_frame {
++	struct wl_list link; // wlr_hwcomposer_present.retired
++	size_t count, capacity;
++	struct wlr_buffer *buffers[];
++};
++
++enum fence_state {
++	FENCE_PENDING,
++	FENCE_SIGNALED,
++	// Signaled with an error, or not to be read: whether the frame shows is
++	// not known
++	FENCE_FAILED,
++	// The composer gave none for a frame it took: when it shows is not known
++	FENCE_NONE,
++};
++
++static int frame_delay_ms(struct wlr_hwcomposer_present *present) {
++	int delay = present->refresh_period / 1000000;
++	return delay > 0 ? delay : 1;
++}
++
++static void frame_destroy(struct wlr_hwcomposer_frame *frame) {
++	if (frame == NULL) {
++		return;
++	}
++	for (size_t i = 0; i < frame->count; i++) {
++		wlr_buffer_unlock(frame->buffers[i]);
++	}
++	free(frame);
++}
++
++static void retire(struct wlr_hwcomposer_present *present,
++		struct wlr_hwcomposer_frame *frame) {
++	if (frame == NULL) {
++		return;
++	}
++	if (frame->count == 0) {
++		free(frame);
++		return;
++	}
++	wl_list_insert(present->retired.prev, &frame->link);
++}
++
++static void release_retired(struct wlr_hwcomposer_present *present) {
++	struct wlr_hwcomposer_frame *frame, *tmp;
++	wl_list_for_each_safe(frame, tmp, &present->retired, link) {
++		wl_list_remove(&frame->link);
++		frame_destroy(frame);
++	}
++}
++
++static enum fence_state fence_poll(int fence, int timeout_ms) {
++	struct pollfd pfd = {
++		.fd = fence,
++		.events = POLLIN,
++	};
++	int ret;
++	do {
++		ret = poll(&pfd, 1, timeout_ms);
++	} while (ret < 0 && errno == EINTR);
++	if (ret < 0) {
++		wlr_log_errno(WLR_ERROR, "Failed to poll a present fence");
++		return FENCE_FAILED;
++	}
++	if (ret == 0) {
++		return FENCE_PENDING;
++	}
++	// A fence signaled with an error polls as POLLERR
++	return (pfd.revents & POLLIN) ? FENCE_SIGNALED : FENCE_FAILED;
++}
++
++static void stop_watching(struct wlr_hwcomposer_present *present) {
++	if (present->fence_source != NULL) {
++		wl_event_source_remove(present->fence_source);
++		present->fence_source = NULL;
++	}
++	if (present->fence >= 0) {
++		close(present->fence);
++		present->fence = -1;
++	}
++}
++
++/*
++ * The frame last presented is done with: shown, by its fence, and the frames
++ * retired before it read no more; or not known to show, and they are held
++ * on, for a frame after to show; or, still pending, dropped with the display
++ * gone off. A frame event is sent, or else owed.
++ */
++static void finish_present(struct wlr_hwcomposer_present *present,
++		enum fence_state state, bool send_frame) {
++	assert(present->presenting);
++	if (state == FENCE_FAILED) {
++		wlr_log(WLR_ERROR, "Output %s: the present fence failed, whether "
++			"the frame shows is not known", present->output->name);
++	}
++	stop_watching(present);
++	present->presenting = false;
++
++	bool shown = state == FENCE_SIGNALED;
++	if (shown) {
++		release_retired(present);
++	}
++
++	struct wlr_output_event_present event = {
++		.commit_seq = present->commit_seq,
++		.presented = shown || state == FENCE_NONE,
++		.refresh = present->refresh_period,
++		.flags = shown ?
++			WLR_OUTPUT_PRESENT_VSYNC | WLR_OUTPUT_PRESENT_HW_COMPLETION : 0,
++	};
++	wlr_output_send_present(present->output, &event);
++
++	if (send_frame) {
++		wlr_output_send_frame(present->output);
++	} else {
++		present->frame_owed = true;
++	}
++}
++
++static int handle_fence(int fd, uint32_t mask, void *data) {
++	struct wlr_hwcomposer_present *present = data;
++	finish_present(present, (mask & WL_EVENT_READABLE) ?
++		FENCE_SIGNALED : FENCE_FAILED, true);
++	return 0;
++}
++
++static int handle_timer(void *data) {
++	struct wlr_hwcomposer_present *present = data;
++	if (!present->presenting) {
++		present->frame_owed = false;
++		wlr_output_send_frame(present->output);
++		return 0;
++	}
++	if (present->fence < 0) {
++		finish_present(present, FENCE_NONE, true);
++		return 0;
++	}
++	// A fence the event loop could not watch is looked at each refresh
++	enum fence_state state = fence_poll(present->fence, 0);
++	if (state == FENCE_PENDING) {
++		wl_event_source_timer_update(present->timer, frame_delay_ms(present));
++		return 0;
++	}
++	finish_present(present, state, true);
++	return 0;
++}
++
++bool hwcomposer_present_init(struct wlr_hwcomposer_present *present,
++		struct wlr_output *output, struct wl_event_loop *event_loop,
++		int64_t refresh_period) {
++	*present = (struct wlr_hwcomposer_present){
++		.output = output,
++		.event_loop = event_loop,
++		.refresh_period = refresh_period,
++		.fence = -1,
++	};
++	wl_list_init(&present->retired);
++	present->timer = wl_event_loop_add_timer(event_loop, handle_timer, present);
++	return present->timer != NULL;
++}
++
++void hwcomposer_present_finish(struct wlr_hwcomposer_present *present) {
++	stop_watching(present);
++	wl_event_source_remove(present->timer);
++	frame_destroy(present->frame);
++	frame_destroy(present->front);
++	release_retired(present);
++}
++
++bool hwcomposer_present_wait(struct wlr_hwcomposer_present *present) {
++	if (!present->presenting) {
++		return true;
++	}
++	if (present->fence < 0) {
++		finish_present(present, FENCE_NONE, false);
++		return true;
++	}
++	enum fence_state state =
++		fence_poll(present->fence, PRESENT_FENCE_TIMEOUT_MS);
++	if (state == FENCE_PENDING) {
++		wlr_log(WLR_ERROR, "Output %s: the frame before took more than "
++			"%d ms to show", present->output->name, PRESENT_FENCE_TIMEOUT_MS);
++		return false;
++	}
++	finish_present(present, state, false);
++	return true;
++}
++
++bool hwcomposer_present_begin(struct wlr_hwcomposer_present *present,
++		size_t capacity) {
++	assert(present->frame == NULL);
++	struct wlr_hwcomposer_frame *frame = calloc(1,
++		sizeof(*frame) + capacity * sizeof(frame->buffers[0]));
++	if (frame == NULL) {
++		wlr_log_errno(WLR_ERROR, "Failed to allocate a frame");
++		return false;
++	}
++	frame->capacity = capacity;
++	present->frame = frame;
++	return true;
++}
++
++void hwcomposer_present_hold(struct wlr_hwcomposer_present *present,
++		struct wlr_buffer *buffer) {
++	struct wlr_hwcomposer_frame *frame = present->frame;
++	assert(frame != NULL && frame->count < frame->capacity);
++	frame->buffers[frame->count++] = wlr_buffer_lock(buffer);
++}
++
++void hwcomposer_present_done(struct wlr_hwcomposer_present *present,
++		uint32_t commit_seq, int fence) {
++	assert(present->frame != NULL && !present->presenting);
++	retire(present, present->front);
++	present->front = present->frame;
++	present->frame = NULL;
++
++	// The frame brings a frame event of its own, and a timer set for a
++	// commit before is its to set now
++	present->frame_owed = false;
++	wl_event_source_timer_update(present->timer, 0);
++	present->presenting = true;
++	present->commit_seq = commit_seq;
++	present->fence = fence;
++	if (fence >= 0) {
++		present->fence_source = wl_event_loop_add_fd(present->event_loop,
++			fence, WL_EVENT_READABLE, handle_fence, present);
++		if (present->fence_source != NULL) {
++			return;
++		}
++		wlr_log(WLR_ERROR, "Failed to watch a present fence");
++	}
++	wl_event_source_timer_update(present->timer, frame_delay_ms(present));
++}
++
++void hwcomposer_present_refused(struct wlr_hwcomposer_present *present) {
++	retire(present, present->frame);
++	present->frame = NULL;
++	// wlroots waits for a frame event, which the wait for the frame before
++	// took: the next refresh sends it
++	if (present->frame_owed) {
++		wl_event_source_timer_update(present->timer, 1);
++	}
++}
++
++void hwcomposer_present_skip(struct wlr_hwcomposer_present *present,
++		uint32_t commit_seq) {
++	// Nothing new to show: the next frame comes after a refresh
++	output_defer_present(present->output, (struct wlr_output_event_present){
++		.commit_seq = commit_seq,
++		.presented = false,
++	});
++	if (!present->presenting) {
++		wl_event_source_timer_update(present->timer, frame_delay_ms(present));
++	}
++}
++
++void hwcomposer_present_off(struct wlr_hwcomposer_present *present) {
++	if (present->presenting) {
++		enum fence_state state = present->fence >= 0 ?
++			fence_poll(present->fence, 0) : FENCE_NONE;
++		finish_present(present, state, false);
++	}
++	// The display is off, and nothing on it is read any more
++	frame_destroy(present->front);
++	present->front = NULL;
++	release_retired(present);
++	present->frame_owed = false;
++	wl_event_source_timer_update(present->timer, 0);
++}
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index 8084c99..d5806f2 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -2,6 +2,7 @@
+ #define BACKEND_HWCOMPOSER_H
+ 
+ #include <stdbool.h>
++#include <stddef.h>
+ #include <stdint.h>
+ #include <wlr/backend/hwcomposer.h>
+ #include <wlr/backend/interface.h>
+@@ -60,6 +61,34 @@ struct wlr_hwcomposer_layer {
+ 	struct wlr_hwcomposer_slots slots;
+ };
+ 
++struct wlr_hwcomposer_frame;
++
++// The frames handed to the composer: the buffers it may read, held until it
++// is known to read them no more, and the events wlroots is owed for them.
++// A client's buffer is held itself, not the wlr_buffer wlroots made of it:
++// its client may draw into it again once it is released.
++struct wlr_hwcomposer_present {
++	struct wlr_output *output;
++	struct wl_event_loop *event_loop;
++	int64_t refresh_period; // ns
++
++	struct wlr_hwcomposer_frame *frame; // being handed, if any
++	struct wlr_hwcomposer_frame *front; // presented last
++	// Frames the composer may read still, until one after them shows
++	struct wl_list retired; // wlr_hwcomposer_frame.link
++
++	// The frame last presented, until it shows
++	bool presenting;
++	uint32_t commit_seq;
++	int fence;
++	struct wl_event_source *fence_source;
++	// A frame event the wait for a frame to show took, for a commit that
++	// presents none
++	bool frame_owed;
++	// For frame events with no fence to watch
++	struct wl_event_source *timer;
++};
++
+ struct wlr_hwcomposer_backend {
+ 	struct wlr_backend backend;
+ 	struct wl_event_loop *event_loop;
+@@ -88,23 +117,10 @@ struct wlr_hwcomposer_output {
+ 	struct wlr_output_mode mode;
+ 	int64_t refresh_period; // ns
+ 
+-	// The buffer on screen, and the one it took the place of, which the
+-	// composer reads until the present fence of the frame after it signals.
+-	// A client's buffer is held itself, not the wlr_buffer wlroots made of
+-	// it: its client may draw into it again once it is released.
+-	struct wlr_buffer *front;
+-	struct wlr_buffer *previous;
+-	// Whether the front is a client's, shown without being drawn again
++	struct wlr_hwcomposer_present present;
++	// Whether the frame last presented shows a client's buffer, not drawn
++	// again
+ 	bool scanning_out;
+-
+-	// The frame last presented, until it shows
+-	bool presenting;
+-	uint32_t present_commit_seq;
+-	int present_fence;
+-	struct wl_event_source *present_source;
+-
+-	// Frames for commits the composer gives no fence for
+-	struct wl_event_source *frame_timer;
+ };
+ 
+ struct wlr_hwcomposer_backend *hwcomposer_backend_from_backend(
+@@ -139,4 +155,28 @@ void hwcomposer_layer_taken(struct wlr_hwcomposer_layer *layer);
+ // A frame refused: what the composer holds of the layer is not known
+ void hwcomposer_layer_forget(struct wlr_hwcomposer_layer *layer);
+ 
++bool hwcomposer_present_init(struct wlr_hwcomposer_present *present,
++	struct wlr_output *output, struct wl_event_loop *event_loop,
++	int64_t refresh_period);
++void hwcomposer_present_finish(struct wlr_hwcomposer_present *present);
++// Waits for the frame last presented to show, if it has not: false if it
++// does not in time, the frame not to be followed by another yet
++bool hwcomposer_present_wait(struct wlr_hwcomposer_present *present);
++// A frame to be handed to the composer, of at most so many buffers
++bool hwcomposer_present_begin(struct wlr_hwcomposer_present *present,
++	size_t capacity);
++// A buffer of the frame, held before the composer is handed it
++void hwcomposer_present_hold(struct wlr_hwcomposer_present *present,
++	struct wlr_buffer *buffer);
++// The composer took the frame, with the fence that signals when it shows
++void hwcomposer_present_done(struct wlr_hwcomposer_present *present,
++	uint32_t commit_seq, int fence);
++// The frame, or a commit, refused
++void hwcomposer_present_refused(struct wlr_hwcomposer_present *present);
++// A commit with nothing new to show
++void hwcomposer_present_skip(struct wlr_hwcomposer_present *present,
++	uint32_t commit_seq);
++// The display went off
++void hwcomposer_present_off(struct wlr_hwcomposer_present *present);
++
+ #endif
+-- 
+2.56.1
+

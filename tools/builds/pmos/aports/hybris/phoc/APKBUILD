@@ -37,6 +37,14 @@
 #   does, for the composer to keep what it made of them; it needs libhybris'
 #   hwc2 C API to hand a buffer by its slot (libhybris 0017 and the device
 #   tree's Android patches 0006-0007).
+# - 0022: the backend shows a buffer only the size of the display: with a
+#   destination box set, one of another size would ask for scaling.
+# - 0023: the backend hands its layer what it is to be with each frame,
+#   what changed, and all of it again after a frame refused, for a batch
+#   lost not to leave the layer unset.
+# - 0024: the backend holds the buffers it hands the composer until a frame
+#   after them is known to show, a frame refused, a fence failed or a timer
+#   come first included.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -56,7 +64,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=15
+pkgrel=16
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -129,6 +137,9 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0019-output-scan-a-fullscreen-view-out-whose-buffer-lies-o.patch
 	0020-backend-hwcomposer-a-layer-of-client-composition-hol.patch
 	0021-backend-hwcomposer-buffers-left-in-the-composer-s-sl.patch
+	0022-backend-hwcomposer-a-buffer-shown-the-size-of-the-di.patch
+	0023-backend-hwcomposer-a-layer-handed-all-it-is-again-un.patch
+	0024-backend-hwcomposer-buffers-held-until-a-frame-after-.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -211,5 +222,8 @@ bae357bc470e196158dcb8385443bc16a0fda1498e46eec9ee775c3e2ff0df9aecdcb68e5f7efae1
 ed9a44918a574621101c83e6ca493b9bd87501fc3d4f1fa4da618f4fcd11a7982e2000401a13838c0345a3f2f1abffe3b78c41e862e50973c7f180838bec179d  0019-output-scan-a-fullscreen-view-out-whose-buffer-lies-o.patch
 d46ec2ce36d2b1b8e309d15b4e465317339a5cde62e6da6e0249743c3de90493fb1999fb8efe7ef3731f11d392175a3f77d9a374c88069b1875ca58b56b07f26  0020-backend-hwcomposer-a-layer-of-client-composition-hol.patch
 5f5cc056dae438a80ad9daa49b403d6f885cd51e4c26066bbd137c7f60e40e638fd945d55dfb46785a5b7a3fda895ff7a82e32520f6dd16da01a852b1cbf40e5  0021-backend-hwcomposer-buffers-left-in-the-composer-s-sl.patch
+a56a353c521d0f08ce0c447a9388ef139ae9396221cd34d5a3ab4f498c7f617454da07eb232a7e2adea0f2db04487d33e643d7e3c60d6496e2580174fd7e94d7  0022-backend-hwcomposer-a-buffer-shown-the-size-of-the-di.patch
+26050834bc489aa980489c5b2fe71c24a4b1f457c1e19e94228378353de786be8afba36b88d2818f84abb009fba4a34c33e49005f986da8002e7dc6bfdd51872  0023-backend-hwcomposer-a-layer-handed-all-it-is-again-un.patch
+0f179bf591ba6c8d64c6fb91582aa32a9a1ba12434e2081a33ef0a347b1ea1ab614464ec9f53e2fb70f8e143bde401bcb4c4f01402ff969cfa7223cad1538669  0024-backend-hwcomposer-buffers-held-until-a-frame-after-.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
