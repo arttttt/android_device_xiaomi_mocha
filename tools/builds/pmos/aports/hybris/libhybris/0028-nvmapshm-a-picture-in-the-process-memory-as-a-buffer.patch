@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 01:51:03 +0200
+Subject: [PATCH] nvmapshm: a picture in the process' memory as a buffer of
+ NVIDIA's allocator
+
+A compositor copies each frame a client drew with the processor into
+memory the GPU and the display reach. On a Tegra those reach memory
+through nvmap alone, and nvmap can take the pages of a mapping the
+process has - the compositor's of the client's shared memory - and hand
+them back as a memory of its own (NVMAP_IOC_FROM_VA), pinned for as long
+as that memory lives.
+
+libnvmapshm does it for one picture: it pins the pages the picture lies
+in, has libnvrm describe the picture's rows over them at its offset into
+the first page, and libnvgr wrap the description in a gralloc handle, a
+buffer as any the allocator gives, which Android's EGL samples and the
+composer shows. What the processor wrote is written back from its caches
+on demand, before each frame anything else reads. test_hwc2_slices -m
+shows the same steps on the device, with what each library makes of
+them checked; the library takes them over as they are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/Makefile.am                        |   2 +-
+ hybris/configure.ac                       |   2 +
+ hybris/include/Makefile.am                |   4 +
+ hybris/include/hybris/nvmapshm/nvmapshm.h |  87 +++++++
+ hybris/nvmapshm/Makefile.am               |  16 ++
+ hybris/nvmapshm/libnvmapshm.pc.in         |  10 +
+ hybris/nvmapshm/nvmapshm.c                | 292 ++++++++++++++++++++++
+ 7 files changed, 412 insertions(+), 1 deletion(-)
+ create mode 100644 hybris/include/hybris/nvmapshm/nvmapshm.h
+ create mode 100644 hybris/nvmapshm/Makefile.am
+ create mode 100644 hybris/nvmapshm/libnvmapshm.pc.in
+ create mode 100644 hybris/nvmapshm/nvmapshm.c
+
+diff --git a/hybris/Makefile.am b/hybris/Makefile.am
+index 575015b..6ea2155 100644
+--- a/hybris/Makefile.am
++++ b/hybris/Makefile.am
+@@ -6,7 +6,7 @@ endif
+ if HAS_ANDROID_5_0_0
+ SUBDIRS += libsync
+ endif
+-SUBDIRS += platforms egl glesv1 glesv2 sf input camera vibrator media opencl wifi hwc2
++SUBDIRS += platforms egl glesv1 glesv2 sf input camera vibrator media opencl wifi hwc2 nvmapshm
+ 
+ if HAS_VULKAN_HEADERS
+ SUBDIRS += vulkan
+diff --git a/hybris/configure.ac b/hybris/configure.ac
+index 1f7a09e..d99d776 100644
+--- a/hybris/configure.ac
++++ b/hybris/configure.ac
+@@ -347,6 +347,8 @@ AC_CONFIG_FILES([
+ 	sf/libsf.pc
+ 	hwc2/Makefile
+ 	hwc2/libhwc2.pc
++	nvmapshm/Makefile
++	nvmapshm/libnvmapshm.pc
+ 	opencl/Makefile
+ 	opencl/OpenCL.pc
+ 	tests/Makefile
+diff --git a/hybris/include/Makefile.am b/hybris/include/Makefile.am
+index 689f12a..4c15622 100644
+--- a/hybris/include/Makefile.am
++++ b/hybris/include/Makefile.am
+@@ -51,6 +51,10 @@ hwc2includedir = $(includedir)/hybris/hwc2
+ hwc2include_HEADERS = \
+ 	hybris/hwc2/hwc2_compatibility_layer.h
+ 
++nvmapshmincludedir = $(includedir)/hybris/nvmapshm
++nvmapshminclude_HEADERS = \
++	hybris/nvmapshm/nvmapshm.h
++
+ grallocincludedir = $(includedir)/hybris/gralloc
+ grallocinclude_HEADERS = \
+ 	hybris/gralloc/gralloc.h
+diff --git a/hybris/include/hybris/nvmapshm/nvmapshm.h b/hybris/include/hybris/nvmapshm/nvmapshm.h
+new file mode 100644
+index 0000000..c69e6b9
+--- /dev/null
++++ b/hybris/include/hybris/nvmapshm/nvmapshm.h
+@@ -0,0 +1,87 @@
++/*
++ * Copyright (C) 2026 arttttt
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef HYBRIS_NVMAPSHM_H
++#define HYBRIS_NVMAPSHM_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * A picture in memory the process has mapped -- a Wayland client's shared
++ * memory, as its compositor maps it -- made a buffer of NVIDIA's allocator
++ * where it lies, for Android's EGL to sample and its composer to show,
++ * with no copy.
++ *
++ * nvmap pins the pages the picture lies in and hands them back as memory
++ * of its own; libnvrm describes the picture's rows over that memory, and
++ * libnvgr wraps the description in a gralloc handle. The pages stay pinned
++ * until the import is released: what is written into the file the mapping
++ * is of shows through, the mapping itself may go.
++ *
++ * Whatever the processor writes stays in its caches until written back:
++ * write back before each picture anything else reads.
++ */
++struct hybris_nvmapshm;
++
++struct native_handle;
++
++/*
++ * The picture's first byte, in a mapping the process may write through
++ * (nvmap pins only such pages), its size, its row length in bytes, and its
++ * format, as Android's HAL_PIXEL_FORMAT_RGBA_8888 or _BGRA_8888 code.
++ * Rows start where the last one began plus `pitch`.
++ *
++ * 0 and the import in *out, or a negative errno: -ENODEV where there is no
++ * nvmap or no NVIDIA library to describe the picture, -EINVAL for a format
++ * or a row length it cannot take, and nvmap's own refusals as it gives
++ * them.
++ */
++int hybris_nvmapshm_import(const void *data, uint32_t width, uint32_t height,
++                           uint32_t pitch, int hal_format,
++                           struct hybris_nvmapshm **out);
++
++/*
++ * The import's gralloc handle -- the import's own: it goes with it -- its
++ * row length in pixels and the usage the allocator gave it, as an
++ * ANativeWindowBuffer has them.
++ */
++const struct native_handle *hybris_nvmapshm_handle(
++	const struct hybris_nvmapshm *shm);
++int hybris_nvmapshm_stride(const struct hybris_nvmapshm *shm);
++int hybris_nvmapshm_usage(const struct hybris_nvmapshm *shm);
++
++/*
++ * Write what the processor's caches hold of the picture back to memory.
++ * 0, or a negative errno.
++ */
++int hybris_nvmapshm_write_back(struct hybris_nvmapshm *shm);
++
++/*
++ * Give the handle back to the allocator and the pages back to the process.
++ * Nothing may read the buffer any more: an EGL image of it is destroyed
++ * first, and the composer is done with it.
++ */
++void hybris_nvmapshm_release(struct hybris_nvmapshm *shm);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/hybris/nvmapshm/Makefile.am b/hybris/nvmapshm/Makefile.am
+new file mode 100644
+index 0000000..5185b4e
+--- /dev/null
++++ b/hybris/nvmapshm/Makefile.am
+@@ -0,0 +1,16 @@
++lib_LTLIBRARIES = \
++	libnvmapshm.la
++
++libnvmapshm_la_SOURCES = nvmapshm.c
++libnvmapshm_la_CFLAGS = -I$(top_srcdir)/include $(ANDROID_HEADERS_CFLAGS)
++if WANT_DEBUG
++libnvmapshm_la_CFLAGS += -ggdb -O0
++endif
++libnvmapshm_la_LIBADD = \
++	$(top_builddir)/common/libhybris-common.la \
++	$(top_builddir)/hardware/libhardware.la
++libnvmapshm_la_LDFLAGS = \
++	-version-info "1":"0":"0"
++
++pkgconfigdir = $(libdir)/pkgconfig
++pkgconfig_DATA = libnvmapshm.pc
+diff --git a/hybris/nvmapshm/libnvmapshm.pc.in b/hybris/nvmapshm/libnvmapshm.pc.in
+new file mode 100644
+index 0000000..5f9fac7
+--- /dev/null
++++ b/hybris/nvmapshm/libnvmapshm.pc.in
+@@ -0,0 +1,10 @@
++prefix=@prefix@
++exec_prefix=${prefix}
++libdir=@libdir@
++includedir=@includedir@
++
++Name: hybris-nvmapshm
++Description: libhybris: a picture in the process' memory as a buffer of NVIDIA's allocator
++Version: @VERSION@
++Libs: -L${libdir} -lnvmapshm
++Cflags: -I${includedir}
+diff --git a/hybris/nvmapshm/nvmapshm.c b/hybris/nvmapshm/nvmapshm.c
+new file mode 100644
+index 0000000..7296526
+--- /dev/null
++++ b/hybris/nvmapshm/nvmapshm.c
+@@ -0,0 +1,292 @@
++/*
++ * Copyright (C) 2026 arttttt
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/*
++ * A picture in the process' own memory, as a buffer of NVIDIA's allocator.
++ *
++ * The display controller, the image engine and the GPU of a Tegra reach
++ * memory only through nvmap. A compositor would copy each frame a client
++ * drew with the processor into memory nvmap made; nvmap can instead take
++ * the pages of the compositor's own mapping of the client's file
++ * (NVMAP_IOC_FROM_VA) and hand them back as a memory of its own, pinned for
++ * as long as that memory lives. libnvrm describes the picture's rows over
++ * it, at the picture's offset into its first page, and libnvgr has the
++ * allocator wrap the description in a handle of its own: a buffer as any
++ * the allocator gives, which crosses to the composer as they do.
++ *
++ * test_hwc2_slices -m shows the same on the device, slice by slice, with
++ * what each library makes of it checked.
++ */
++
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <android-config.h>
++#include <cutils/native_handle.h>
++#include <hardware/gralloc.h>
++#include <hardware/hardware.h>
++#include <system/graphics.h>
++#include <hybris/common/binding.h>
++#include <hybris/nvmapshm/nvmapshm.h>
++
++/* nvmap's interface, as the kernel declares it (include/linux/nvmap.h). A
++ * memory nvmap hands out is a dma-buf, its fd the handle. */
++#define NVMAP_IOC_MAGIC 'N'
++struct nvmap_create_handle_from_va {
++	uint64_t va;
++	uint32_t size;
++	uint32_t flags;
++	union {
++		uint32_t handle;
++		uint64_t size64;
++	};
++};
++struct nvmap_cache_op_list {
++	uint64_t handles;
++	uint64_t offsets;
++	uint64_t sizes;
++	uint32_t nr;
++	int32_t op;
++};
++#define NVMAP_IOC_CACHE_LIST _IOW(NVMAP_IOC_MAGIC, 17, struct nvmap_cache_op_list)
++#define NVMAP_IOC_FROM_VA _IOWR(NVMAP_IOC_MAGIC, 22, struct nvmap_create_handle_from_va)
++#define NVMAP_CACHE_OP_WB 0
++/* Cached for the processor, inner and outer, as the mapping it comes from
++ * is: the caches are written back by hand (hybris_nvmapshm_write_back), and
++ * none of nvmap's own bookkeeping of them is asked for. The upper half is a
++ * tag the kernel's debug lists show, "SH". */
++#define NVMAP_HANDLE_CACHEABLE 0x3
++#define NVMAP_TAG 0x5348
++
++/* The surface description, as libnvrm's builder writes it: words of 32
++ * bits, twenty of them a record. The builder is handed more room than it
++ * writes, as the composer hands it. */
++#define SURFACE_ROOM 64
++/* The tag libnvrm gives a colour of red, green and blue. */
++#define COLOR_TAG_RGB 1
++
++/* The allocator's codes for the orders of a pixel's bytes, as libnvgr
++ * tells them back as Android's formats. */
++#define CODE_RGBA 0x00532120
++#define CODE_BGRA 0x00d12120
++
++struct hybris_nvmapshm {
++	int pinned;           /* the dma-buf nvmap made of the pages */
++	void *memory;         /* libnvrm's handle of it */
++	uint32_t at;          /* where the picture starts in it */
++	uint32_t bytes;       /* the bytes of its rows, from there */
++	buffer_handle_t handle;
++	int stride;           /* pixels */
++	int usage;
++};
++
++/* NVIDIA's entry points, as the device's libraries export them, the
++ * allocator, and nvmap; found once. */
++static struct {
++	bool ready;
++	int nvmap;
++	long page;
++	gralloc_module_t *allocator;
++
++	int (*memory_from_fd)(int fd, void **memory);
++	void (*memory_free)(void *memory);
++	void (*describe_rows)(uint32_t *surface, uint32_t width,
++	                      uint32_t height, uint32_t unused, uint32_t code,
++	                      uint32_t tag, uint32_t pitch, void *memory,
++	                      uint32_t offset);
++	uint32_t (*surface_size)(uint32_t *surface);
++	int (*import)(const uint32_t *surfaces, int count, buffer_handle_t *out);
++	int (*is_valid)(buffer_handle_t handle);
++	int (*stride)(buffer_handle_t handle);
++	int (*usage)(buffer_handle_t handle);
++} nv = { .nvmap = -1 };
++
++static pthread_once_t once = PTHREAD_ONCE_INIT;
++
++static bool resolve(void *library, const char *name, void **slot)
++{
++	*slot = library != NULL ? android_dlsym(library, name) : NULL;
++	return *slot != NULL;
++}
++
++#define RESOLVE(library, name, slot) resolve(library, name, (void **)&(slot))
++
++static void find(void)
++{
++	const hw_module_t *module = NULL;
++
++	/* libnvgr looks the allocator up itself and calls into it without
++	 * asking whether it found it: so it is looked up here first. */
++	if (hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &module) != 0 ||
++	    module == NULL)
++		return;
++	nv.allocator = (gralloc_module_t *)module;
++	if (nv.allocator->unregisterBuffer == NULL)
++		return;
++
++	void *nvrm = android_dlopen("libnvrm.so", RTLD_LAZY);
++	void *nvgr = android_dlopen("libnvgr.so", RTLD_LAZY);
++	if (!RESOLVE(nvrm, "NvRmMemHandleFromFd", nv.memory_from_fd) ||
++	    !RESOLVE(nvrm, "NvRmMemHandleFree", nv.memory_free) ||
++	    !RESOLVE(nvrm, "NvRmSurfaceInitRmPitch", nv.describe_rows) ||
++	    !RESOLVE(nvrm, "NvRmSurfaceComputeSize", nv.surface_size) ||
++	    !RESOLVE(nvgr, "nvgr_import_nvrmsurface", nv.import) ||
++	    !RESOLVE(nvgr, "nvgr_is_valid", nv.is_valid) ||
++	    !RESOLVE(nvgr, "nvgr_get_stride", nv.stride) ||
++	    !RESOLVE(nvgr, "nvgr_get_usage", nv.usage))
++		return;
++
++	nv.page = sysconf(_SC_PAGESIZE);
++	nv.nvmap = open("/dev/nvmap", O_RDWR | O_CLOEXEC);
++	nv.ready = nv.nvmap >= 0 && nv.page > 0;
++}
++
++static uint64_t align_up(uint64_t value, uint64_t grain)
++{
++	return (value + grain - 1) / grain * grain;
++}
++
++static void forget(struct hybris_nvmapshm *shm)
++{
++	if (shm->handle != NULL) {
++		nv.allocator->unregisterBuffer(nv.allocator, shm->handle);
++		native_handle_close(shm->handle);
++		native_handle_delete((native_handle_t *)shm->handle);
++	}
++	if (shm->memory != NULL)
++		nv.memory_free(shm->memory);
++	if (shm->pinned >= 0)
++		close(shm->pinned);
++	free(shm);
++}
++
++int hybris_nvmapshm_import(const void *data, uint32_t width, uint32_t height,
++                           uint32_t pitch, int hal_format,
++                           struct hybris_nvmapshm **out)
++{
++	uint32_t code;
++
++	pthread_once(&once, find);
++	if (!nv.ready)
++		return -ENODEV;
++
++	switch (hal_format) {
++	case HAL_PIXEL_FORMAT_RGBA_8888:
++		code = CODE_RGBA;
++		break;
++	case HAL_PIXEL_FORMAT_BGRA_8888:
++		code = CODE_BGRA;
++		break;
++	default:
++		return -EINVAL;
++	}
++	if (width == 0 || height == 0 || pitch % 4 != 0 ||
++	    pitch / 4 < width)
++		return -EINVAL;
++
++	/* The pages from the one the picture starts in to the one its last
++	 * row ends in: a client's buffer may end where its pool does. */
++	const uintptr_t va = (uintptr_t)data;
++	const uintptr_t first = va & ~(uintptr_t)(nv.page - 1);
++	const uint64_t bytes = (uint64_t)pitch * height;
++	const uint64_t size = align_up(va - first + bytes, nv.page);
++	if (size > UINT32_MAX)
++		return -EINVAL;
++
++	struct hybris_nvmapshm *shm = calloc(1, sizeof(*shm));
++	if (shm == NULL)
++		return -ENOMEM;
++	shm->pinned = -1;
++	shm->at = va - first;
++	shm->bytes = bytes;
++
++	struct nvmap_create_handle_from_va op;
++	memset(&op, 0, sizeof(op));
++	op.va = first;
++	op.size = size;
++	op.flags = NVMAP_HANDLE_CACHEABLE | NVMAP_TAG << 16;
++	if (ioctl(nv.nvmap, NVMAP_IOC_FROM_VA, &op) != 0) {
++		const int error = errno;
++		forget(shm);
++		return -error;
++	}
++	shm->pinned = (int)op.handle;
++	fcntl(shm->pinned, F_SETFD, FD_CLOEXEC);
++
++	if (nv.memory_from_fd(shm->pinned, &shm->memory) != 0 ||
++	    shm->memory == NULL) {
++		shm->memory = NULL;
++		forget(shm);
++		return -ENODEV;
++	}
++
++	uint32_t surface[SURFACE_ROOM] __attribute__((aligned(8)));
++	memset(surface, 0, sizeof(surface));
++	nv.describe_rows(surface, width, height, 0, code, COLOR_TAG_RGB, pitch,
++	                 shm->memory, shm->at);
++	nv.surface_size(surface);
++	if (nv.import(surface, 1, &shm->handle) != 0 || shm->handle == NULL ||
++	    !nv.is_valid(shm->handle)) {
++		forget(shm);
++		return -ENODEV;
++	}
++	shm->stride = nv.stride(shm->handle);
++	shm->usage = nv.usage(shm->handle);
++
++	*out = shm;
++	return 0;
++}
++
++const struct native_handle *hybris_nvmapshm_handle(
++	const struct hybris_nvmapshm *shm)
++{
++	return shm->handle;
++}
++
++int hybris_nvmapshm_stride(const struct hybris_nvmapshm *shm)
++{
++	return shm->stride;
++}
++
++int hybris_nvmapshm_usage(const struct hybris_nvmapshm *shm)
++{
++	return shm->usage;
++}
++
++int hybris_nvmapshm_write_back(struct hybris_nvmapshm *shm)
++{
++	uint32_t handle = shm->pinned, offset = shm->at, size = shm->bytes;
++	struct nvmap_cache_op_list op = {
++		(uintptr_t)&handle, (uintptr_t)&offset, (uintptr_t)&size, 1,
++		NVMAP_CACHE_OP_WB,
++	};
++
++	return ioctl(nv.nvmap, NVMAP_IOC_CACHE_LIST, &op) == 0 ? 0 : -errno;
++}
++
++void hybris_nvmapshm_release(struct hybris_nvmapshm *shm)
++{
++	if (shm != NULL)
++		forget(shm);
++}
+-- 
+2.56.1
+
