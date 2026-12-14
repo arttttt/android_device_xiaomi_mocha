@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:09:55 +0200
+Subject: [PATCH] hwc2: what a validate asked of the client
+
+After a validate the composer may want a layer composed another way, ask
+for the client target to be cleared under a layer, or ask something of
+the display as a whole. compat/hwc2 has both lists, through
+getChangedCompositionTypes and getRequests, but the C API only had their
+counts, so a client could see that something was asked, not what.
+
+hwc2_compat_display_get_changes takes both at once, as the composer
+hands them back with its answer to the validate and they can be taken
+only once; the client then looks up each of its layers in them, as it
+does for its release fences.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/hwc2_compatibility_layer.cpp      | 63 +++++++++++++++++++
+ hybris/hwc2/hwc2.c                            | 12 ++++
+ .../hybris/hwc2/hwc2_compatibility_layer.h    | 17 +++++
+ 3 files changed, 92 insertions(+)
+
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index 873f120..e053834 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -100,6 +100,15 @@ struct hwc2_compat_out_fences
+     std::unordered_map<HWC2::Layer*, android::sp<android::Fence>> fences;
+ };
+ 
++// What a validate asked of the client: the composer hands both lists back
++// with its answer, and they can be taken once, so they are taken together.
++struct hwc2_compat_changes
++{
++    std::unordered_map<HWC2::Layer*, hal::Composition> types;
++    hal::DisplayRequest displayRequests;
++    std::unordered_map<HWC2::Layer*, hal::LayerRequest> layerRequests;
++};
++
+ hwc2_compat_device_t* hwc2_compat_device_new(bool useVrComposer)
+ {
+     hwc2_compat_device_t *device = new hwc2_compat_device_t();
+@@ -233,6 +242,26 @@ hwc2_error_t hwc2_compat_display_get_release_fences(hwc2_compat_display_t* displ
+     return static_cast<hwc2_error_t>(error);
+ }
+ 
++hwc2_error_t hwc2_compat_display_get_changes(hwc2_compat_display_t* display,
++                                     hwc2_compat_changes_t** outChanges)
++{
++    hwc2_compat_changes_t *changes = new struct hwc2_compat_changes();
++
++    hal::Error error = display->self->getChangedCompositionTypes(
++        &changes->types);
++    if (error == hal::Error::NONE) {
++        error = display->self->getRequests(&changes->displayRequests,
++                                           &changes->layerRequests);
++    }
++    if (error != hal::Error::NONE) {
++        delete changes;
++    } else {
++        *outChanges = changes;
++    }
++
++    return static_cast<hwc2_error_t>(error);
++}
++
+ hwc2_error_t hwc2_compat_display_present(hwc2_compat_display_t* display,
+                                     int32_t* outPresentFence)
+ {
+@@ -432,3 +461,37 @@ void hwc2_compat_out_fences_destroy(hwc2_compat_out_fences_t* fences)
+ {
+     delete fences;
+ }
++
++int32_t hwc2_compat_changes_get_composition_type(hwc2_compat_changes_t* changes,
++                                                 hwc2_compat_layer_t* layer)
++{
++    auto iter = changes->types.find(layer->self.get());
++
++    if (iter != changes->types.end()) {
++        return static_cast<int32_t>(iter->second);
++    } else {
++        return HWC2_COMPOSITION_INVALID;
++    }
++}
++
++int32_t hwc2_compat_changes_get_layer_requests(hwc2_compat_changes_t* changes,
++                                               hwc2_compat_layer_t* layer)
++{
++    auto iter = changes->layerRequests.find(layer->self.get());
++
++    if (iter != changes->layerRequests.end()) {
++        return static_cast<int32_t>(iter->second);
++    } else {
++        return 0;
++    }
++}
++
++int32_t hwc2_compat_changes_get_display_requests(hwc2_compat_changes_t* changes)
++{
++    return static_cast<int32_t>(changes->displayRequests);
++}
++
++void hwc2_compat_changes_destroy(hwc2_compat_changes_t* changes)
++{
++    delete changes;
++}
+diff --git a/hybris/hwc2/hwc2.c b/hybris/hwc2/hwc2.c
+index 34b06eb..0c76d41 100644
+--- a/hybris/hwc2/hwc2.c
++++ b/hybris/hwc2/hwc2.c
+@@ -63,6 +63,9 @@ HYBRIS_IMPLEMENT_VOID_FUNCTION2(hwc2, hwc2_compat_display_destroy_layer,
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t,
+                            hwc2_compat_display_get_release_fences,
+                            hwc2_compat_display_t*, hwc2_compat_out_fences_t**);
++HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t,
++                           hwc2_compat_display_get_changes,
++                           hwc2_compat_display_t*, hwc2_compat_changes_t**);
+ 
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t, hwc2_compat_display_present,
+                            hwc2_compat_display_t*, int32_t*);
+@@ -117,5 +120,14 @@ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, int32_t, hwc2_compat_out_fences_get_fence,
+ HYBRIS_IMPLEMENT_VOID_FUNCTION1(hwc2, hwc2_compat_out_fences_destroy,
+                                 hwc2_compat_out_fences_t*);
+ 
++HYBRIS_IMPLEMENT_FUNCTION2(hwc2, int32_t, hwc2_compat_changes_get_composition_type,
++                           hwc2_compat_changes_t*, hwc2_compat_layer_t*);
++HYBRIS_IMPLEMENT_FUNCTION2(hwc2, int32_t, hwc2_compat_changes_get_layer_requests,
++                           hwc2_compat_changes_t*, hwc2_compat_layer_t*);
++HYBRIS_IMPLEMENT_FUNCTION1(hwc2, int32_t, hwc2_compat_changes_get_display_requests,
++                           hwc2_compat_changes_t*);
++HYBRIS_IMPLEMENT_VOID_FUNCTION1(hwc2, hwc2_compat_changes_destroy,
++                                hwc2_compat_changes_t*);
++
+ #endif
+ 
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index a720c16..cac9a16 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -69,6 +69,9 @@ extern "C" {
+     struct hwc2_compat_out_fences;
+     typedef struct hwc2_compat_out_fences hwc2_compat_out_fences_t;
+ 
++    struct hwc2_compat_changes;
++    typedef struct hwc2_compat_changes hwc2_compat_changes_t;
++
+     hwc2_compat_device_t* hwc2_compat_device_new(bool);
+     void hwc2_compat_device_register_callback(hwc2_compat_device_t* device,
+                                               HWC2EventListener* listener,
+@@ -98,6 +101,10 @@ extern "C" {
+                                         hwc2_compat_display_t* display,
+                                         hwc2_compat_out_fences_t** outFences);
+ 
++    hwc2_error_t hwc2_compat_display_get_changes(
++                                        hwc2_compat_display_t* display,
++                                        hwc2_compat_changes_t** outChanges);
++
+     hwc2_error_t hwc2_compat_display_present(hwc2_compat_display_t* display,
+                                      int32_t* outPresentFence);
+ 
+@@ -155,6 +162,16 @@ extern "C" {
+                                              hwc2_compat_layer_t* layer);
+     void hwc2_compat_out_fences_destroy(hwc2_compat_out_fences_t* fences);
+ 
++    int32_t hwc2_compat_changes_get_composition_type(
++                                        hwc2_compat_changes_t* changes,
++                                        hwc2_compat_layer_t* layer);
++    int32_t hwc2_compat_changes_get_layer_requests(
++                                        hwc2_compat_changes_t* changes,
++                                        hwc2_compat_layer_t* layer);
++    int32_t hwc2_compat_changes_get_display_requests(
++                                        hwc2_compat_changes_t* changes);
++    void hwc2_compat_changes_destroy(hwc2_compat_changes_t* changes);
++
+ #ifdef __cplusplus
+ }
+ #endif
+-- 
+2.56.1
+
