@@ -1,23 +1,35 @@
 // SPDX-License-Identifier: MIT
 /*
- * The Mi Pad's performance profiles, given as power-profiles-daemon gives
- * profiles: on the system bus, where GNOME's Settings switches them and
- * its power plugin holds the power saver while the battery is low. The
- * profiles are the Halium container's, as on Android: the profile chosen
- * is IMochaManager's to keep, and the power HAL's low power mode is the
- * battery saver, which init holds power save in force for. The
- * governor's settings are init's alone to write, from power.mocha.rc.
+ * The Mi Pad's power on Linux, as Android has it from the Halium
+ * container: sources of what happens, one place where it becomes hints
+ * for the power HAL (hints.c), and the container's services it goes to.
+ *
+ * - The performance profiles, given as power-profiles-daemon gives them
+ *   (power-profiles.c), where GNOME's Settings switches them and its
+ *   power plugin holds the power saver while the battery is low. The
+ *   profile chosen is IMochaManager's to keep (choice.c); a hold is the
+ *   power HAL's battery saver, which init holds power save in force for.
+ *
+ * When a hint is given is this program's to say; what it does, the HAL's.
+ * The governor's settings are init's alone to write, from power.mocha.rc.
  */
 #include <signal.h>
 
 #include <gio/gio.h>
 #include <glib-unix.h>
 
-#include "container.h"
+#include "choice.h"
+#include "hints.h"
 #include "power-profiles.h"
 
 /* What could not be read from the container, or sent to it, tried again */
 #define RETRY_MS 2000
+
+/*
+ * How long Mode::LAUNCH is on for. The HAL only answers its beginning, so
+ * how long matters to it only as a launch the HAL comes back during.
+ */
+#define LAUNCH_MS 5000
 
 static const char *const names[] = {
 	"org.freedesktop.UPower.PowerProfiles",
@@ -27,7 +39,9 @@ static const char *const names[] = {
 struct daemon {
 	GMainLoop *loop;
 	struct power_profiles *pp;
-	struct container *container;	/* from when the names are ours */
+	/* From when the names are ours */
+	struct choice *choice;
+	struct hints *hints;
 	guint owned;
 	int status;
 };
@@ -37,18 +51,18 @@ static bool choose(void *ctx, enum profile profile)
 {
 	struct daemon *d = ctx;
 
-	return d->container && container_choose(d->container, profile);
+	return d->choice && choice_set(d->choice, profile);
 }
 
 static void on_holds(void *ctx)
 {
 	struct daemon *d = ctx;
 
-	if (d->container)
-		container_holds(d->container);
+	if (d->hints)
+		hints_low_power(d->hints, power_profiles_held(d->pp));
 }
 
-/* The container's services looked for once both names are this one's */
+/* The container's services looked for once all the names are this one's */
 static void on_name_acquired(GDBusConnection *bus, const char *name,
 			     gpointer data)
 {
@@ -56,8 +70,11 @@ static void on_name_acquired(GDBusConnection *bus, const char *name,
 
 	(void)bus;
 	g_message("%s taken", name);
-	if (++d->owned == G_N_ELEMENTS(names))
-		d->container = container_new(d->pp, RETRY_MS);
+	if (++d->owned < G_N_ELEMENTS(names))
+		return;
+	d->hints = hints_new(RETRY_MS, LAUNCH_MS);
+	hints_low_power(d->hints, power_profiles_held(d->pp));
+	d->choice = choice_new(d->pp, RETRY_MS);
 }
 
 /* Another has one, or the bus is gone: for the supervisor to start again */
@@ -117,11 +134,13 @@ int main(void)
 
 	/*
 	 * The holds go with the program, their holders told while the names
-	 * are still this one's, and the battery saver with them
+	 * are still this one's; then the modes are put back as they are with
+	 * nobody to say, the battery saver off with them.
 	 */
 	power_profiles_release_all(d.pp);
 	g_dbus_connection_flush_sync(bus, NULL, NULL);
-	container_free(d.container);
+	hints_free(d.hints);
+	choice_free(d.choice);
 	for (i = 0; i < G_N_ELEMENTS(names); i++)
 		g_bus_unown_name(name_ids[i]);
 	power_profiles_free(d.pp);

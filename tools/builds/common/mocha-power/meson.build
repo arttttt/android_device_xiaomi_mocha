@@ -5,10 +5,11 @@ project('mocha-power', 'c',
   default_options: ['warning_level=2', 'werror=true'],
 )
 
-# The performance profiles, as power-profiles-daemon gives them, from the
-# Android container's MochaManager and power HAL: see
-# mocha-power.c. The bus policy goes with it; the service's init
-# script is the system's to add.
+# The tablet's power from the Android container's MochaManager and power
+# HAL: the performance profiles, as power-profiles-daemon gives them, and
+# the power HAL's hints, as Android's framework gives them. See
+# mocha-power.c. The bus policy goes with it; the service's init script
+# is the system's to add.
 glib = dependency('glib-2.0')
 gio = dependency('gio-2.0')
 gbinder = dependency('libgbinder')
@@ -16,7 +17,8 @@ gbinder = dependency('libgbinder')
 executable('mocha-power',
   'mocha-power.c',
   'aidl-service.c',
-  'container.c',
+  'choice.c',
+  'hints.c',
   'holds.c',
   'power-profiles.c',
   'profiles.c',
@@ -36,8 +38,17 @@ test('holds',
   executable('test-holds', 'test-holds.c', 'holds.c',
     dependencies: [glib, gio]))
 
-# What the container is told and asked, and asked again, as its services
-# come, fail and go: they and the bus are the test's own
-test('container',
-  executable('test-container', 'test-container.c', 'container.c',
-    'profiles.c', dependencies: [glib, gio]))
+# The services as fake-aidl.c has them: they come, fail and go as a test
+# says, and keep what they were called with
+fake_aidl = static_library('fake-aidl', 'fake-aidl.c',
+  dependencies: glib)
+
+# The profile chosen, read and written, and read again
+test('choice',
+  executable('test-choice', 'test-choice.c', 'choice.c', 'profiles.c',
+    link_with: fake_aidl, dependencies: [glib, gio]))
+
+# The hints, as they are sent, sent again, and put back
+test('hints',
+  executable('test-hints', 'test-hints.c', 'hints.c',
+    link_with: fake_aidl, dependencies: glib))
