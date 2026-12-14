@@ -5,7 +5,7 @@ under `builds/`, and adding a system means adding a directory:
 
 | System | What |
 |---|---|
-| `halium-12.0` | the Halium 12.0 tree: sync, patches, the kernel, the system image |
+| `halium-12.0` | the Halium 12.0 tree: sync, patches, the kernel, the system image, single modules |
 | `pmos` | postmarketOS, with the kernel from the `halium-12.0` tree |
 
 `builds/common` is not a system: it holds what no one system owns, for any
@@ -66,6 +66,10 @@ the series stop it.
 `system` builds the image the Android container runs from: on this branch
 `lineage_mocha` is a Halium product, halium.mk's set of Android pieces,
 and `system.img` is left in `out/target/product/mocha`.
+
+`module <module...>` builds only the modules named, for instance
+`libhwc2_compat_layer`: the file goes onto a device in place of the one in
+its system, without a new image. m prints where each one was installed.
 
 ## Adding a system
 

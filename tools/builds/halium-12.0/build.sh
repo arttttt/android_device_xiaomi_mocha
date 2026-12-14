@@ -2,7 +2,7 @@
 # is the tree the kernel is built in for the Linux systems; manifest.xml next
 # to this file is its local manifest. Sourced by tools/build_os.sh.
 
-SYSTEM_DESC="the Halium 12.0 tree: sync, patches, kernel, system image"
+SYSTEM_DESC="the Halium 12.0 tree: sync, patches, kernel, system image, modules"
 REQUIRED_CMDS="git"
 # --git-lfs at init leaves repo calling git-lfs on every sync
 REQUIRED_CMDS_init="repo git-lfs python3"
@@ -11,6 +11,7 @@ REQUIRED_CMDS_sync="repo git-lfs python3"
 REQUIRED_VARS_kernel="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
 # halium_env names the kernel toolchain for every build in the tree
 REQUIRED_VARS_system="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
+REQUIRED_VARS_module="KERNEL_TOOLCHAIN TARGET_KERNEL_CROSS_COMPILE_PREFIX"
 ACTIONS=(
     "init|<dir>: start a new tree in <dir>: repo init, manifest, sync, patches"
     "manifest|install manifest.xml as the tree's local manifest"
@@ -18,6 +19,7 @@ ACTIONS=(
     "patches|apply hybris-patches, then the device tree's patches/ (sync does it after syncing)"
     "kernel|build the kernel (m kernel)"
     "system|build the system image the Android container runs from (m systemimage)"
+    "module|<module...>: build the modules named (m <module>...), for a file put in place on a device instead of a whole image"
 )
 
 HALIUM_URL="https://github.com/Halium/android"
@@ -211,4 +213,20 @@ act_system() {
     m systemimage || return 1
     # shellcheck disable=SC2012 # a listing for a person to read
     ls -l "$TOP/out/target/product/$DEVICE/system.img" | sed 's/^/    /'
+}
+
+# One module or a few, by name, for the file it installs to be copied onto
+# a device in place of the one there, without a system image. The patches go
+# first, as for the kernel; m says where each file went (Install: ...).
+act_module() {
+    if [ $# -eq 0 ]; then
+        echo "==> ERROR: name the modules to build" >&2
+        return 1
+    fi
+    need_tree || return 1
+    halium_patches || return 1
+    echo "==> m $*"
+    halium_env
+    lunch_device || return 1
+    m "$@" || return 1
 }

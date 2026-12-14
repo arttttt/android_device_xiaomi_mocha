@@ -97,6 +97,8 @@ expect "halium-12.0 kernel does" 1 validate halium-12.0 kernel
 contains "halium-12.0 kernel: says which action" "halium-12.0 kernel needs it"
 expect "halium-12.0 system needs the toolchain too" 1 validate halium-12.0 system
 contains "halium-12.0 system: says which action" "halium-12.0 system needs it"
+expect "halium-12.0 module as well" 1 validate halium-12.0 module
+contains "halium-12.0 module: says which action" "halium-12.0 module needs it"
 expect "pmos kernel needs no password" 0 validate pmos kernel
 expect "pmos aports needs no password" 0 validate pmos aports
 expect "pmos image does" 1 validate pmos image
@@ -205,6 +207,8 @@ expect "an unknown system: refused" 1 "$TOOLS/build_os.sh" nosuch sync
 contains "an unknown system: lists the real ones" "halium-12.0 pmos"
 expect "an unknown action: refused" 1 "$TOOLS/build_os.sh" halium-12.0 nosuch
 contains "an unknown action: lists the real ones" "kernel"
+expect "halium-12.0 module without a name: refused" 1 "$TOOLS/build_os.sh" halium-12.0 module
+contains "halium-12.0 module without a name: says so" "name the modules to build"
 expect "--help lists every system" 0 "$TOOLS/build_os.sh" --help
 contains "--help lists halium-12.0" "halium-12.0: the Halium 12.0 tree"
 contains "--help lists pmos" "pmos: postmarketOS"
