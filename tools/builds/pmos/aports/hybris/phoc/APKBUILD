@@ -29,6 +29,8 @@
 # - 0017-0018: a fullscreen client's buffer on libhybris' EGL goes to the
 #   composer as it is, the one layer turned to device composition, with no
 #   drawing in phoc.
+# - 0019: phoc scans a fullscreen view out whose buffer lies on the output's
+#   pixels one to one, a fractionally scaling client's through its viewport too.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -48,7 +50,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=12
+pkgrel=13
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -118,6 +120,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0016-backend-hwcomposer-a-frame-the-composer-refused-a-co.patch
 	0017-render-android-the-Android-buffer-behind-a-client-s-a.patch
 	0018-backend-hwcomposer-a-client-s-buffer-shown-by-the-com.patch
+	0019-output-scan-a-fullscreen-view-out-whose-buffer-lies-o.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -197,5 +200,6 @@ aebb9faeed52734f25d0c5d03283a330dbd9aae1186eff5968fc5493aa54a29ed306bd087da8b0b5
 44bbfed17eb94cf7daac81603ee3d53f9e70a59de971f3ae6497af113a296af2b5efecb54f5883b724145b59153376b317e667f29dc6e825fa5545b1e8a349e3  0016-backend-hwcomposer-a-frame-the-composer-refused-a-co.patch
 bae357bc470e196158dcb8385443bc16a0fda1498e46eec9ee775c3e2ff0df9aecdcb68e5f7efae10d8879378290b4042c214b630068ea3dfbba0caa86e45208  0017-render-android-the-Android-buffer-behind-a-client-s-a.patch
 2217ac0491df790241b463486575f038b5320eabd5f4fa9414f4006649fb7446aecabc0c96427270beeadcafd1ad709786a849a3bac9db169c9b357805c8d37b  0018-backend-hwcomposer-a-client-s-buffer-shown-by-the-com.patch
+ed9a44918a574621101c83e6ca493b9bd87501fc3d4f1fa4da618f4fcd11a7982e2000401a13838c0345a3f2f1abffe3b78c41e862e50973c7f180838bec179d  0019-output-scan-a-fullscreen-view-out-whose-buffer-lies-o.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

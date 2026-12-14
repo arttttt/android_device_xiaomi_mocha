@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:53:10 +0200
+Subject: [PATCH] output: scan a fullscreen view out whose buffer lies on the
+ pixels as it is
+
+A fullscreen view was scanned out only when its surface's scale was the
+output's. A client scaling fractionally, as GTK does, shows its buffer at
+a scale of 1 through a viewport, and so was never scanned out, even when
+its buffer lay on the output's pixels one to one: at a scale of 2,
+1536x2048 shown as 768x1024. A surface whose viewport crops its buffer,
+or scales it otherwise, at the output's scale, was scanned out wrong.
+
+What decides now is whether the buffer lies on the output's pixels one to
+one: whole, and scaled by just what the output's scale undoes, whether
+by the surface's own scale or by a viewport.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output.c | 31 ++++++++++++++++++++++++++++---
+ 1 file changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/src/output.c b/src/output.c
+index d95d6db..172e22a 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -22,6 +22,7 @@
+ #include "utils.h"
+ #include "xwayland-surface.h"
+ 
++#include <math.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
+ #include <time.h>
+@@ -419,6 +420,32 @@ count_surface_iterator (PhocOutput         *output,
+ }
+ 
+ 
++/*
++ * Whether the surface's buffer lies on the output's pixels one to one: whole,
++ * and scaled by just what the output's scale undoes - by the surface's own
++ * scale, or by a viewport, as clients scaling fractionally show their buffers
++ * at a scale of 1.
++ */
++static bool
++surface_buffer_matches_output (struct wlr_surface *wlr_surface, struct wlr_output *wlr_output)
++{
++  int width = wlr_surface->current.buffer_width;
++  int height = wlr_surface->current.buffer_height;
++  struct wlr_fbox src;
++
++  if (wlr_surface->current.transform != wlr_output->transform)
++    return false;
++
++  wlr_surface_get_buffer_source_box (wlr_surface, &src);
++  if (src.x != 0 || src.y != 0 || src.width != width || src.height != height)
++    return false;
++
++  wlr_output_transform_coords (wlr_surface->current.transform, &width, &height);
++  return width == (int) roundf (wlr_surface->current.width * wlr_output->scale) &&
++    height == (int) roundf (wlr_surface->current.height * wlr_output->scale);
++}
++
++
+ PHOC_TRACE_NO_INLINE static bool
+ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_state *pending)
+ {
+@@ -471,10 +498,8 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   if (wlr_surface->buffer == NULL)
+     return false;
+ 
+-  if ((float)wlr_surface->current.scale != wlr_output->scale ||
+-      wlr_surface->current.transform != wlr_output->transform) {
++  if (!surface_buffer_matches_output (wlr_surface, wlr_output))
+     return false;
+-  }
+ 
+   if (!wlr_output_is_direct_scanout_allowed (wlr_output))
+     return false;
+-- 
+2.56.1
+
