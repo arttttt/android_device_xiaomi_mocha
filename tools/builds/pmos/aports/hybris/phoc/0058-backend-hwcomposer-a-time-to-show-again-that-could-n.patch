@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 21:41:31 +0200
+Subject: [PATCH] backend/hwcomposer: a time to show again that could not be
+ set is set later
+
+The last frame was taken as set to be shown again even when its timer
+could not be set: no refusal after set it again, and the buffers of
+frames refused were held with nothing to let them go.
+
+It is taken as set once it is, and the next refusal tries again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/present.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+index 2a5beb0..ad919ab 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+@@ -140,8 +140,13 @@ static void recover_later(struct wlr_hwcomposer_present *present) {
+ 	if (present->repeat_armed || !recovery_owed(present)) {
+ 		return;
+ 	}
+-	wl_event_source_timer_update(present->repeat_timer,
+-		repeat_delay_ms(present));
++	// A time that could not be set is tried again at the next refusal
++	if (wl_event_source_timer_update(present->repeat_timer,
++			repeat_delay_ms(present)) < 0) {
++		wlr_log_errno(WLR_ERROR, "Output %s: failed to set when to show the "
++			"last frame again", present->output->name);
++		return;
++	}
+ 	present->repeat_armed = true;
+ }
+ 
+-- 
+2.56.1
+
