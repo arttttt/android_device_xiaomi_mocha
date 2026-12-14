@@ -1,9 +1,13 @@
-# The Mi Pad's performance profiles, for Linux, as power-profiles-daemon
-# gives them: org.freedesktop.UPower.PowerProfiles and
-# net.hadess.PowerProfiles, which GNOME's Settings switches profiles by
-# and its power plugin holds the power saver by while the battery is low.
-# The profiles are the Android container's: mocha-power asks its
-# MochaManager and power HAL, as Android's own tile and battery saver do.
+# The Mi Pad's power, for Linux, as Android has it from the container.
+# The performance profiles, as power-profiles-daemon gives them:
+# org.freedesktop.UPower.PowerProfiles and net.hadess.PowerProfiles, which
+# GNOME's Settings switches profiles by and its power plugin holds the
+# power saver by while the battery is low. The profiles are the Android
+# container's: mocha-power asks its MochaManager and power HAL, as
+# Android's own tile and battery saver do. And the power HAL's hints, as
+# Android's framework gives them: a touch or a key, an application
+# started, the screen off or on. The last two are the session's to see:
+# mocha-power-session, started with Phosh's session, tells the service.
 #
 # The program is tools/builds/common/mocha-power, with its bus policy,
 # which build_os.sh pmos aports packs as mocha-power.tar and sums here.
@@ -11,7 +15,7 @@
 pkgname=mocha-power
 pkgver=1
 pkgrel=0
-pkgdesc="Performance profiles of the Xiaomi Mi Pad for Linux"
+pkgdesc="Performance profiles and power hints of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -23,6 +27,8 @@ depends="dbus !power-profiles-daemon !tuned-ppd"
 provides="power-profiles-provider"
 provider_priority=100
 makedepends="glib-dev libevdev-dev libgbinder-dev linux-headers meson"
+# dbus for the session part's test, on a bus of its own
+checkdepends="dbus"
 subpackages="$pkgname-openrc"
 source="
 	mocha-power.tar
@@ -55,5 +61,5 @@ openrc() {
 }
 
 sha512sums="
-e3852597af999f70adb90002f14e55c679f6e72cbf9990cb4de2b4ec46a3913513ee05c729f6966f5483d86c360c6b53a9f5683b7d171d6c2a88abd6cbc51307  mocha-power.initd
+79b541af756949019e1dc8ed70a979135b7d6214ea7d9d8f67bc99ff1bf1ac40af9a15732f466d793ff30f3c78f46a7d4b1af6cb2dd73b1783abfdb07c2a0755  mocha-power.initd
 "

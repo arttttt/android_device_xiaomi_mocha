@@ -1,9 +1,10 @@
 #!/sbin/openrc-run
-# The performance profiles: mocha-power gives them as
-# power-profiles-daemon does, on the system bus, from the Android
-# container's MochaManager and power HAL.
+# The performance profiles and the power HAL's hints: mocha-power gives
+# the profiles as power-profiles-daemon does, on the system bus, from the
+# Android container's MochaManager and power HAL, and gives the HAL its
+# hints as Android's framework does.
 
-description="The performance profiles, as power-profiles-daemon gives them"
+description="The performance profiles and the power HAL's hints"
 
 supervisor=supervise-daemon
 command=/usr/bin/mocha-power

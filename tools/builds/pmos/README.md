@@ -138,7 +138,15 @@ never with abuild in `aports/`.
   it was. Chosen on Android, it shows as the power saver. The package is
   the GNOME UIs' `power-profiles-provider` and conflicts with the other
   two, tuned-ppd and power-profiles-daemon. No polkit is asked: any
-  client of the system bus may choose a profile.
+  client of the system bus may choose a profile. On Linux there is no
+  framework to hint the power HAL as Android's does, so `mocha-power`
+  does: a touch or a key is `Boost::INTERACTION`, at most one each
+  100 ms, read from every input device with keys, none taken from whoever
+  else reads it. An application started (GLib's `Launched` on the
+  session's bus) is `Mode::LAUNCH`, and the screen off or on (Phosh's
+  `PowerSaveMode`) is `Mode::INTERACTIVE`: `mocha-power-session`, from
+  Phosh's autostart, tells the service both over the system bus. The
+  screen is taken as on once nobody says it is off.
 - `device/downstream/mocha-fm` packages `../common/mocha-fm`, the FM
   radio app. Its crates come from crates.io as `prepare()` runs, by the
   versions `Cargo.lock` pins.

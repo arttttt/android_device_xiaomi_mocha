@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Power hints
+Comment=Tells the power HAL of application launches and the screen going off
+Exec=@libexecdir@/mocha-power-session
+NoDisplay=true
+OnlyShowIn=Phosh;
+X-GNOME-AutoRestart=true

@@ -8,10 +8,12 @@ project('mocha-power', 'c',
 # The tablet's power from the Android container's MochaManager and power
 # HAL: the performance profiles, as power-profiles-daemon gives them, and
 # the power HAL's hints, as Android's framework gives them. See
-# mocha-power.c. The bus policy goes with it; the service's init script
-# is the system's to add.
+# mocha-power.c. mocha-power-session.c is its part in the session, which
+# the session starts from its autostart. The bus policy goes with it; the
+# service's init script is the system's to add.
 glib = dependency('glib-2.0')
 gio = dependency('gio-2.0')
+gio_unix = dependency('gio-unix-2.0')
 gbinder = dependency('libgbinder')
 libevdev = dependency('libevdev')
 
@@ -24,8 +26,26 @@ executable('mocha-power',
   'input.c',
   'power-profiles.c',
   'profiles.c',
+  'session.c',
   dependencies: [glib, gio, gbinder, libevdev],
   install: true,
+)
+
+executable('mocha-power-session',
+  'mocha-power-session.c',
+  dependencies: [gio, gio_unix],
+  install: true,
+  install_dir: get_option('libexecdir'),
+)
+
+configure_file(
+  input: 'mocha-power-session.desktop.in',
+  output: 'mocha-power-session.desktop',
+  configuration: {
+    'libexecdir': get_option('prefix') / get_option('libexecdir'),
+  },
+  install: true,
+  install_dir: get_option('sysconfdir') / 'xdg' / 'autostart',
 )
 
 install_data('mocha-power.conf',
@@ -59,3 +79,8 @@ test('hints',
 test('input',
   executable('test-input', 'test-input.c', 'input.c',
     dependencies: [glib, libevdev]))
+
+# The session's part, as it calls, on a bus of the test's own
+test('session',
+  executable('test-session', 'test-session.c', 'session.c',
+    dependencies: gio))

@@ -11,6 +11,9 @@
  *   power HAL's battery saver, which init holds power save in force for.
  * - Someone acting on the tablet, from its input devices (input.c): a
  *   touch or a key is Boost::INTERACTION.
+ * - What only the session sees, from mocha-power-session (session.c): an
+ *   application started is Mode::LAUNCH, the screen off or on
+ *   Mode::INTERACTIVE.
  *
  * When a hint is given is this program's to say; what it does, the HAL's.
  * The governor's settings are init's alone to write, from power.mocha.rc.
@@ -24,6 +27,7 @@
 #include "hints.h"
 #include "input.h"
 #include "power-profiles.h"
+#include "session.h"
 
 /* What could not be read from the container, or sent to it, tried again */
 #define RETRY_MS 2000
@@ -39,15 +43,18 @@
 static const char *const names[] = {
 	"org.freedesktop.UPower.PowerProfiles",
 	"net.hadess.PowerProfiles",
+	SESSION_NAME,
 };
 
 struct daemon {
 	GMainLoop *loop;
 	struct power_profiles *pp;
+	struct session *session;
 	/* From when the names are ours */
 	struct choice *choice;
 	struct hints *hints;
 	struct input *input;
+	bool interactive;	/* as the session said, kept from before then */
 	guint owned;
 	int status;
 };
@@ -75,6 +82,23 @@ static void on_acted(void *ctx)
 	hints_interaction(d->hints, g_get_monotonic_time());
 }
 
+static void on_launched(void *ctx)
+{
+	struct daemon *d = ctx;
+
+	if (d->hints)
+		hints_launch(d->hints);
+}
+
+static void on_interactive(void *ctx, bool on)
+{
+	struct daemon *d = ctx;
+
+	d->interactive = on;
+	if (d->hints)
+		hints_interactive(d->hints, on);
+}
+
 /* The container's services looked for once all the names are this one's */
 static void on_name_acquired(GDBusConnection *bus, const char *name,
 			     gpointer data)
@@ -90,6 +114,7 @@ static void on_name_acquired(GDBusConnection *bus, const char *name,
 		return;
 	d->hints = hints_new(RETRY_MS, LAUNCH_MS);
 	hints_low_power(d->hints, power_profiles_held(d->pp));
+	hints_interactive(d->hints, d->interactive);
 	d->choice = choice_new(d->pp, RETRY_MS);
 	d->input = input_new(INPUT_DIR, &input_ops, d);
 }
@@ -118,7 +143,11 @@ int main(void)
 		.choose = choose,
 		.holds = on_holds,
 	};
-	struct daemon d = { 0 };
+	static const struct session_ops session_ops = {
+		.launched = on_launched,
+		.interactive = on_interactive,
+	};
+	struct daemon d = { .interactive = true };
 	guint name_ids[G_N_ELEMENTS(names)];
 	GDBusConnection *bus;
 	GError *err = NULL;
@@ -131,7 +160,10 @@ int main(void)
 		return 1;
 	}
 	d.pp = power_profiles_new(bus, &pp_ops, &d);
-	if (!d.pp) {
+	d.session = session_new(bus, &session_ops, &d);
+	if (!d.pp || !d.session) {
+		session_free(d.session);
+		power_profiles_free(d.pp);
 		g_object_unref(bus);
 		return 1;
 	}
@@ -156,10 +188,12 @@ int main(void)
 	 */
 	power_profiles_release_all(d.pp);
 	g_dbus_connection_flush_sync(bus, NULL, NULL);
+	input_free(d.input);
 	hints_free(d.hints);
 	choice_free(d.choice);
 	for (i = 0; i < G_N_ELEMENTS(names); i++)
 		g_bus_unown_name(name_ids[i]);
+	session_free(d.session);
 	power_profiles_free(d.pp);
 	g_object_unref(bus);
 	g_main_loop_unref(d.loop);
