@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 18:04:48 +0200
+Subject: [PATCH] output: draw it all again after a frame that failed to draw
+
+What changes on a surface an output layer shows damages nothing the
+primary buffers hold: a frame with only that, which fails to configure
+the swapchain, acquire a buffer or begin the render pass, leaves it in
+no damage, and the surface waits for whatever damages the output next.
+Those failures now have the next frame draw everything, as a failed
+submit had.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output.c | 19 +++++++++++--------
+ 1 file changed, 11 insertions(+), 8 deletions(-)
+
+diff --git a/src/output.c b/src/output.c
+index edfb21c..aae190e 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -731,11 +731,11 @@ phoc_output_draw (PhocOutput *self)
+     goto out;
+ 
+   if (!wlr_output_configure_primary_swapchain (wlr_output, &pending, &wlr_output->swapchain))
+-    goto out;
++    goto redraw;
+ 
+   buffer = wlr_swapchain_acquire (wlr_output->swapchain);
+   if (!buffer)
+-    goto out;
++    goto redraw;
+ 
+   /* The frame holds the buffer from here on */
+   wlr_output_state_set_buffer (&pending, buffer);
+@@ -745,7 +745,7 @@ phoc_output_draw (PhocOutput *self)
+ 
+   render_pass = wlr_renderer_begin_buffer_pass (wlr_output->renderer, buffer, NULL);
+   if (!render_pass)
+-    goto out;
++    goto redraw;
+ 
+   /* The primary buffers hold the frame without the surfaces layers show */
+   if (phoc_output_layers_moved (priv->layers)) {
+@@ -768,11 +768,8 @@ phoc_output_draw (PhocOutput *self)
+ 
+   pixman_region32_fini (&buffer_damage);
+ 
+-  if (!wlr_render_pass_submit (render_pass)) {
+-    /* Rerender in case of failure */
+-    wlr_damage_ring_add_whole (&priv->damage_ring);
+-    goto out;
+-  }
++  if (!wlr_render_pass_submit (render_pass))
++    goto redraw;
+ 
+   phoc_output_layers_present (priv->layers);
+   committed = wlr_output_commit_state (wlr_output, &pending);
+@@ -780,6 +777,12 @@ phoc_output_draw (PhocOutput *self)
+     priv->primary_drawn = TRUE;
+   if (phoc_output_layers_committed (priv->layers, &pending, committed))
+     phoc_output_damage_whole (self);
++  goto out;
++
++ redraw:
++  /* Rerender in case of failure: what changed on a surface a layer shows
++   * damaged nothing, and is in no damage the next frame would have */
++  wlr_damage_ring_add_whole (&priv->damage_ring);
+ 
+  out:
+   wlr_output_state_finish (&pending);
+-- 
+2.56.1
+

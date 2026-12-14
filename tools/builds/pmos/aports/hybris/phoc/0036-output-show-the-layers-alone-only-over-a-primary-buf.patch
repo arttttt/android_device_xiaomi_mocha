@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 18:04:33 +0200
+Subject: [PATCH] output: show the layers alone only over a primary buffer phoc
+ drew
+
+A frame of layers alone shows them over the primary buffer the output
+shows, which the layers' last drawn state describes only if phoc drew
+it. A fullscreen surface scanned out, the output turned off or on, its
+mode changed, or a state a backend asked for commits a buffer phoc did
+not draw: the next frame without damage then has to draw one first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output.c | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/src/output.c b/src/output.c
+index 006732e..edfb21c 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -82,6 +82,8 @@ typedef struct _PhocOutputPrivate {
+ 
+   struct wlr_damage_ring damage_ring;
+   PhocOutputLayers      *layers;
++  /* The primary buffer the output shows is one phoc drew */
++  gboolean               primary_drawn;
+ } PhocOutputPrivate;
+ 
+ static void phoc_output_initable_iface_init (GInitableIface *iface);
+@@ -652,8 +654,9 @@ offer_layers (PhocOutput *self, struct wlr_output_state *pending)
+ 
+ /*
+  * Has the output show a frame that damages nothing the primary buffers hold
+- * with the layers alone, over the primary buffer it shows - as long as the
+- * layers show the surfaces they showed, at their places.
++ * with the layers alone, over the primary buffer it shows - as long as that
++ * is the one phoc drew last, and the layers show the surfaces they showed,
++ * at their places.
+  *
+  * Returns: Whether the frame is done with
+  */
+@@ -663,6 +666,9 @@ show_layers_alone (PhocOutput *self, struct wlr_output_state *pending)
+   PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
+   bool committed;
+ 
++  if (!priv->primary_drawn)
++    return false;
++
+   if (pending->committed & ~WLR_OUTPUT_STATE_DAMAGE)
+     return false;
+ 
+@@ -770,6 +776,8 @@ phoc_output_draw (PhocOutput *self)
+ 
+   phoc_output_layers_present (priv->layers);
+   committed = wlr_output_commit_state (wlr_output, &pending);
++  if (committed)
++    priv->primary_drawn = TRUE;
+   if (phoc_output_layers_committed (priv->layers, &pending, committed))
+     phoc_output_damage_whole (self);
+ 
+@@ -861,6 +869,14 @@ phoc_output_handle_commit (struct wl_listener *listener, void *data)
+   PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
+   struct wlr_output_event_commit *event = data;
+ 
++  /* Whatever commits a buffer, or turns the output off or on or changes its
++   * mode, leaves it showing a primary buffer phoc did not draw - unless
++   * phoc_output_draw commits it, which says so once this is done */
++  if (event->state->committed & (WLR_OUTPUT_STATE_BUFFER |
++                                 WLR_OUTPUT_STATE_ENABLED |
++                                 WLR_OUTPUT_STATE_MODE))
++    priv->primary_drawn = FALSE;
++
+   /* What turned the output off, lit it up or changed its mode took the
+    * layers off, as only a change of those is committed */
+   if (event->state->committed & (WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE))
+-- 
+2.56.1
+
