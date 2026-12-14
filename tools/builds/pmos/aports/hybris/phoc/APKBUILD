@@ -54,6 +54,9 @@
 #   under it that it meets, wlroots draws into the primary buffer. A buffer
 #   keeps the fence of its drawing for everyone who shows it, and whether
 #   the composer reads its alpha goes by its Android format.
+# - 0031: a wlroots example that checks the backend's output layers step by
+#   step, built with the examples and shipped alone in phoc-hwcomposer-tests
+#   as wlr-hwcomposer-layers.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -73,7 +76,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=18
+pkgrel=19
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -122,6 +125,7 @@ subpackages="
 	$pkgname-doc
 	$pkgname-lang
 	$pkgname-schemas::noarch
+	$pkgname-hwcomposer-tests:_hwcomposer_tests
 	"
 options="!check" # Needs fullblown EGL
 source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
@@ -155,6 +159,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0028-render-android-a-buffer-s-fence-for-everyone-who-sho.patch
 	0029-backend-hwcomposer-a-layer-s-buffer-with-the-fence-o.patch
 	0030-backend-hwcomposer-output-layers-as-layers-the-compo.patch
+	0031-examples-output-layers-on-a-backend-that-shows-them-.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -185,6 +190,7 @@ build() {
 		-Dembed-wlroots=enabled \
 		-Dman=true \
 		-Dtests=false \
+		-Dwlroots:examples=true \
 		-Dwlroots:allocators=auto,android \
 		-Dwlroots:backends=auto,hwcomposer \
 		-Dwlroots:renderers=gles2 \
@@ -205,6 +211,13 @@ package() {
 	rm -r "$pkgdir"/usr/include
 	rm -r "$pkgdir"/usr/lib/libwlroots-*.a
 	rm -r "$pkgdir"/usr/lib/pkgconfig
+}
+
+_hwcomposer_tests() {
+	pkgdesc="Checks of phoc's wlroots hwcomposer backend"
+	depends="$pkgname=$pkgver-r$pkgrel"
+	install -Dm755 "$builddir"/output/subprojects/wlroots-0.20.x/examples/hwcomposer-layers \
+		"$subpkgdir"/usr/bin/wlr-hwcomposer-layers
 }
 
 schemas() {
@@ -246,5 +259,6 @@ fe7d4b15ef4dce15123a265a07cd67f47afb3ef6072c66f1ffabda3acff7aacc1351492a4836f043
 dca8f25fba3d2fdf13304dfc2a7278f2243bf2a586c95bc7d0a8f5767b4bc41d28add1e604a683bfd0a2cea0d9d3d6df7ee1177d1c7073d092740b3263fa54a7  0028-render-android-a-buffer-s-fence-for-everyone-who-sho.patch
 da50f37e2d6a909e513e59df418fdd1493ed4cabe02581f2123a9bb0e3fdb036e1af8d15da563bf302a1947edd3d185e07fd908021e9d58a1a0c7304dc1094cc  0029-backend-hwcomposer-a-layer-s-buffer-with-the-fence-o.patch
 01be6f2799dd8e7b0329a15852426166681002bde63e5af57dc1126236b27637fb01143a74fd920b60b05d561b71eea3d3dfb9f6c9188641917147fd47a64eb5  0030-backend-hwcomposer-output-layers-as-layers-the-compo.patch
+560ca3695a38d4ad76c0c328f00b3986ddf8ee14aa0fc965712b13d58fd389465fafb82bf47e446b112d6e93637c211ee612d09b14142e0fe1bdca17dcc8a085  0031-examples-output-layers-on-a-backend-that-shows-them-.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

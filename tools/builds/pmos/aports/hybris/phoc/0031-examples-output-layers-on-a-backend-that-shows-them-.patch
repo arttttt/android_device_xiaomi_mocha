@@ -1,0 +1,692 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 15:29:33 +0200
+Subject: [PATCH] examples: output layers on a backend that shows them as they
+ are
+
+A compositor of no clients shows tiles it drew itself as output layers,
+step by step, and tells of every step whether the backend did as it
+should: a stack of layers, layers alone over what wlroots drew last,
+what wlroots draws alone with the layers kept, a crop shown pixel for
+pixel, a layer scaled and one under it that it meets, a layer partly off
+the display, a layer with no buffer, one destroyed, the display off in
+a commit that empties a layer, the display off again with a layer
+filled while it is off, and none. It checks which layers a test takes
+and that the commit takes the same, that every commit passes and that
+frames come and are shown, and at the end that every buffer was let go.
+
+What the layers a step takes are is what a backend that shows layers
+only as they are - a whole number of pixels, unscaled, wholly on the
+display - is to take, as the hwcomposer backend does. A commit that
+names no layer draws the background alone, so that only the backend
+shows the layers it kept. Every step begins with a line of its own, for
+a script to capture the display by.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ examples/hwcomposer-layers.c | 638 +++++++++++++++++++++++++++++++++++
+ examples/meson.build         |   3 +
+ 2 files changed, 641 insertions(+)
+ create mode 100644 examples/hwcomposer-layers.c
+
+diff --git a/subprojects/wlroots-0.20.x/examples/hwcomposer-layers.c b/subprojects/wlroots-0.20.x/examples/hwcomposer-layers.c
+new file mode 100644
+index 0000000..238661e
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/examples/hwcomposer-layers.c
+@@ -0,0 +1,638 @@
++#include <drm_fourcc.h>
++#include <getopt.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <wayland-server-core.h>
++#include <wlr/backend.h>
++#include <wlr/render/allocator.h>
++#include <wlr/render/drm_format_set.h>
++#include <wlr/render/pass.h>
++#include <wlr/render/wlr_renderer.h>
++#include <wlr/render/wlr_texture.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_output.h>
++#include <wlr/types/wlr_output_layer.h>
++#include <wlr/util/log.h>
++
++/*
++ * Output layers on a backend that shows them as they are, as the hwcomposer
++ * backend does: a compositor of no clients shows tiles it drew itself as
++ * output layers, step by step, and tells of every step whether the backend
++ * did as it should, and at the end whether every buffer was let go.
++ *
++ * What a backend shows of a layer is for the eye, or a capture of the
++ * display: every step begins with a line of its own, for a script to take
++ * one by. What is told here is what wlroots tells: whether a test and a
++ * commit passed, which layers the backend took, whether frames came.
++ *
++ * Usage: hwcomposer-layers [-f frames-per-step]
++ */
++
++#define TILES 4
++// Frames a step may go without being shown, the last ones on their way
++#define FRAMES_IN_FLIGHT 3
++#define STALL_MS 3000
++#define POWER_OFF_MS 300
++
++enum commit_kind {
++	COMMIT_BOTH, // what wlroots draws, and the layers over it
++	COMMIT_LAYERS, // the layers alone
++	COMMIT_PRIMARY, // what wlroots draws alone, naming no layer
++};
++
++struct tile {
++	struct wlr_output_layer *layer; // NULL once destroyed
++	struct wlr_buffer *buffer;
++	struct wlr_texture *texture; // to draw it when not shown as a layer
++	bool shown; // has its buffer in the layer
++	struct wlr_fbox src;
++	struct wlr_box dst;
++	bool gone; // its buffer destroyed
++	struct wl_listener buffer_destroy;
++};
++
++struct test;
++
++struct step {
++	const char *name;
++	enum commit_kind commit;
++	void (*begin)(struct test *test);
++	void (*frame)(struct test *test); // before every frame of the step
++	// Which tiles' layers the backend is to take
++	bool accepted[TILES];
++};
++
++struct test {
++	struct wl_display *display;
++	struct wl_event_loop *loop;
++	struct wlr_backend *backend;
++	struct wlr_renderer *renderer;
++	struct wlr_allocator *allocator;
++	struct wlr_output *output;
++	int frames_per_step;
++
++	struct tile tiles[TILES];
++	int size; // of a tile
++
++	size_t step;
++	int frame; // of the step
++	int presented; // frames of the step shown
++	bool step_failed;
++	int failed_steps;
++	float background[3];
++	bool powering;
++	int finishing; // frames to the check of buffers, once the steps are done
++
++	struct wl_event_source *stall;
++	struct wl_event_source *power;
++	struct wl_listener new_output;
++	struct wl_listener frame_listener;
++	struct wl_listener present;
++};
++
++static void fail(struct test *test, const char *what) {
++	if (!test->step_failed) {
++		test->failed_steps++;
++	}
++	test->step_failed = true;
++	wlr_log(WLR_ERROR, "FAIL: %s", what);
++}
++
++static void tile_handle_buffer_destroy(struct wl_listener *listener,
++		void *data) {
++	struct tile *tile = wl_container_of(listener, tile, buffer_destroy);
++	wl_list_remove(&tile->buffer_destroy.link);
++	tile->gone = true;
++}
++
++// A tile of a colour, a white corner showing which way up it is
++static bool tile_init(struct test *test, struct tile *tile, uint32_t format,
++		const struct wlr_render_color *color) {
++	const struct wlr_drm_format *drm_format = wlr_drm_format_set_get(
++		wlr_output_get_primary_formats(test->output,
++			test->allocator->buffer_caps), format);
++	if (drm_format == NULL) {
++		return false;
++	}
++	tile->buffer = wlr_allocator_create_buffer(test->allocator,
++		test->size, test->size, drm_format);
++	if (tile->buffer == NULL) {
++		return false;
++	}
++	tile->buffer_destroy.notify = tile_handle_buffer_destroy;
++	wl_signal_add(&tile->buffer->events.destroy, &tile->buffer_destroy);
++
++	struct wlr_render_pass *pass =
++		wlr_renderer_begin_buffer_pass(test->renderer, tile->buffer, NULL);
++	if (pass == NULL) {
++		return false;
++	}
++	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++		.box = { .width = test->size, .height = test->size },
++		.color = *color,
++		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++	});
++	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++		.box = { .width = test->size / 4, .height = test->size / 4 },
++		.color = { 1, 1, 1, 1 },
++		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++	});
++	if (!wlr_render_pass_submit(pass)) {
++		return false;
++	}
++
++	tile->texture = wlr_texture_from_buffer(test->renderer, tile->buffer);
++	tile->layer = wlr_output_layer_create(test->output);
++	tile->shown = true;
++	return tile->texture != NULL && tile->layer != NULL;
++}
++
++static bool tiles_init(struct test *test) {
++	int width = test->output->width, height = test->output->height;
++	int s = test->size = (width < height ? width : height) / 4;
++	// The first opaque by its format, the second half transparent and over
++	// part of the first, the other two apart
++	static const struct {
++		uint32_t format;
++		struct wlr_render_color color;
++	} kinds[TILES] = {
++		{ DRM_FORMAT_XBGR8888, { 0.8, 0.1, 0.1, 1 } },
++		{ DRM_FORMAT_ABGR8888, { 0.05, 0.4, 0.05, 0.5 } },
++		{ DRM_FORMAT_ABGR8888, { 0.1, 0.2, 0.8, 1 } },
++		{ DRM_FORMAT_ABGR8888, { 0.8, 0.8, 0.1, 1 } },
++	};
++	struct wlr_box places[TILES] = {
++		{ s / 2, s / 2, s, s },
++		{ s, s, s, s },
++		{ width - s * 3 / 2, s / 2, s, s },
++		{ width - s * 3 / 2, s * 5 / 2, s, s },
++	};
++	for (int i = 0; i < TILES; i++) {
++		if (!tile_init(test, &test->tiles[i], kinds[i].format,
++				&kinds[i].color)) {
++			wlr_log(WLR_ERROR, "Failed to make tile %d", i);
++			return false;
++		}
++		test->tiles[i].dst = places[i];
++	}
++	return true;
++}
++
++// The layers of the tiles not destroyed, bottom first
++static size_t layers_fill(struct test *test,
++		struct wlr_output_layer_state layers[static TILES], int which[TILES]) {
++	size_t len = 0;
++	for (int i = 0; i < TILES; i++) {
++		struct tile *tile = &test->tiles[i];
++		if (tile->layer == NULL) {
++			continue;
++		}
++		which[len] = i;
++		layers[len++] = (struct wlr_output_layer_state){
++			.layer = tile->layer,
++			.buffer = tile->shown ? tile->buffer : NULL,
++			.src_box = tile->src,
++			.dst_box = tile->dst,
++		};
++	}
++	return len;
++}
++
++// All four over what wlroots draws
++static void step_stack(struct test *test) {
++	(void)test;
++}
++
++// The fourth tile moving, the layers alone over what wlroots drew last
++static void step_layers_alone(struct test *test) {
++	(void)test;
++}
++
++static void step_layers_alone_frame(struct test *test) {
++	test->tiles[3].dst.x = test->output->width - test->size * 2 +
++		2 * (test->frame % 64);
++}
++
++// The background changed, the layers named by no commit shown as they were
++static void step_primary_alone(struct test *test) {
++	test->background[0] = 0.1;
++	test->background[1] = 0.1;
++	test->background[2] = 0.3;
++}
++
++// A part of the third tile, its right half, pixel for pixel
++static void step_crop(struct test *test) {
++	test->background[2] = 0.1;
++	struct tile *tile = &test->tiles[2];
++	tile->src = (struct wlr_fbox){
++		.x = test->size / 2, .width = test->size / 2, .height = test->size,
++	};
++	tile->dst.width = test->size / 2;
++}
++
++// The second tile scaled, which the backend does not show: nor the first,
++// which it meets
++static void step_cascade(struct test *test) {
++	struct tile *tile = &test->tiles[2];
++	tile->src = (struct wlr_fbox){0};
++	tile->dst.width = test->size;
++	test->tiles[1].src = (struct wlr_fbox){
++		.width = test->size / 2, .height = test->size / 2,
++	};
++}
++
++// The fourth tile partly off the display
++static void step_off_display(struct test *test) {
++	test->tiles[1].src = (struct wlr_fbox){0};
++	test->tiles[3].dst.x = test->output->width - test->size / 2;
++}
++
++// The second tile with no buffer, its layer showing nothing
++static void step_no_buffer(struct test *test) {
++	test->tiles[3].dst.x = test->output->width - test->size * 3 / 2;
++	test->tiles[1].shown = false;
++}
++
++// The first tile's layer destroyed
++static void step_destroyed(struct test *test) {
++	wlr_output_layer_destroy(test->tiles[0].layer);
++	test->tiles[0].layer = NULL;
++}
++
++static int power_handle_timer(void *data) {
++	struct test *test = data;
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	wlr_output_state_set_enabled(&state, true);
++	if (!wlr_output_commit_state(test->output, &state)) {
++		fail(test, "turning the output on again");
++	}
++	wlr_output_state_finish(&state);
++	test->powering = false;
++	wl_event_source_timer_update(test->stall, STALL_MS);
++	return 0;
++}
++
++// Layers named in a commit of their own
++static void commit_layers(struct test *test, struct wlr_output_state *state,
++		const char *what) {
++	struct wlr_output_layer_state layers[TILES];
++	int which[TILES];
++	size_t len = layers_fill(test, layers, which);
++	wlr_output_state_set_layers(state, layers, len);
++	if (!wlr_output_commit_state(test->output, state)) {
++		fail(test, what);
++	}
++	wlr_output_state_finish(state);
++}
++
++// The display off in a commit that empties the third tile's layer, and on
++// again with what wlroots draws alone: the layers as that commit left them
++static void step_power(struct test *test) {
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	wlr_output_state_set_enabled(&state, false);
++	test->tiles[2].shown = false;
++	commit_layers(test, &state, "turning the output off, with layers");
++
++	test->powering = true;
++	wl_event_source_timer_update(test->power, POWER_OFF_MS);
++}
++
++// The display off, the second tile's layer filled again while it is off, and
++// on again with what wlroots draws alone: the layers as named while it was
++// off
++static void step_power_layers(struct test *test) {
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	wlr_output_state_set_enabled(&state, false);
++	if (!wlr_output_commit_state(test->output, &state)) {
++		fail(test, "turning the output off");
++	}
++	wlr_output_state_finish(&state);
++
++	wlr_output_state_init(&state);
++	test->tiles[1].shown = true;
++	commit_layers(test, &state, "layers named while the output is off");
++
++	test->powering = true;
++	wl_event_source_timer_update(test->power, POWER_OFF_MS);
++}
++
++// The third tile's buffer again
++static void step_again(struct test *test) {
++	test->tiles[2].shown = true;
++}
++
++// No layer showing anything: what wlroots draws alone
++static void step_none(struct test *test) {
++	for (int i = 0; i < TILES; i++) {
++		test->tiles[i].shown = false;
++	}
++}
++
++static const struct step steps[] = {
++	{ "stack", COMMIT_BOTH, step_stack, NULL, { 1, 1, 1, 1 } },
++	{ "layers-alone", COMMIT_LAYERS, step_layers_alone,
++		step_layers_alone_frame, { 1, 1, 1, 1 } },
++	{ "primary-alone", COMMIT_PRIMARY, step_primary_alone, NULL, {0} },
++	{ "crop", COMMIT_BOTH, step_crop, NULL, { 1, 1, 1, 1 } },
++	{ "cascade", COMMIT_BOTH, step_cascade, NULL, { 0, 0, 1, 1 } },
++	{ "off-display", COMMIT_BOTH, step_off_display, NULL, { 1, 1, 1, 0 } },
++	{ "no-buffer", COMMIT_BOTH, step_no_buffer, NULL, { 1, 1, 1, 1 } },
++	{ "destroyed", COMMIT_BOTH, step_destroyed, NULL, { 0, 1, 1, 1 } },
++	{ "power", COMMIT_PRIMARY, step_power, NULL, {0} },
++	{ "power-layers", COMMIT_PRIMARY, step_power_layers, NULL, {0} },
++	{ "again", COMMIT_BOTH, step_again, NULL, { 0, 1, 1, 1 } },
++	{ "none", COMMIT_BOTH, step_none, NULL, { 0, 1, 1, 1 } },
++};
++#define STEPS (sizeof(steps) / sizeof(steps[0]))
++
++// What wlroots draws: the background, and the tiles whose layers the backend
++// does not show
++static bool draw_primary(struct test *test, struct wlr_output_state *state,
++		const struct wlr_output_layer_state *layers, const int *which,
++		size_t len) {
++	struct wlr_render_pass *pass =
++		wlr_output_begin_render_pass(test->output, state, NULL);
++	if (pass == NULL) {
++		return false;
++	}
++	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++		.box = { .width = test->output->width, .height = test->output->height },
++		.color = { test->background[0], test->background[1],
++			test->background[2], 1 },
++	});
++	for (size_t i = 0; i < len; i++) {
++		if (layers[i].buffer == NULL || layers[i].accepted) {
++			continue;
++		}
++		struct tile *tile = &test->tiles[which[i]];
++		wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
++			.texture = tile->texture,
++			.src_box = tile->src,
++			.dst_box = tile->dst,
++		});
++	}
++	return wlr_render_pass_submit(pass);
++}
++
++static void commit_frame(struct test *test, const struct step *step) {
++	struct wlr_output_layer_state layers[TILES];
++	int which[TILES];
++	size_t len = layers_fill(test, layers, which);
++
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	bool tested[TILES] = {0};
++	if (step->commit != COMMIT_PRIMARY) {
++		wlr_output_state_set_layers(&state, layers, len);
++		if (!wlr_output_test_state(test->output, &state)) {
++			fail(test, "the test of the frame");
++		}
++		for (size_t i = 0; i < len; i++) {
++			tested[i] = layers[i].accepted;
++			if (layers[i].accepted != step->accepted[which[i]]) {
++				wlr_log(WLR_ERROR, "tile %d: taken %d, not %d", which[i],
++					layers[i].accepted, step->accepted[which[i]]);
++				fail(test, "a layer taken or not as it should");
++			}
++		}
++	}
++	// A commit naming no layer leaves them as they were, each shown by the
++	// backend as the step before took it: what wlroots draws then is the
++	// background alone, for a picture to show whether they were kept
++	if (step->commit != COMMIT_LAYERS &&
++			!draw_primary(test, &state, layers, which,
++				step->commit == COMMIT_PRIMARY ? 0 : len)) {
++		fail(test, "drawing the primary buffer");
++	}
++	if (!wlr_output_commit_state(test->output, &state)) {
++		fail(test, "the commit of the frame");
++	}
++	for (size_t i = 0; step->commit != COMMIT_PRIMARY && i < len; i++) {
++		if (layers[i].accepted != tested[i]) {
++			fail(test, "a layer the commit took otherwise than the test");
++		}
++	}
++	wlr_output_state_finish(&state);
++}
++
++static void step_report(struct test *test, const struct step *step) {
++	bool shown = test->presented >= test->frame - FRAMES_IN_FLIGHT;
++	if (!shown) {
++		fail(test, "frames not shown");
++	}
++	printf("step %-14s frames %3d shown %3d  %s\n", step->name, test->frame,
++		test->presented, test->step_failed ? "FAIL" : "ok");
++	fflush(stdout);
++}
++
++static void step_begin(struct test *test) {
++	const struct step *step = &steps[test->step];
++	test->frame = 0;
++	test->presented = 0;
++	test->step_failed = false;
++	printf("step %s begins\n", step->name);
++	fflush(stdout);
++	step->begin(test);
++}
++
++// Every layer destroyed and every buffer dropped, whatever is left of them
++static void tiles_finish(struct test *test) {
++	for (int i = 0; i < TILES; i++) {
++		struct tile *tile = &test->tiles[i];
++		if (tile->layer != NULL) {
++			wlr_output_layer_destroy(tile->layer);
++			tile->layer = NULL;
++		}
++		wlr_texture_destroy(tile->texture);
++		tile->texture = NULL;
++		wlr_buffer_drop(tile->buffer);
++		tile->buffer = NULL;
++	}
++}
++
++// Once the frames that showed the tiles are gone, the backend is to hold
++// none of their buffers
++static void finish_begin(struct test *test) {
++	tiles_finish(test);
++	test->finishing = FRAMES_IN_FLIGHT + 2;
++}
++
++static void finish_check(struct test *test) {
++	int held = 0;
++	for (int i = 0; i < TILES; i++) {
++		if (!test->tiles[i].gone) {
++			held++;
++		}
++	}
++	printf("buffers held at the end: %d  %s\n", held, held ? "FAIL" : "ok");
++	printf("%s: %d of %zu steps failed\n",
++		test->failed_steps || held ? "FAIL" : "PASS",
++		test->failed_steps, STEPS);
++	fflush(stdout);
++	if (held) {
++		test->failed_steps++;
++	}
++	wl_display_terminate(test->display);
++}
++
++static void output_handle_frame(struct wl_listener *listener, void *data) {
++	struct test *test = wl_container_of(listener, test, frame_listener);
++	if (test->powering) {
++		return;
++	}
++	wl_event_source_timer_update(test->stall, STALL_MS);
++
++	if (test->finishing > 0) {
++		if (--test->finishing == 0) {
++			finish_check(test);
++			return;
++		}
++		struct wlr_output_state state;
++		wlr_output_state_init(&state);
++		if (!draw_primary(test, &state, NULL, NULL, 0) ||
++				!wlr_output_commit_state(test->output, &state)) {
++			fail(test, "a frame after the steps");
++		}
++		wlr_output_state_finish(&state);
++		return;
++	}
++
++	const struct step *step = &steps[test->step];
++	if (test->frame == test->frames_per_step) {
++		step_report(test, step);
++		if (++test->step == STEPS) {
++			finish_begin(test);
++			output_handle_frame(listener, data);
++			return;
++		}
++		step = &steps[test->step];
++		step_begin(test);
++		if (test->powering) {
++			return;
++		}
++	}
++	if (step->frame != NULL) {
++		step->frame(test);
++	}
++	commit_frame(test, step);
++	test->frame++;
++}
++
++static void output_handle_present(struct wl_listener *listener, void *data) {
++	struct test *test = wl_container_of(listener, test, present);
++	const struct wlr_output_event_present *event = data;
++	if (event->presented) {
++		test->presented++;
++	}
++}
++
++static int stall_handle_timer(void *data) {
++	struct test *test = data;
++	if (test->step < STEPS) {
++		wlr_log(WLR_ERROR, "No frame for %d ms in step %s", STALL_MS,
++			steps[test->step].name);
++	}
++	printf("FAIL: frames stopped\n");
++	fflush(stdout);
++	test->failed_steps++;
++	wl_display_terminate(test->display);
++	return 0;
++}
++
++static void handle_new_output(struct wl_listener *listener, void *data) {
++	struct test *test = wl_container_of(listener, test, new_output);
++	struct wlr_output *output = data;
++	if (test->output != NULL) {
++		return;
++	}
++	test->output = output;
++	wlr_output_init_render(output, test->allocator, test->renderer);
++
++	struct wlr_output_state state;
++	wlr_output_state_init(&state);
++	wlr_output_state_set_enabled(&state, true);
++	struct wlr_output_mode *mode = wlr_output_preferred_mode(output);
++	if (mode != NULL) {
++		wlr_output_state_set_mode(&state, mode);
++	}
++	if (!wlr_output_commit_state(output, &state)) {
++		wlr_log(WLR_ERROR, "Failed to turn the output on");
++		wl_display_terminate(test->display);
++	}
++	wlr_output_state_finish(&state);
++
++	if (!tiles_init(test)) {
++		wl_display_terminate(test->display);
++		return;
++	}
++
++	test->frame_listener.notify = output_handle_frame;
++	wl_signal_add(&output->events.frame, &test->frame_listener);
++	test->present.notify = output_handle_present;
++	wl_signal_add(&output->events.present, &test->present);
++	step_begin(test);
++	wlr_output_schedule_frame(output);
++	wl_event_source_timer_update(test->stall, STALL_MS);
++}
++
++int main(int argc, char *argv[]) {
++	wlr_log_init(WLR_INFO, NULL);
++
++	struct test test = { .frames_per_step = 60, .background = { 0.1, 0.1, 0.1 } };
++	int c;
++	while ((c = getopt(argc, argv, "f:")) != -1) {
++		switch (c) {
++		case 'f':
++			test.frames_per_step = atoi(optarg);
++			break;
++		default:
++			fprintf(stderr, "usage: %s [-f frames-per-step]\n", argv[0]);
++			return EXIT_FAILURE;
++		}
++	}
++	if (test.frames_per_step < FRAMES_IN_FLIGHT + 1) {
++		fprintf(stderr, "At least %d frames a step\n", FRAMES_IN_FLIGHT + 1);
++		return EXIT_FAILURE;
++	}
++
++	test.display = wl_display_create();
++	test.loop = wl_display_get_event_loop(test.display);
++	test.backend = wlr_backend_autocreate(test.loop, NULL);
++	if (test.backend == NULL) {
++		return EXIT_FAILURE;
++	}
++	test.renderer = wlr_renderer_autocreate(test.backend);
++	test.allocator = wlr_allocator_autocreate(test.backend, test.renderer);
++	if (test.renderer == NULL || test.allocator == NULL) {
++		return EXIT_FAILURE;
++	}
++	test.stall = wl_event_loop_add_timer(test.loop, stall_handle_timer, &test);
++	test.power = wl_event_loop_add_timer(test.loop, power_handle_timer, &test);
++
++	wl_list_init(&test.frame_listener.link);
++	wl_list_init(&test.present.link);
++	test.new_output.notify = handle_new_output;
++	wl_signal_add(&test.backend->events.new_output, &test.new_output);
++	if (!wlr_backend_start(test.backend)) {
++		return EXIT_FAILURE;
++	}
++	wl_display_run(test.display);
++
++	int failed = test.failed_steps || test.output == NULL ||
++		test.step < STEPS;
++	tiles_finish(&test);
++	wl_list_remove(&test.frame_listener.link);
++	wl_list_remove(&test.present.link);
++	wl_list_remove(&test.new_output.link);
++	wl_event_source_remove(test.stall);
++	wl_event_source_remove(test.power);
++	wlr_allocator_destroy(test.allocator);
++	wlr_renderer_destroy(test.renderer);
++	wlr_backend_destroy(test.backend);
++	wl_display_destroy(test.display);
++	return failed ? EXIT_FAILURE : EXIT_SUCCESS;
++}
+diff --git a/subprojects/wlroots-0.20.x/examples/meson.build b/subprojects/wlroots-0.20.x/examples/meson.build
+index 28a83cc..d9fb70c 100644
+--- a/subprojects/wlroots-0.20.x/examples/meson.build
++++ b/subprojects/wlroots-0.20.x/examples/meson.build
+@@ -35,6 +35,9 @@ compositors = {
+ 			'xdg-shell',
+ 		],
+ 	},
++	'hwcomposer-layers': {
++		'src': 'hwcomposer-layers.c',
++	},
+ 	'cairo-buffer': {
+ 		'src': 'cairo-buffer.c',
+ 		'dep': cairo,
+-- 
+2.56.1
+
