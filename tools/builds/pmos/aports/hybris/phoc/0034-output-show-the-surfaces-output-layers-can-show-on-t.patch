@@ -1,0 +1,1077 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 17:20:37 +0200
+Subject: [PATCH] output: show the surfaces output layers can show on them
+
+A frame is recorded first: drawn whole into a render pass that keeps
+what it draws, in order, with the surfaces' textures told apart. The
+surfaces nothing drawn over them meets are offered to the output as
+layers, one layer for each surface on each output, kept until the
+surface goes, and the frame is tested with them and its primary buffer.
+The frame then draws everything but the surfaces the layers show, which
+are presented with it as scanned out, and offers the others no more, so
+the commit shows nothing the test did not. A surface in shared memory is
+not offered: wlroots may update its texture from a newer buffer, while
+the surface keeps the first one.
+
+The primary buffers hold the frame without those surfaces, so whenever
+the surfaces the layers show or their places change, every primary
+buffer is drawn whole. A frame copied whole - while screencopy or a
+software cursor locks direct scan-out - and one damage tracking
+highlights show no layers. Every layer is in every frame, hidden when
+it shows nothing, and in a fullscreen view's scan-out too.
+
+Layers keep what they show through a commit that does not name them,
+so one that turns the output off, lights it up or changes its mode -
+from the power manager, the output configuration or the backend - hides
+them: the output shows no frame drawn under them then, but nothing or
+the new, empty primary buffer wlroots gives it. A frame whose layers
+are lost is drawn whole again, as output-layers-loss tells, which hears
+of every frame committed and every such commit, and the layers an
+output gives up on go once the state naming them is done.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/meson.build     |   2 +
+ src/output-layers.c | 618 ++++++++++++++++++++++++++++++++++++++++++++
+ src/output-layers.h |  43 +++
+ src/output.c        | 127 ++++++++-
+ src/render.c        |  10 +-
+ src/render.h        |   2 +
+ 6 files changed, 788 insertions(+), 14 deletions(-)
+ create mode 100644 src/output-layers.c
+ create mode 100644 src/output-layers.h
+
+diff --git a/src/meson.build b/src/meson.build
+index ced8a14..90ccc8a 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -85,6 +85,8 @@ sources = files(
+   'output-layers-loss.h',
+   'output-layers-pick.c',
+   'output-layers-pick.h',
++  'output-layers.c',
++  'output-layers.h',
+   'output-shield.c',
+   'output-shield.h',
+   'output.c',
+diff --git a/src/output-layers.c b/src/output-layers.c
+new file mode 100644
+index 0000000..de3d79a
+--- /dev/null
++++ b/src/output-layers.c
+@@ -0,0 +1,618 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#define G_LOG_DOMAIN "phoc-output-layers"
++
++#include "phoc-config.h"
++
++#include "output.h"
++#include "output-layers.h"
++#include "output-layers-loss.h"
++#include "output-layers-pick.h"
++
++#include <wlr/render/interface.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_output_layer.h>
++#include <wlr/types/wlr_presentation_time.h>
++#include <wlr/util/box.h>
++
++/**
++ * PhocOutputLayers:
++ *
++ * The output layers of an output, one for each surface they ever showed
++ * there, and how they show a frame.
++ *
++ * A frame is first recorded: drawn into a render pass that keeps what it
++ * draws, in order, instead of drawing it. Of that, the surfaces nothing drawn
++ * over them meets are offered to the output as layers, and once the output
++ * tells which it shows, the frame is drawn without those. What the frame
++ * still draws lands in the primary buffer, under every layer.
++ *
++ * The primary buffers then hold the frame without the surfaces layers show,
++ * so whenever those surfaces or their places change, every primary buffer is
++ * drawn anew.
++ */
++struct _PhocOutputLayers {
++  PhocOutput             *output;
++
++  struct wlr_render_pass  record_pass;
++  gboolean                recording;
++  struct wlr_surface     *marked;
++  GArray                 *ops;      /* (element-type PhocOutputLayersOp) */
++  GArray                 *picked;   /* (element-type guint) */
++
++  GHashTable             *entries;  /* struct wlr_surface * → PhocOutputLayersEntry * */
++  GArray                 *states;   /* (element-type struct wlr_output_layer_state) */
++
++  PhocOutputLayersLoss    loss;
++};
++
++typedef struct {
++  PhocOutputLayers        *layers;
++  struct wlr_surface      *surface;
++  struct wlr_output_layer *layer;
++  struct wl_listener       surface_destroy;
++
++  /* The frame being drawn */
++  gboolean                 offered;
++  gboolean                 shows;
++  struct wlr_box           dst;
++
++  /* How the primary buffers were drawn last */
++  gboolean                 drawn_shows;
++  struct wlr_box           drawn_dst;
++} PhocOutputLayersEntry;
++
++
++static pixman_box32_t
++box_to_box32 (const struct wlr_box *box)
++{
++  return (pixman_box32_t) {
++    .x1 = box->x,
++    .y1 = box->y,
++    .x2 = box->x + box->width,
++    .y2 = box->y + box->height,
++  };
++}
++
++/* What of the box a drawing with the clip covers */
++static pixman_box32_t
++covered (const struct wlr_box *box, const pixman_region32_t *clip)
++{
++  pixman_region32_t region;
++  pixman_box32_t extents;
++
++  pixman_region32_init_rect (&region, box->x, box->y, box->width, box->height);
++  if (clip)
++    pixman_region32_intersect (&region, &region, clip);
++
++  extents = *pixman_region32_extents (&region);
++  pixman_region32_fini (&region);
++
++  return extents;
++}
++
++
++static gboolean
++clip_keeps (const pixman_region32_t *clip, const struct wlr_box *box)
++{
++  pixman_box32_t box32 = box_to_box32 (box);
++
++  return !clip || pixman_region32_contains_rectangle ((pixman_region32_t *) clip, &box32) ==
++    PIXMAN_REGION_IN;
++}
++
++
++/*
++ * Whether a layer could show the surface's buffer for its texture: wlroots
++ * may update the texture of a buffer in shared memory from a newer buffer,
++ * while the surface keeps the first one.
++ */
++static gboolean
++buffer_is_texture (struct wlr_surface *surface)
++{
++  struct wlr_shm_attributes shm;
++
++  return surface && surface->buffer && !wlr_buffer_get_shm (&surface->buffer->base, &shm);
++}
++
++
++static void
++record_texture (struct wlr_render_pass *pass, const struct wlr_render_texture_options *options)
++{
++  PhocOutputLayers *self = wl_container_of (pass, self, record_pass);
++  float alpha = wlr_render_texture_options_get_alpha (options);
++  PhocOutputLayersOp op = { .surface = buffer_is_texture (self->marked) ? self->marked : NULL };
++
++  wlr_render_texture_options_get_src_box (options, &op.src);
++  wlr_render_texture_options_get_dst_box (options, &op.dst);
++
++  if (alpha > 0)
++    op.visible = covered (&op.dst, options->clip);
++
++  op.as_is = alpha == 1 &&
++    options->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
++    options->blend_mode == WLR_RENDER_BLEND_MODE_PREMULTIPLIED &&
++    clip_keeps (options->clip, &op.dst);
++
++  g_array_append_val (self->ops, op);
++}
++
++
++static void
++record_rect (struct wlr_render_pass *pass, const struct wlr_render_rect_options *options)
++{
++  PhocOutputLayers *self = wl_container_of (pass, self, record_pass);
++  const struct wlr_render_color *color = &options->color;
++  struct wlr_output *wlr_output = self->output->wlr_output;
++  PhocOutputLayersOp op = { 0 };
++  struct wlr_box box = options->box;
++
++  /* Blending nothing in changes no pixel */
++  if (options->blend_mode == WLR_RENDER_BLEND_MODE_PREMULTIPLIED &&
++      color->r == 0 && color->g == 0 && color->b == 0 && color->a == 0)
++    return;
++
++  if (wlr_box_empty (&box))
++    box = (struct wlr_box) { .width = wlr_output->width, .height = wlr_output->height };
++
++  op.dst = box;
++  op.visible = covered (&box, options->clip);
++  g_array_append_val (self->ops, op);
++}
++
++
++static bool
++record_submit (struct wlr_render_pass *pass)
++{
++  return true;
++}
++
++
++static const struct wlr_render_pass_impl record_impl = {
++  .submit = record_submit,
++  .add_texture = record_texture,
++  .add_rect = record_rect,
++};
++
++
++static void
++entry_free (PhocOutputLayersEntry *entry)
++{
++  wl_list_remove (&entry->surface_destroy.link);
++  wlr_output_layer_destroy (entry->layer);
++  g_free (entry);
++}
++
++
++/*
++ * The layer goes with its surface: the primary buffers hold what is under
++ * the surface, as they were drawn without it if the layer showed it.
++ */
++static void
++on_surface_destroy (struct wl_listener *listener, void *data)
++{
++  PhocOutputLayersEntry *entry = wl_container_of (listener, entry, surface_destroy);
++  PhocOutputLayers *self = entry->layers;
++
++  g_hash_table_remove (self->entries, entry->surface);
++  wlr_output_schedule_frame (self->output->wlr_output);
++}
++
++
++static PhocOutputLayersEntry *
++entry_get (PhocOutputLayers *self, struct wlr_surface *surface)
++{
++  PhocOutputLayersEntry *entry = g_hash_table_lookup (self->entries, surface);
++  struct wlr_output_layer *layer;
++
++  if (entry)
++    return entry;
++
++  layer = wlr_output_layer_create (self->output->wlr_output);
++  if (!layer)
++    return NULL;
++
++  entry = g_new0 (PhocOutputLayersEntry, 1);
++  entry->layers = self;
++  entry->surface = surface;
++  entry->layer = layer;
++  layer->data = entry;
++
++  entry->surface_destroy.notify = on_surface_destroy;
++  wl_signal_add (&surface->events.destroy, &entry->surface_destroy);
++
++  g_hash_table_insert (self->entries, surface, entry);
++
++  return entry;
++}
++
++
++PhocOutputLayers *
++phoc_output_layers_new (PhocOutput *output)
++{
++  PhocOutputLayers *self = g_new0 (PhocOutputLayers, 1);
++
++  self->output = output;
++  wlr_render_pass_init (&self->record_pass, &record_impl);
++  self->ops = g_array_new (FALSE, FALSE, sizeof (PhocOutputLayersOp));
++  self->picked = g_array_new (FALSE, FALSE, sizeof (guint));
++  self->entries = g_hash_table_new_full (NULL, NULL, NULL, (GDestroyNotify) entry_free);
++  self->states = g_array_new (FALSE, FALSE, sizeof (struct wlr_output_layer_state));
++  phoc_output_layers_loss_init (&self->loss);
++
++  return self;
++}
++
++/**
++ * phoc_output_layers_free:
++ * @self: The output layers
++ *
++ * Destroys the layers, while their output is there still.
++ */
++void
++phoc_output_layers_free (PhocOutputLayers *self)
++{
++  g_hash_table_destroy (self->entries);
++  g_array_free (self->states, TRUE);
++  g_array_free (self->picked, TRUE);
++  g_array_free (self->ops, TRUE);
++  g_free (self);
++}
++
++/**
++ * phoc_output_layers_record:
++ * @self: The output layers
++ *
++ * Starts recording a frame. Draw it whole into the returned pass, with the
++ * render context's layers set, and offer the layers then.
++ *
++ * Returns: (transfer none): The pass that records it
++ */
++struct wlr_render_pass *
++phoc_output_layers_record (PhocOutputLayers *self)
++{
++  g_array_set_size (self->ops, 0);
++  self->marked = NULL;
++  self->recording = TRUE;
++
++  return &self->record_pass;
++}
++
++/**
++ * phoc_output_layers_recording:
++ * @self: (nullable): The output layers
++ *
++ * Returns: Whether a frame is being recorded, and not drawn
++ */
++gboolean
++phoc_output_layers_recording (PhocOutputLayers *self)
++{
++  return self && self->recording;
++}
++
++/**
++ * phoc_output_layers_mark:
++ * @self: (nullable): The output layers
++ * @surface: (nullable): The surface whose texture is drawn next, %NULL once
++ *   it is drawn
++ *
++ * Tells the surfaces' textures from the rest of a frame recorded.
++ */
++void
++phoc_output_layers_mark (PhocOutputLayers *self, struct wlr_surface *surface)
++{
++  if (phoc_output_layers_recording (self))
++    self->marked = surface;
++}
++
++
++static void
++states_reset (PhocOutputLayers *self)
++{
++  GHashTableIter iter;
++  PhocOutputLayersEntry *entry;
++
++  g_array_set_size (self->states, 0);
++
++  /* The layers given up on go once the state naming them last is done */
++  if (phoc_output_layers_loss_given_up (&self->loss))
++    g_hash_table_remove_all (self->entries);
++
++  g_hash_table_iter_init (&iter, self->entries);
++  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &entry)) {
++    entry->offered = FALSE;
++    entry->shows = FALSE;
++  }
++}
++
++
++static void
++states_offer (PhocOutputLayers *self, PhocOutputLayersEntry *entry, const PhocOutputLayersOp *op)
++{
++  struct wlr_output_layer_state state = {
++    .layer = entry->layer,
++    .buffer = &entry->surface->buffer->base,
++    .src_box = op->src,
++    .dst_box = op->dst,
++  };
++
++  entry->offered = TRUE;
++  entry->dst = op->dst;
++  g_array_append_val (self->states, state);
++}
++
++/* Every layer is in every state: the ones not offered show nothing */
++static void
++states_set (PhocOutputLayers *self, struct wlr_output_state *state)
++{
++  GHashTableIter iter;
++  PhocOutputLayersEntry *entry;
++
++  g_hash_table_iter_init (&iter, self->entries);
++  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &entry)) {
++    struct wlr_output_layer_state hidden = { .layer = entry->layer };
++
++    if (!entry->offered)
++      g_array_append_val (self->states, hidden);
++  }
++
++  if (self->states->len) {
++    wlr_output_state_set_layers (state,
++                                 &g_array_index (self->states, struct wlr_output_layer_state, 0),
++                                 self->states->len);
++  }
++}
++
++static void
++hide (PhocOutputLayers *self, struct wlr_output_state *state)
++{
++  self->recording = FALSE;
++
++  states_reset (self);
++  states_set (self, state);
++}
++
++/**
++ * phoc_output_layers_hide:
++ * @self: The output layers
++ * @state: The output state of the frame
++ *
++ * Shows a frame without layers.
++ */
++void
++phoc_output_layers_hide (PhocOutputLayers *self, struct wlr_output_state *state)
++{
++  hide (self, state);
++}
++
++/*
++ * Whether the state turns the output off, lights it up or changes its mode,
++ * telling a mode changed the way wlroots does
++ */
++static gboolean
++state_modesets (struct wlr_output *wlr_output, const struct wlr_output_state *state)
++{
++  if ((state->committed & WLR_OUTPUT_STATE_ENABLED) && state->enabled != wlr_output->enabled)
++    return TRUE;
++
++  if (!(state->committed & WLR_OUTPUT_STATE_MODE))
++    return FALSE;
++
++  if (state->mode_type == WLR_OUTPUT_STATE_MODE_FIXED)
++    return state->mode != wlr_output->current_mode;
++
++  return state->custom_mode.width != wlr_output->width ||
++    state->custom_mode.height != wlr_output->height ||
++    state->custom_mode.refresh != wlr_output->refresh;
++}
++
++/**
++ * phoc_output_layers_modeset:
++ * @self: The output layers
++ * @state: An output state, besides frames
++ *
++ * Takes the layers off in a state that turns the output off, lights it up
++ * or changes its mode. Layers keep what they show through a state that does
++ * not name them, while the output then shows no frame drawn under them:
++ * nothing while it is off, and a new, empty primary buffer wlroots gives the
++ * state where it lights the output up or changes its mode.
++ */
++void
++phoc_output_layers_modeset (PhocOutputLayers *self, struct wlr_output_state *state)
++{
++  if (state_modesets (self->output->wlr_output, state))
++    hide (self, state);
++}
++
++/**
++ * phoc_output_layers_offer:
++ * @self: The output layers
++ * @state: The output state of the frame recorded
++ *
++ * Offers the output the surfaces of the frame recorded its layers could show.
++ * The state is to be tested then, and the test told.
++ *
++ * Returns: Whether any surface is offered
++ */
++gboolean
++phoc_output_layers_offer (PhocOutputLayers *self, struct wlr_output_state *state)
++{
++  g_assert (self->recording);
++  self->recording = FALSE;
++
++  if (!phoc_output_layers_loss_offers (&self->loss)) {
++    hide (self, state);
++    return FALSE;
++  }
++
++  phoc_output_layers_pick (&g_array_index (self->ops, PhocOutputLayersOp, 0), self->ops->len,
++                           self->picked);
++
++  states_reset (self);
++  for (guint i = 0; i < self->picked->len; i++) {
++    const PhocOutputLayersOp *op = &g_array_index (self->ops, PhocOutputLayersOp,
++                                                   g_array_index (self->picked, guint, i));
++    PhocOutputLayersEntry *entry = entry_get (self, op->surface);
++
++    /* What is under a surface not offered meets it */
++    if (!entry) {
++      g_warning ("Creating an output layer failed");
++      hide (self, state);
++      return FALSE;
++    }
++
++    states_offer (self, entry, op);
++  }
++  states_set (self, state);
++
++  return self->picked->len > 0;
++}
++
++/**
++ * phoc_output_layers_tested:
++ * @self: The output layers
++ * @state: The output state offered
++ * @passed: Whether the output's test passed
++ *
++ * Takes the surfaces the output's layers show from the test, with a failed
++ * test none, and has them presented with the frame as shown on the output
++ * itself. The frame draws the others, so the state offers them no more: the
++ * commit is not to show what the test did not.
++ */
++void
++phoc_output_layers_tested (PhocOutputLayers *self, struct wlr_output_state *state, gboolean passed)
++{
++  if (!passed) {
++    hide (self, state);
++    return;
++  }
++
++  for (guint i = 0; i < self->states->len; i++) {
++    struct wlr_output_layer_state *layer_state =
++      &g_array_index (self->states, struct wlr_output_layer_state, i);
++    PhocOutputLayersEntry *entry = layer_state->layer->data;
++
++    entry->shows = layer_state->buffer && layer_state->accepted;
++    if (entry->shows)
++      wlr_presentation_surface_scanned_out_on_output (entry->surface, self->output->wlr_output);
++    else
++      *layer_state = (struct wlr_output_layer_state) { .layer = entry->layer };
++  }
++}
++
++/**
++ * phoc_output_layers_shows:
++ * @self: (nullable): The output layers
++ * @surface: A surface
++ *
++ * Returns: Whether a layer shows the surface in the frame drawn, which then
++ *   does not draw it
++ */
++gboolean
++phoc_output_layers_shows (PhocOutputLayers *self, struct wlr_surface *surface)
++{
++  PhocOutputLayersEntry *entry;
++
++  if (!self || self->recording)
++    return FALSE;
++
++  entry = g_hash_table_lookup (self->entries, surface);
++  return entry && entry->shows;
++}
++
++/**
++ * phoc_output_layers_moved:
++ * @self: The output layers
++ *
++ * Returns: Whether the surfaces layers show in the frame drawn, or their
++ *   places, differ from the ones the primary buffers were drawn without
++ *   last: then every primary buffer is to be drawn whole.
++ */
++gboolean
++phoc_output_layers_moved (PhocOutputLayers *self)
++{
++  GHashTableIter iter;
++  PhocOutputLayersEntry *entry;
++
++  g_hash_table_iter_init (&iter, self->entries);
++  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &entry)) {
++    if (entry->shows != entry->drawn_shows)
++      return TRUE;
++
++    if (entry->shows && !wlr_box_equal (&entry->dst, &entry->drawn_dst))
++      return TRUE;
++  }
++
++  return FALSE;
++}
++
++/**
++ * phoc_output_layers_drawn:
++ * @self: The output layers
++ *
++ * Tells a primary buffer was drawn, without the surfaces the layers show.
++ */
++void
++phoc_output_layers_drawn (PhocOutputLayers *self)
++{
++  GHashTableIter iter;
++  PhocOutputLayersEntry *entry;
++
++  g_hash_table_iter_init (&iter, self->entries);
++  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &entry)) {
++    entry->drawn_shows = entry->shows;
++    entry->drawn_dst = entry->dst;
++  }
++}
++
++/**
++ * phoc_output_layers_committed:
++ * @self: The output layers
++ * @state: The output state of the frame
++ * @committed: Whether the output committed it
++ *
++ * Tells how the frame went. A frame its layers lost is drawn whole again,
++ * and the layers go after an output that keeps failing frames with them:
++ * see phoc_output_layers_loss_went().
++ *
++ * Returns: Whether the output shows something else than the frame, and is to
++ *   be drawn whole
++ */
++gboolean
++phoc_output_layers_committed (PhocOutputLayers              *self,
++                              const struct wlr_output_state *state,
++                              gboolean                       committed)
++{
++  const char *name = self->output->wlr_output->name;
++  PhocOutputLayersFrame frame = {
++    .committed = committed,
++    .named = !!(state->committed & WLR_OUTPUT_STATE_LAYERS),
++  };
++
++  for (size_t i = 0; frame.named && i < state->layers_len; i++) {
++    const struct wlr_output_layer_state *layer_state = &state->layers[i];
++    PhocOutputLayersEntry *entry = layer_state->layer->data;
++
++    if (!layer_state->buffer)
++      continue;
++
++    frame.offered = TRUE;
++    frame.shown |= layer_state->accepted;
++    frame.differs |= layer_state->accepted != entry->shows;
++  }
++
++  switch (phoc_output_layers_loss_went (&self->loss, &frame)) {
++  case PHOC_OUTPUT_LAYERS_LOSS_NONE:
++    return FALSE;
++  case PHOC_OUTPUT_LAYERS_LOSS_REDRAW:
++    g_debug ("Output %s lost a frame with layers", name);
++    return TRUE;
++  case PHOC_OUTPUT_LAYERS_LOSS_GIVE_UP:
++    g_warning ("Output %s keeps failing frames with layers, going on without them", name);
++    return TRUE;
++  default:
++    g_assert_not_reached ();
++  }
++}
+diff --git a/src/output-layers.h b/src/output-layers.h
+new file mode 100644
+index 0000000..a4de7f6
+--- /dev/null
++++ b/src/output-layers.h
+@@ -0,0 +1,43 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#pragma once
++
++#include <glib.h>
++#include <wlr/render/pass.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_output.h>
++
++G_BEGIN_DECLS
++
++typedef struct _PhocOutput PhocOutput;
++typedef struct _PhocOutputLayers PhocOutputLayers;
++
++PhocOutputLayers       *phoc_output_layers_new       (PhocOutput *output);
++void                    phoc_output_layers_free      (PhocOutputLayers *self);
++
++struct wlr_render_pass *phoc_output_layers_record    (PhocOutputLayers *self);
++gboolean                phoc_output_layers_recording (PhocOutputLayers *self);
++void                    phoc_output_layers_mark      (PhocOutputLayers   *self,
++                                                      struct wlr_surface *surface);
++
++gboolean                phoc_output_layers_offer     (PhocOutputLayers        *self,
++                                                      struct wlr_output_state *state);
++void                    phoc_output_layers_hide      (PhocOutputLayers        *self,
++                                                      struct wlr_output_state *state);
++void                    phoc_output_layers_modeset   (PhocOutputLayers        *self,
++                                                      struct wlr_output_state *state);
++void                    phoc_output_layers_tested    (PhocOutputLayers        *self,
++                                                      struct wlr_output_state *state,
++                                                      gboolean                 passed);
++
++gboolean                phoc_output_layers_shows     (PhocOutputLayers   *self,
++                                                      struct wlr_surface *surface);
++gboolean                phoc_output_layers_moved     (PhocOutputLayers *self);
++void                    phoc_output_layers_drawn     (PhocOutputLayers *self);
++gboolean                phoc_output_layers_committed (PhocOutputLayers              *self,
++                                                      const struct wlr_output_state *state,
++                                                      gboolean                       committed);
++
++G_END_DECLS
+diff --git a/src/output.c b/src/output.c
+index 172e22a..96427ca 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -11,6 +11,7 @@
+ #include "layer-shell.h"
+ #include "layout-transaction.h"
+ #include "output-cutouts.h"
++#include "output-layers.h"
+ #include "output-shield.h"
+ #include "output.h"
+ #include "render-private.h"
+@@ -80,6 +81,7 @@ typedef struct _PhocOutputPrivate {
+   GSList  *debug_damage;    /* (element-type: PhocDebugDamageRegion) */
+ 
+   struct wlr_damage_ring damage_ring;
++  PhocOutputLayers      *layers;
+ } PhocOutputPrivate;
+ 
+ static void phoc_output_initable_iface_init (GInitableIface *iface);
+@@ -356,6 +358,8 @@ phoc_output_handle_destroy (struct wl_listener *listener, void *data)
+   wl_list_remove (&self->commit.link);
+   wl_list_remove (&self->output_destroy.link);
+ 
++  g_clear_pointer (&priv->layers, phoc_output_layers_free);
++
+   /* This will trigger dispose */
+   g_signal_emit (self, signals[OUTPUT_DESTROY], 0);
+ }
+@@ -504,13 +508,19 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   if (!wlr_output_is_direct_scanout_allowed (wlr_output))
+     return false;
+ 
++  /* The view shows alone */
++  phoc_output_layers_hide (priv->layers, pending);
+   wlr_output_state_set_buffer (pending, &wlr_surface->buffer->base);
+   if (!wlr_output_test_state (wlr_output, pending))
+     return false;
+ 
+   wlr_presentation_surface_scanned_out_on_output (wlr_surface, wlr_output);
+ 
+-  return wlr_output_commit_state (wlr_output, pending);
++  if (!wlr_output_commit_state (wlr_output, pending))
++    return false;
++
++  phoc_output_layers_committed (priv->layers, pending, TRUE);
++  return true;
+ }
+ 
+ 
+@@ -578,13 +588,75 @@ render_cutouts (PhocOutput *self, PhocRenderContext *ctx)
+ }
+ 
+ 
++static void
++render_frame (PhocOutput *self, PhocRenderContext *ctx)
++{
++  PhocServer *server = phoc_server_get_default ();
++
++  phoc_renderer_render_output (phoc_server_get_renderer (server), self, ctx);
++  render_cutouts (self, ctx);
++}
++
++/*
++ * Layers show surfaces of a frame unless the frame is to be had whole, as
++ * when copied, or drawing it changes what it draws, as damage tracking's
++ * highlights do.
++ */
++static bool
++layers_allowed (PhocOutput *self)
++{
++  PhocServer *server = phoc_server_get_default ();
++
++  if (!wlr_output_is_direct_scanout_allowed (self->wlr_output))
++    return false;
++
++  return !phoc_server_check_debug_flags (server, PHOC_SERVER_DEBUG_FLAG_DAMAGE_TRACKING);
++}
++
++/*
++ * Offers the output the surfaces of the frame its layers could show, from
++ * the frame recorded whole, and tests the frame with them.
++ */
++static void
++offer_layers (PhocOutput *self, struct wlr_output_state *pending)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++  struct wlr_output *wlr_output = self->wlr_output;
++  PhocRenderContext record_context;
++  pixman_region32_t whole;
++  bool passed;
++
++  if (!layers_allowed (self)) {
++    phoc_output_layers_hide (priv->layers, pending);
++    return;
++  }
++
++  pixman_region32_init_rect (&whole, 0, 0, wlr_output->width, wlr_output->height);
++  record_context = (PhocRenderContext){
++    .output = self,
++    .damage = &whole,
++    .alpha = 1.0,
++    .render_pass = phoc_output_layers_record (priv->layers),
++    .layers = priv->layers,
++  };
++  render_frame (self, &record_context);
++  pixman_region32_fini (&whole);
++
++  if (!phoc_output_layers_offer (priv->layers, pending))
++    return;
++
++  passed = wlr_output_test_state (wlr_output, pending);
++  phoc_output_layers_tested (priv->layers, pending, passed);
++}
++
++
+ PHOC_TRACE_NO_INLINE static void
+ phoc_output_draw (PhocOutput *self)
+ {
+   PhocServer *server = phoc_server_get_default ();
+   PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
+   struct wlr_output *wlr_output = self->wlr_output;
+-  bool needs_frame, scanned_out = false;
++  bool needs_frame, scanned_out = false, committed;
+   pixman_region32_t buffer_damage;
+   PhocRenderContext render_context;
+   struct wlr_buffer *buffer;
+@@ -621,10 +693,20 @@ phoc_output_draw (PhocOutput *self)
+   if (!buffer)
+     goto out;
+ 
++  /* The frame holds the buffer from here on */
++  wlr_output_state_set_buffer (&pending, buffer);
++  wlr_buffer_unlock (buffer);
++
++  offer_layers (self, &pending);
++
+   render_pass = wlr_renderer_begin_buffer_pass (wlr_output->renderer, buffer, NULL);
+-  if (!render_pass) {
+-    wlr_buffer_unlock (buffer);
++  if (!render_pass)
+     goto out;
++
++  /* The primary buffers hold the frame without the surfaces layers show */
++  if (phoc_output_layers_moved (priv->layers)) {
++    wlr_damage_ring_add_whole (&priv->damage_ring);
++    wlr_output_state_set_damage (&pending, &priv->damage_ring.current);
+   }
+ 
+   pixman_region32_init (&buffer_damage);
+@@ -635,24 +717,22 @@ phoc_output_draw (PhocOutput *self)
+     .damage = &buffer_damage,
+     .alpha = 1.0,
+     .render_pass = render_pass,
++    .layers = priv->layers,
+   };
+-  phoc_renderer_render_output (phoc_server_get_renderer (server), self, &render_context);
+-  render_cutouts (self, &render_context);
++  render_frame (self, &render_context);
++  phoc_output_layers_drawn (priv->layers);
+ 
+   pixman_region32_fini (&buffer_damage);
+ 
+   if (!wlr_render_pass_submit (render_pass)) {
+     /* Rerender in case of failure */
+     wlr_damage_ring_add_whole (&priv->damage_ring);
+-    wlr_buffer_unlock (buffer);
+     goto out;
+   }
+ 
+-  wlr_output_state_set_buffer (&pending, buffer);
+-  wlr_buffer_unlock (buffer);
+-
+-  if (!wlr_output_commit_state (wlr_output, &pending))
+-    goto out;
++  committed = wlr_output_commit_state (wlr_output, &pending);
++  if (phoc_output_layers_committed (priv->layers, &pending, committed))
++    phoc_output_damage_whole (self);
+ 
+  out:
+   wlr_output_state_finish (&pending);
+@@ -742,6 +822,11 @@ phoc_output_handle_commit (struct wl_listener *listener, void *data)
+   PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
+   struct wlr_output_event_commit *event = data;
+ 
++  /* What turned the output off, lit it up or changed its mode took the
++   * layers off, as only a change of those is committed */
++  if (event->state->committed & (WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE))
++    phoc_output_layers_committed (priv->layers, event->state, TRUE);
++
+   if (event->state->committed & (WLR_OUTPUT_STATE_MODE |
+                                  WLR_OUTPUT_STATE_SCALE |
+                                  WLR_OUTPUT_STATE_TRANSFORM)) {
+@@ -782,8 +867,14 @@ handle_request_state (struct wl_listener *listener, void *data)
+   PhocOutputPrivate *priv = wl_container_of (listener, priv, request_state);
+   PhocOutput *self = PHOC_OUTPUT_SELF (priv);
+   const struct wlr_output_event_request_state *event = data;
++  struct wlr_output_state pending;
+ 
+-  wlr_output_commit_state (self->wlr_output, event->state);
++  wlr_output_state_init (&pending);
++  if (wlr_output_state_copy (&pending, event->state)) {
++    phoc_output_layers_modeset (priv->layers, &pending);
++    wlr_output_commit_state (self->wlr_output, &pending);
++  }
++  wlr_output_state_finish (&pending);
+ }
+ 
+ 
+@@ -1061,6 +1152,7 @@ phoc_output_initable_init (GInitable    *initable,
+   }
+ 
+   wlr_damage_ring_init (&priv->damage_ring);
++  priv->layers = phoc_output_layers_new (self);
+   phoc_output_damage_whole (self);
+ 
+   self->output_destroy.notify = phoc_output_handle_destroy;
+@@ -1152,6 +1244,7 @@ phoc_output_finalize (GObject *object)
+   update_output_manager_config (desktop);
+ 
+   wlr_damage_ring_finish (&priv->damage_ring);
++  g_clear_pointer (&priv->layers, phoc_output_layers_free);
+ 
+   /* Remove all frame callbacks, this will also free associated user data */
+   g_clear_slist (&priv->frame_callbacks,
+@@ -2013,6 +2106,8 @@ output_manager_apply_config (PhocDesktop                        *desktop,
+   /* First disable outputs we need to disable */
+   wl_list_for_each (config_head, &wlr_config_v1->heads, link) {
+     struct wlr_output *wlr_output = config_head->state.output;
++    PhocOutput *output = PHOC_OUTPUT (wlr_output->data);
++    PhocOutputPrivate *priv = phoc_output_get_instance_private (output);
+     struct wlr_output_state pending;
+ 
+     wlr_output_state_init (&pending);
+@@ -2023,6 +2118,7 @@ output_manager_apply_config (PhocDesktop                        *desktop,
+       continue;
+ 
+     wlr_output_state_set_enabled (&pending, false);
++    phoc_output_layers_modeset (priv->layers, &pending);
+     if (test_only) {
+       ok &= wlr_output_test_state (wlr_output, &pending);
+     } else {
+@@ -2036,6 +2132,7 @@ output_manager_apply_config (PhocDesktop                        *desktop,
+   wl_list_for_each (config_head, &wlr_config_v1->heads, link) {
+     struct wlr_output *wlr_output = config_head->state.output;
+     PhocOutput *output = PHOC_OUTPUT (wlr_output->data);
++    PhocOutputPrivate *priv = phoc_output_get_instance_private (output);
+     struct wlr_output_state pending;
+     g_autoptr (PhocOutputConfig) oc = NULL;
+ 
+@@ -2044,6 +2141,7 @@ output_manager_apply_config (PhocDesktop                        *desktop,
+ 
+     oc = phoc_output_config_head_to_output_config (output, config_head);
+     phoc_output_fill_state (output, oc, &pending);
++    phoc_output_layers_modeset (priv->layers, &pending);
+ 
+     if (test_only) {
+       ok &= wlr_output_test_state (wlr_output, &pending);
+@@ -2109,12 +2207,14 @@ phoc_output_handle_output_power_manager_set_mode (struct wl_listener *listener,
+   struct wlr_output_power_v1_set_mode_event *event = data;
+   struct wlr_output_state pending;
+   PhocOutput *self;
++  PhocOutputPrivate *priv;
+   bool enable = true;
+   bool current;
+ 
+   g_return_if_fail (event && event->output && event->output->data);
+ 
+   self = event->output->data;
++  priv = phoc_output_get_instance_private (self);
+   g_debug ("Request to set output power mode of %p to %d", self->wlr_output->name, event->mode);
+   switch (event->mode) {
+   case ZWLR_OUTPUT_POWER_V1_MODE_OFF:
+@@ -2134,6 +2234,7 @@ phoc_output_handle_output_power_manager_set_mode (struct wl_listener *listener,
+ 
+   wlr_output_state_init (&pending);
+   wlr_output_state_set_enabled (&pending, enable);
++  phoc_output_layers_modeset (priv->layers, &pending);
+ 
+   if (!wlr_output_commit_state (self->wlr_output, &pending)) {
+     g_warning ("Failed to commit power mode change to %d for %p", enable, self);
+diff --git a/src/render.c b/src/render.c
+index 796523e..5760922 100644
+--- a/src/render.c
++++ b/src/render.c
+@@ -18,6 +18,7 @@
+ #include "cursor.h"
+ #include "input.h"
+ #include "layer-surface.h"
++#include "output-layers.h"
+ #include "phosh-thumbnail.h"
+ #include "render-private.h"
+ #include "render.h"
+@@ -253,6 +254,10 @@ render_surface_iterator (PhocOutput         *output,
+   if (!texture)
+     return;
+ 
++  /* An output layer shows it, over what the frame draws */
++  if (phoc_output_layers_shows (ctx->layers, surface))
++    return;
++
+   struct wlr_fbox src_box;
+   wlr_surface_get_buffer_source_box (surface, &src_box);
+ 
+@@ -271,6 +276,7 @@ render_surface_iterator (PhocOutput         *output,
+   if (alpha_modifier_state)
+     alpha *= (float)alpha_modifier_state->multiplier;
+ 
++  phoc_output_layers_mark (ctx->layers, surface);
+   render_texture (output,
+                   texture,
+                   &src_box,
+@@ -279,8 +285,10 @@ render_surface_iterator (PhocOutput         *output,
+                   surface->current.transform,
+                   alpha,
+                   ctx);
++  phoc_output_layers_mark (ctx->layers, NULL);
+ 
+-  wlr_presentation_surface_scanned_out_on_output (surface, wlr_output);
++  if (!phoc_output_layers_recording (ctx->layers))
++    wlr_presentation_surface_scanned_out_on_output (surface, wlr_output);
+ }
+ 
+ 
+diff --git a/src/render.h b/src/render.h
+index 1eae2cf..1eec729 100644
+--- a/src/render.h
++++ b/src/render.h
+@@ -16,6 +16,7 @@ G_BEGIN_DECLS
+ G_DECLARE_FINAL_TYPE (PhocRenderer, phoc_renderer, PHOC, RENDERER, GObject)
+ 
+ typedef struct _PhocOutput PhocOutput;
++typedef struct _PhocOutputLayers PhocOutputLayers;
+ typedef struct _PhocView PhocView;
+ 
+ 
+@@ -25,6 +26,7 @@ typedef struct _PhocRenderContext {
+   float                       alpha;
+   struct wlr_render_pass     *render_pass;
+   enum wlr_scale_filter_mode  tex_filter;
++  PhocOutputLayers           *layers;
+ } PhocRenderContext;
+ 
+ 
+-- 
+2.56.1
+

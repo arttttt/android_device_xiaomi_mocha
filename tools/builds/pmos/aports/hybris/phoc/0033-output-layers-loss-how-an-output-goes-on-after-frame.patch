@@ -1,0 +1,471 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 17:01:06 +0200
+Subject: [PATCH] output-layers-loss: how an output goes on after frames with
+ layers it lost
+
+A frame with output layers is lost when the output shows other surfaces
+on layers than the frame was drawn without, or when the output does not
+commit it: the output then keeps showing the frame before, layers and
+all, and nothing changes until another frame goes through. Taking layers
+off can fail as well, so a failed frame counts when it names layers or
+when layers may still show surfaces of frames before - even when the
+last layer went with its surface, and the frame names none.
+
+A lost frame is drawn whole again. An output that fails a few frames in
+a row goes without layers for good, so that one that refuses every frame
+naming layers is not left on its last frame. A lost frame that offered
+layers is followed by frames without them, twice as many each time, up
+to 256, until a frame with layers goes well.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/meson.build                 |   2 +
+ src/output-layers-loss.c        | 108 ++++++++++++++++
+ src/output-layers-loss.h        |  67 ++++++++++
+ tests/meson.build               |   1 +
+ tests/test-output-layers-loss.c | 218 ++++++++++++++++++++++++++++++++
+ 5 files changed, 396 insertions(+)
+ create mode 100644 src/output-layers-loss.c
+ create mode 100644 src/output-layers-loss.h
+ create mode 100644 tests/test-output-layers-loss.c
+
+diff --git a/src/meson.build b/src/meson.build
+index bf3fdad..ced8a14 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -81,6 +81,8 @@ sources = files(
+   'layout-transaction.h',
+   'output-cutouts.c',
+   'output-cutouts.h',
++  'output-layers-loss.c',
++  'output-layers-loss.h',
+   'output-layers-pick.c',
+   'output-layers-pick.h',
+   'output-shield.c',
+diff --git a/src/output-layers-loss.c b/src/output-layers-loss.c
+new file mode 100644
+index 0000000..7a217ec
+--- /dev/null
++++ b/src/output-layers-loss.c
+@@ -0,0 +1,108 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#define G_LOG_DOMAIN "phoc-output-layers-loss"
++
++#include "output-layers-loss.h"
++
++/* How many frames at most an output goes without layers after a frame
++ * its layers lost */
++#define BACKOFF_MAX 256
++
++/* How many frames in a row an output fails before it goes without layers
++ * for good */
++#define FAILURES_MAX 3
++
++/**
++ * phoc_output_layers_loss_init:
++ * @self: The loss
++ *
++ * Starts an output off with frames offering layers.
++ */
++void
++phoc_output_layers_loss_init (PhocOutputLayersLoss *self)
++{
++  *self = (PhocOutputLayersLoss) { .backoff_next = 1 };
++}
++
++/**
++ * phoc_output_layers_loss_offers:
++ * @self: The loss
++ *
++ * Tells whether a frame may offer layers, and counts the frames going
++ * without them down.
++ *
++ * Returns: Whether the frame may offer layers
++ */
++gboolean
++phoc_output_layers_loss_offers (PhocOutputLayersLoss *self)
++{
++  if (self->given_up)
++    return FALSE;
++
++  if (self->backoff == 0)
++    return TRUE;
++
++  self->backoff--;
++  return FALSE;
++}
++
++/**
++ * phoc_output_layers_loss_given_up:
++ * @self: The loss
++ *
++ * Returns: Whether the output goes without layers for good
++ */
++gboolean
++phoc_output_layers_loss_given_up (PhocOutputLayersLoss *self)
++{
++  return self->given_up;
++}
++
++/**
++ * phoc_output_layers_loss_went:
++ * @self: The loss
++ * @frame: How a frame went
++ *
++ * Tells how a frame went. A frame is lost when the output does not commit
++ * it while it names layers, or while layers may still show surfaces of
++ * frames before - taking those off can fail too - as the output keeps
++ * showing the frame before; and when the output shows other surfaces on
++ * layers than the frame was drawn without. A lost frame is drawn whole
++ * again, though after a few failures in a row the output goes without
++ * layers for good. A lost frame that offered layers is followed by frames
++ * without them, more of them each time, until a frame with layers goes
++ * well.
++ *
++ * Returns: What the frame leaves to do
++ */
++PhocOutputLayersLossAction
++phoc_output_layers_loss_went (PhocOutputLayersLoss *self, const PhocOutputLayersFrame *frame)
++{
++  if (frame->committed) {
++    self->failures = 0;
++    self->on_screen = frame->shown;
++
++    if (!frame->differs) {
++      if (frame->offered)
++        self->backoff_next = 1;
++      return PHOC_OUTPUT_LAYERS_LOSS_NONE;
++    }
++  } else {
++    if (self->given_up || (!frame->named && !self->on_screen))
++      return PHOC_OUTPUT_LAYERS_LOSS_NONE;
++
++    if (++self->failures == FAILURES_MAX) {
++      self->given_up = TRUE;
++      return PHOC_OUTPUT_LAYERS_LOSS_GIVE_UP;
++    }
++  }
++
++  if (frame->offered) {
++    self->backoff = self->backoff_next;
++    self->backoff_next = MIN (self->backoff_next * 2, BACKOFF_MAX);
++  }
++
++  return PHOC_OUTPUT_LAYERS_LOSS_REDRAW;
++}
+diff --git a/src/output-layers-loss.h b/src/output-layers-loss.h
+new file mode 100644
+index 0000000..d2a6927
+--- /dev/null
++++ b/src/output-layers-loss.h
+@@ -0,0 +1,67 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#pragma once
++
++#include <glib.h>
++
++G_BEGIN_DECLS
++
++/**
++ * PhocOutputLayersFrame:
++ * @committed: Whether the output committed the frame
++ * @named: Whether the frame named the output's layers
++ * @offered: Whether it gave any of them a buffer
++ * @shown: Whether the output shows any of those
++ * @differs: Whether the output shows other surfaces on layers than the frame
++ *   was drawn without
++ *
++ * How a frame went, as far as the output's layers go.
++ */
++typedef struct {
++  gboolean committed;
++  gboolean named;
++  gboolean offered;
++  gboolean shown;
++  gboolean differs;
++} PhocOutputLayersFrame;
++
++/**
++ * PhocOutputLayersLossAction:
++ * @PHOC_OUTPUT_LAYERS_LOSS_NONE: The output shows the frame, or failed it
++ *   as it would without layers
++ * @PHOC_OUTPUT_LAYERS_LOSS_REDRAW: The output shows something else than the
++ *   frame: draw it whole again
++ * @PHOC_OUTPUT_LAYERS_LOSS_GIVE_UP: The output keeps failing frames with
++ *   layers: destroy them, and draw it whole again without them
++ *
++ * What a frame that went leaves to do.
++ */
++typedef enum {
++  PHOC_OUTPUT_LAYERS_LOSS_NONE,
++  PHOC_OUTPUT_LAYERS_LOSS_REDRAW,
++  PHOC_OUTPUT_LAYERS_LOSS_GIVE_UP,
++} PhocOutputLayersLossAction;
++
++/**
++ * PhocOutputLayersLoss:
++ *
++ * How an output goes on after frames with layers it lost. Only its own
++ * functions touch it.
++ */
++typedef struct {
++  guint    backoff;
++  guint    backoff_next;
++  guint    failures;
++  gboolean on_screen;
++  gboolean given_up;
++} PhocOutputLayersLoss;
++
++void                       phoc_output_layers_loss_init   (PhocOutputLayersLoss *self);
++gboolean                   phoc_output_layers_loss_offers (PhocOutputLayersLoss *self);
++gboolean                   phoc_output_layers_loss_given_up (PhocOutputLayersLoss *self);
++PhocOutputLayersLossAction phoc_output_layers_loss_went   (PhocOutputLayersLoss        *self,
++                                                           const PhocOutputLayersFrame *frame);
++
++G_END_DECLS
+diff --git a/tests/meson.build b/tests/meson.build
+index 3725b02..2c686e6 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -40,6 +40,7 @@ tests = [
+   'keybindings',
+   'layer-shell',
+   'layer-shell-effects',
++  'output-layers-loss',
+   'output-layers-pick',
+   'outputs-states',
+   'phosh-private',
+diff --git a/tests/test-output-layers-loss.c b/tests/test-output-layers-loss.c
+new file mode 100644
+index 0000000..ffec679
+--- /dev/null
++++ b/tests/test-output-layers-loss.c
+@@ -0,0 +1,218 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#include "output-layers-loss.h"
++
++/* A frame whose layers show surfaces */
++static const PhocOutputLayersFrame shown = {
++  .committed = TRUE, .named = TRUE, .offered = TRUE, .shown = TRUE,
++};
++
++/* A frame that takes the layers off */
++static const PhocOutputLayersFrame hidden = { .committed = TRUE, .named = TRUE };
++
++/* A frame with no layers at all */
++static const PhocOutputLayersFrame bare = { .committed = TRUE };
++
++/* A frame the output shows other surfaces on layers than it was drawn without */
++static const PhocOutputLayersFrame differs = {
++  .committed = TRUE, .named = TRUE, .offered = TRUE, .differs = TRUE,
++};
++
++static PhocOutputLayersFrame
++failed (PhocOutputLayersFrame frame)
++{
++  frame.committed = FALSE;
++  frame.shown = FALSE;
++  frame.differs = FALSE;
++  return frame;
++}
++
++static PhocOutputLayersLossAction
++went (PhocOutputLayersLoss *loss, PhocOutputLayersFrame frame)
++{
++  return phoc_output_layers_loss_went (loss, &frame);
++}
++
++/* How many frames from now go without layers */
++static guint
++frames_without (PhocOutputLayersLoss *loss)
++{
++  guint frames = 0;
++
++  while (!phoc_output_layers_loss_offers (loss)) {
++    frames++;
++    g_assert_cmpuint (frames, <=, 256);
++  }
++  return frames;
++}
++
++
++static void
++test_output_layers_loss_went_well (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++
++  g_assert_true (phoc_output_layers_loss_offers (&loss));
++  g_assert_cmpint (went (&loss, shown), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  g_assert_cmpint (went (&loss, hidden), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  g_assert_true (phoc_output_layers_loss_offers (&loss));
++}
++
++/* A layer's surface gets covered, and the output fails taking it off once */
++static void
++test_output_layers_loss_hiding_fails (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++  went (&loss, shown);
++
++  g_assert_cmpint (went (&loss, failed (hidden)), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++  g_assert_cmpint (went (&loss, hidden), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++
++  /* Nothing is left on layers to take off */
++  g_assert_cmpint (went (&loss, failed (bare)), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  g_assert_true (phoc_output_layers_loss_offers (&loss));
++}
++
++/* The last layer goes with its surface while it shows, so the next frame
++ * names no layers, and the output fails it */
++static void
++test_output_layers_loss_last_layer_gone (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++  went (&loss, shown);
++
++  g_assert_cmpint (went (&loss, failed (bare)), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++  g_assert_cmpint (went (&loss, bare), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  g_assert_cmpint (went (&loss, failed (bare)), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++}
++
++static void
++test_output_layers_loss_failing_without_layers (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++
++  for (guint i = 0; i < 8; i++) {
++    g_assert_cmpint (went (&loss, failed (bare)), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  }
++  g_assert_true (phoc_output_layers_loss_offers (&loss));
++}
++
++/* An output that fails every frame naming layers, even with none offered */
++static void
++test_output_layers_loss_keeps_failing (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++  went (&loss, shown);
++
++  g_assert_cmpint (went (&loss, failed (shown)), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++  g_assert_cmpuint (frames_without (&loss), ==, 1);
++  g_assert_cmpint (went (&loss, failed (hidden)), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++  g_assert_cmpint (went (&loss, failed (hidden)), ==, PHOC_OUTPUT_LAYERS_LOSS_GIVE_UP);
++  g_assert_true (phoc_output_layers_loss_given_up (&loss));
++
++  /* No layers from here on, and failures are the output's own */
++  g_assert_false (phoc_output_layers_loss_offers (&loss));
++  g_assert_cmpint (went (&loss, failed (bare)), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  g_assert_cmpint (went (&loss, bare), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  g_assert_false (phoc_output_layers_loss_offers (&loss));
++}
++
++static void
++test_output_layers_loss_failures_in_a_row (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++
++  for (guint i = 0; i < 8; i++) {
++    g_assert_cmpint (went (&loss, failed (hidden)), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++    g_assert_cmpint (went (&loss, failed (hidden)), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++    g_assert_cmpint (went (&loss, hidden), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  }
++  g_assert_false (phoc_output_layers_loss_given_up (&loss));
++  g_assert_true (phoc_output_layers_loss_offers (&loss));
++}
++
++static void
++test_output_layers_loss_backs_off (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++
++  for (guint expected = 1; expected <= 16; expected *= 2) {
++    g_assert_cmpint (went (&loss, differs), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++    g_assert_cmpuint (frames_without (&loss), ==, expected);
++  }
++
++  /* Frames without layers going well don't count */
++  went (&loss, hidden);
++  g_assert_cmpint (went (&loss, differs), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++  g_assert_cmpuint (frames_without (&loss), ==, 32);
++
++  went (&loss, shown);
++  g_assert_cmpint (went (&loss, differs), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++  g_assert_cmpuint (frames_without (&loss), ==, 1);
++}
++
++static void
++test_output_layers_loss_backoff_most (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++
++  for (guint i = 0; i < 12; i++) {
++    went (&loss, differs);
++    frames_without (&loss);
++  }
++  went (&loss, differs);
++  g_assert_cmpuint (frames_without (&loss), ==, 256);
++}
++
++static void
++test_output_layers_loss_offer_fails (void)
++{
++  PhocOutputLayersLoss loss;
++
++  phoc_output_layers_loss_init (&loss);
++
++  g_assert_cmpint (went (&loss, failed (shown)), ==, PHOC_OUTPUT_LAYERS_LOSS_REDRAW);
++  g_assert_cmpuint (frames_without (&loss), ==, 1);
++  g_assert_cmpint (went (&loss, hidden), ==, PHOC_OUTPUT_LAYERS_LOSS_NONE);
++  g_assert_true (phoc_output_layers_loss_offers (&loss));
++}
++
++
++int
++main (gint argc, gchar *argv[])
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/phoc/output-layers-loss/went-well", test_output_layers_loss_went_well);
++  g_test_add_func ("/phoc/output-layers-loss/hiding-fails", test_output_layers_loss_hiding_fails);
++  g_test_add_func ("/phoc/output-layers-loss/last-layer-gone",
++                   test_output_layers_loss_last_layer_gone);
++  g_test_add_func ("/phoc/output-layers-loss/failing-without-layers",
++                   test_output_layers_loss_failing_without_layers);
++  g_test_add_func ("/phoc/output-layers-loss/keeps-failing", test_output_layers_loss_keeps_failing);
++  g_test_add_func ("/phoc/output-layers-loss/failures-in-a-row",
++                   test_output_layers_loss_failures_in_a_row);
++  g_test_add_func ("/phoc/output-layers-loss/backs-off", test_output_layers_loss_backs_off);
++  g_test_add_func ("/phoc/output-layers-loss/backoff-most", test_output_layers_loss_backoff_most);
++  g_test_add_func ("/phoc/output-layers-loss/offer-fails", test_output_layers_loss_offer_fails);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+

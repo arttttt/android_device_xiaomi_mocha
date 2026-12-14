@@ -57,6 +57,12 @@
 # - 0031: a wlroots example that checks the backend's output layers step by
 #   step, built with the examples and shipped alone in phoc-hwcomposer-tests
 #   as wlr-hwcomposer-layers.
+# - 0032-0034, to phoc itself: phoc offers the output the surfaces of a
+#   frame nothing drawn over them meets as output layers, one for each
+#   surface, and draws the frame without the ones the backend shows; the
+#   primary buffers are drawn whole whenever those change or move. A frame
+#   whose layers are lost is drawn whole again, and an output that keeps
+#   failing frames with layers goes on without them.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -76,7 +82,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=19
+pkgrel=20
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -160,6 +166,9 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0029-backend-hwcomposer-a-layer-s-buffer-with-the-fence-o.patch
 	0030-backend-hwcomposer-output-layers-as-layers-the-compo.patch
 	0031-examples-output-layers-on-a-backend-that-shows-them-.patch
+	0032-output-layers-pick-which-surfaces-of-a-frame-output-.patch
+	0033-output-layers-loss-how-an-output-goes-on-after-frame.patch
+	0034-output-show-the-surfaces-output-layers-can-show-on-t.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -260,5 +269,8 @@ dca8f25fba3d2fdf13304dfc2a7278f2243bf2a586c95bc7d0a8f5767b4bc41d28add1e604a683bf
 da50f37e2d6a909e513e59df418fdd1493ed4cabe02581f2123a9bb0e3fdb036e1af8d15da563bf302a1947edd3d185e07fd908021e9d58a1a0c7304dc1094cc  0029-backend-hwcomposer-a-layer-s-buffer-with-the-fence-o.patch
 01be6f2799dd8e7b0329a15852426166681002bde63e5af57dc1126236b27637fb01143a74fd920b60b05d561b71eea3d3dfb9f6c9188641917147fd47a64eb5  0030-backend-hwcomposer-output-layers-as-layers-the-compo.patch
 560ca3695a38d4ad76c0c328f00b3986ddf8ee14aa0fc965712b13d58fd389465fafb82bf47e446b112d6e93637c211ee612d09b14142e0fe1bdca17dcc8a085  0031-examples-output-layers-on-a-backend-that-shows-them-.patch
+4b8d7ee5d50cf1b0a9855674cf8472f7a216cfe5ecaee205e7416308493d9f42f532bead314bfd8aa5984f38cb11eeb5225acb6a9a6a23159a053debea4120ba  0032-output-layers-pick-which-surfaces-of-a-frame-output-.patch
+a895eab1920c0031521f0db04700ba1b28a909a500df80a9f65a8fc1b45787b240073e52da42733d964c6049bc101cf993f9c5692103076147481d5cfdb73617  0033-output-layers-loss-how-an-output-goes-on-after-frame.patch
+fa593494a3d66b27052efdd0a898d00820f313ac372a6542b2e7b2b21f0aa79e6dc106e1e571e7a2ff7432acbcd88e9142e6e0c77c12e7283a646add2adc7efc  0034-output-show-the-surfaces-output-layers-can-show-on-t.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

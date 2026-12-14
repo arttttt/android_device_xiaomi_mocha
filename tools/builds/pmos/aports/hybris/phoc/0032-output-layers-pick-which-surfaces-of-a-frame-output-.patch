@@ -1,0 +1,366 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 16:17:57 +0200
+Subject: [PATCH] output-layers-pick: which surfaces of a frame output layers
+ could show
+
+Output layers show buffers over the primary buffer, and everything the
+compositor still draws lands in that primary buffer, under every layer.
+So a surface can be shown by a layer only if nothing drawn over it meets
+it - another surface, or anything phoc draws itself: a decoration, a
+rectangle, a cursor, the shield.
+
+Given what a frame draws, in order, pick from the top down: a texture of
+a surface drawn as it is, with no alpha, transform or clip of its own,
+that meets nothing drawn over it, is picked; everything else adds what
+it covers to what is drawn. A surface the frame draws more than once is
+not picked: a layer shows its buffer once. Whether a layer does show a
+surface picked is the backend's to tell.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/meson.build                 |   2 +
+ src/output-layers-pick.c        |  80 +++++++++++++++
+ src/output-layers-pick.h        |  36 +++++++
+ tests/meson.build               |   1 +
+ tests/test-output-layers-pick.c | 173 ++++++++++++++++++++++++++++++++
+ 5 files changed, 292 insertions(+)
+ create mode 100644 src/output-layers-pick.c
+ create mode 100644 src/output-layers-pick.h
+ create mode 100644 tests/test-output-layers-pick.c
+
+diff --git a/src/meson.build b/src/meson.build
+index a6d624f..bf3fdad 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -81,6 +81,8 @@ sources = files(
+   'layout-transaction.h',
+   'output-cutouts.c',
+   'output-cutouts.h',
++  'output-layers-pick.c',
++  'output-layers-pick.h',
+   'output-shield.c',
+   'output-shield.h',
+   'output.c',
+diff --git a/src/output-layers-pick.c b/src/output-layers-pick.c
+new file mode 100644
+index 0000000..7554e1f
+--- /dev/null
++++ b/src/output-layers-pick.c
+@@ -0,0 +1,80 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#define G_LOG_DOMAIN "phoc-output-layers-pick"
++
++#include "output-layers-pick.h"
++
++static gboolean
++box_empty (const pixman_box32_t *box)
++{
++  return box->x1 >= box->x2 || box->y1 >= box->y2;
++}
++
++/**
++ * phoc_output_layers_pick:
++ * @ops: What a frame draws, bottom first
++ * @n_ops: How many
++ * @picked: (element-type guint): Gets the indices into @ops of the textures
++ *   output layers could show, bottom first
++ *
++ * Picks the surfaces output layers could show instead of the frame drawing
++ * them. What the frame still draws lands in the primary buffer, under every
++ * layer, so a surface is picked only if nothing drawn over it meets it: from
++ * the top down, everything not picked adds what it covers to what is drawn,
++ * whether a surface or anything else the frame draws. A surface the frame
++ * draws more than once is not picked: a layer shows its buffer once, and the
++ * frame tells its textures apart by the surface alone.
++ *
++ * Whether a layer does show a picked surface is the backend's to tell, by an
++ * output test, and one it does not show is drawn too: the backend does not
++ * show a layer under it that it meets either.
++ */
++void
++phoc_output_layers_pick (const PhocOutputLayersOp *ops, guint n_ops, GArray *picked)
++{
++  g_autoptr (GHashTable) drawn_times = g_hash_table_new (NULL, NULL);
++  pixman_region32_t drawn;
++
++  g_assert (g_array_get_element_size (picked) == sizeof (guint));
++
++  g_array_set_size (picked, 0);
++  pixman_region32_init (&drawn);
++
++  for (guint i = 0; i < n_ops; i++) {
++    guint times;
++
++    if (!ops[i].surface)
++      continue;
++
++    times = GPOINTER_TO_UINT (g_hash_table_lookup (drawn_times, ops[i].surface));
++    g_hash_table_insert (drawn_times, ops[i].surface, GUINT_TO_POINTER (times + 1));
++  }
++
++  for (guint i = n_ops; i-- > 0;) {
++    const PhocOutputLayersOp *op = &ops[i];
++    pixman_box32_t dst = {
++      .x1 = op->dst.x,
++      .y1 = op->dst.y,
++      .x2 = op->dst.x + op->dst.width,
++      .y2 = op->dst.y + op->dst.height,
++    };
++
++    if (op->surface && op->as_is && !box_empty (&dst) &&
++        GPOINTER_TO_UINT (g_hash_table_lookup (drawn_times, op->surface)) == 1 &&
++        pixman_region32_contains_rectangle (&drawn, &dst) == PIXMAN_REGION_OUT) {
++      g_array_prepend_val (picked, i);
++      continue;
++    }
++
++    if (!box_empty (&op->visible)) {
++      pixman_region32_union_rect (&drawn, &drawn,
++                                  op->visible.x1, op->visible.y1,
++                                  op->visible.x2 - op->visible.x1,
++                                  op->visible.y2 - op->visible.y1);
++    }
++  }
++
++  pixman_region32_fini (&drawn);
++}
+diff --git a/src/output-layers-pick.h b/src/output-layers-pick.h
+new file mode 100644
+index 0000000..a2333cc
+--- /dev/null
++++ b/src/output-layers-pick.h
+@@ -0,0 +1,36 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#pragma once
++
++#include <glib.h>
++#include <pixman.h>
++#include <stdbool.h>
++#include <wlr/util/box.h>
++
++G_BEGIN_DECLS
++
++/**
++ * PhocOutputLayersOp:
++ * @surface: The surface whose texture is drawn, %NULL for anything else
++ * @src: The part of the surface's buffer drawn
++ * @dst: Where it lands on the output's buffer
++ * @visible: What it covers there, as far as its clip lets it, empty if
++ *   it changes no pixel
++ * @as_is: Whether it is drawn as it is - with no alpha but its own, no
++ *   transform and no clip - as an output layer can show it
++ *
++ * One thing a frame draws, in the order it draws them.
++ */
++typedef struct {
++  gpointer        surface;
++  struct wlr_fbox src;
++  struct wlr_box  dst;
++  pixman_box32_t  visible;
++  bool            as_is;
++} PhocOutputLayersOp;
++
++void phoc_output_layers_pick (const PhocOutputLayersOp *ops, guint n_ops, GArray *picked);
++
++G_END_DECLS
+diff --git a/tests/meson.build b/tests/meson.build
+index 639ebcb..3725b02 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -40,6 +40,7 @@ tests = [
+   'keybindings',
+   'layer-shell',
+   'layer-shell-effects',
++  'output-layers-pick',
+   'outputs-states',
+   'phosh-private',
+   'property-easer',
+diff --git a/tests/test-output-layers-pick.c b/tests/test-output-layers-pick.c
+new file mode 100644
+index 0000000..ba276ea
+--- /dev/null
++++ b/tests/test-output-layers-pick.c
+@@ -0,0 +1,173 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++#include "output-layers-pick.h"
++
++/* Surfaces are told apart by their address alone */
++static int surface_a, surface_b, surface_c;
++
++static PhocOutputLayersOp
++texture (gpointer surface, int x, int y, int width, int height)
++{
++  return (PhocOutputLayersOp) {
++    .surface = surface,
++    .src = { .width = width, .height = height },
++    .dst = { .x = x, .y = y, .width = width, .height = height },
++    .visible = { .x1 = x, .y1 = y, .x2 = x + width, .y2 = y + height },
++    .as_is = TRUE,
++  };
++}
++
++/* Something phoc draws itself: a rectangle, a decoration, a cursor */
++static PhocOutputLayersOp
++drawn (int x, int y, int width, int height)
++{
++  PhocOutputLayersOp op = texture (NULL, x, y, width, height);
++
++  op.as_is = FALSE;
++  return op;
++}
++
++static void
++assert_picked (const PhocOutputLayersOp *ops, guint n_ops, const guint *expected, guint n_expected)
++{
++  g_autoptr (GArray) picked = g_array_new (FALSE, FALSE, sizeof (guint));
++
++  phoc_output_layers_pick (ops, n_ops, picked);
++
++  g_assert_cmpmem (picked->data, picked->len * sizeof (guint),
++                   expected, n_expected * sizeof (guint));
++}
++
++
++static void
++test_output_layers_pick_apart (void)
++{
++  /* The background, two windows apart and a panel over neither */
++  PhocOutputLayersOp ops[] = {
++    drawn (0, 0, 1000, 1000),
++    texture (&surface_a, 0, 100, 400, 400),
++    texture (&surface_b, 500, 100, 400, 400),
++    drawn (0, 0, 1000, 50),
++  };
++  guint expected[] = { 1, 2 };
++
++  assert_picked (ops, G_N_ELEMENTS (ops), expected, G_N_ELEMENTS (expected));
++}
++
++
++static void
++test_output_layers_pick_covered (void)
++{
++  /* The panel meets the upper window, which meets the lower one where the
++   * panel is not: both stay drawn */
++  PhocOutputLayersOp ops[] = {
++    texture (&surface_b, 300, 300, 400, 400),
++    texture (&surface_a, 0, 40, 400, 400),
++    drawn (0, 0, 1000, 50),
++  };
++
++  assert_picked (ops, G_N_ELEMENTS (ops), NULL, 0);
++}
++
++
++static void
++test_output_layers_pick_covered_apart (void)
++{
++  /* The panel meets the upper window only, which the lower one does not
++   * meet: the lower one is picked */
++  PhocOutputLayersOp ops[] = {
++    texture (&surface_b, 500, 500, 400, 400),
++    texture (&surface_a, 0, 40, 400, 400),
++    drawn (0, 0, 1000, 50),
++  };
++  guint expected[] = { 0 };
++
++  assert_picked (ops, G_N_ELEMENTS (ops), expected, G_N_ELEMENTS (expected));
++}
++
++
++static void
++test_output_layers_pick_not_as_is (void)
++{
++  /* A window faded out, or clipped, is drawn, and so is one under it */
++  PhocOutputLayersOp ops[] = {
++    texture (&surface_b, 100, 100, 400, 400),
++    texture (&surface_a, 200, 200, 400, 400),
++    texture (&surface_c, 700, 700, 200, 200),
++  };
++  guint expected[] = { 2 };
++
++  ops[1].as_is = FALSE;
++
++  assert_picked (ops, G_N_ELEMENTS (ops), expected, G_N_ELEMENTS (expected));
++}
++
++
++static void
++test_output_layers_pick_twice (void)
++{
++  /* A surface drawn twice is not picked, and both its textures cover what
++   * is under them */
++  PhocOutputLayersOp ops[] = {
++    texture (&surface_b, 100, 100, 100, 100),
++    texture (&surface_c, 700, 0, 100, 100),
++    texture (&surface_a, 0, 0, 400, 400),
++    texture (&surface_a, 600, 600, 400, 400),
++  };
++  guint expected[] = { 1 };
++
++  assert_picked (ops, G_N_ELEMENTS (ops), expected, G_N_ELEMENTS (expected));
++}
++
++
++static void
++test_output_layers_pick_nothing_drawn (void)
++{
++  /* A rectangle that changes no pixel covers nothing, and an empty
++   * texture is not picked */
++  PhocOutputLayersOp ops[] = {
++    texture (&surface_a, 0, 0, 400, 400),
++    drawn (0, 0, 1000, 1000),
++    texture (&surface_b, 500, 500, 0, 0),
++  };
++  guint expected[] = { 0 };
++
++  ops[1].visible = (pixman_box32_t){ 0 };
++
++  assert_picked (ops, G_N_ELEMENTS (ops), expected, G_N_ELEMENTS (expected));
++}
++
++
++static void
++test_output_layers_pick_visible (void)
++{
++  /* A texture clipped to a part of it covers just that part */
++  PhocOutputLayersOp ops[] = {
++    texture (&surface_a, 0, 0, 400, 400),
++    drawn (0, 0, 1000, 1000),
++  };
++  guint expected[] = { 0 };
++
++  ops[1].visible = (pixman_box32_t){ .x1 = 500, .y1 = 500, .x2 = 600, .y2 = 600 };
++
++  assert_picked (ops, G_N_ELEMENTS (ops), expected, G_N_ELEMENTS (expected));
++}
++
++
++int
++main (gint argc, gchar *argv[])
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/phoc/output-layers-pick/apart", test_output_layers_pick_apart);
++  g_test_add_func ("/phoc/output-layers-pick/covered", test_output_layers_pick_covered);
++  g_test_add_func ("/phoc/output-layers-pick/covered-apart", test_output_layers_pick_covered_apart);
++  g_test_add_func ("/phoc/output-layers-pick/not-as-is", test_output_layers_pick_not_as_is);
++  g_test_add_func ("/phoc/output-layers-pick/twice", test_output_layers_pick_twice);
++  g_test_add_func ("/phoc/output-layers-pick/nothing-drawn", test_output_layers_pick_nothing_drawn);
++  g_test_add_func ("/phoc/output-layers-pick/visible", test_output_layers_pick_visible);
++
++  return g_test_run ();
++}
+-- 
+2.56.1
+
