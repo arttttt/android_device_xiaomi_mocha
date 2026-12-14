@@ -13,7 +13,8 @@
  * runs as root from before there is a session: that part tells it over
  * the system bus. Anyone may call: what one can say is that something
  * started, which costs a pulse of the clock, or that the screen is off,
- * which lasts only while the one who said it is on the bus.
+ * which lasts while anyone who said so since it was said to be on is on
+ * the bus.
  */
 #define SESSION_NAME "io.github.arttttt.MochaPower"
 #define SESSION_PATH "/io/github/arttttt/MochaPower"

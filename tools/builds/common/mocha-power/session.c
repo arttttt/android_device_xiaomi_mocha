@@ -19,14 +19,16 @@ struct session {
 	void *ctx;
 	GDBusNodeInfo *node;
 	guint object_id;
-	guint teller_id;	/* a watch on who said the screen is off */
+	/*
+	 * Who said the screen is off since anyone said it is on, each name
+	 * to the watch on it
+	 */
+	GHashTable *tellers;
 };
 
-static void forget_teller(struct session *s)
+static void unwatch(gpointer id)
 {
-	if (s->teller_id)
-		g_bus_unwatch_name(s->teller_id);
-	s->teller_id = 0;
+	g_bus_unwatch_name(GPOINTER_TO_UINT(id));
 }
 
 /* With nobody left to say it is off, the screen is taken as on */
@@ -37,17 +39,21 @@ static void on_teller_gone(GDBusConnection *bus, const char *name,
 
 	(void)bus;
 	g_message("%s, who said the screen was off, is gone", name);
-	forget_teller(s);
-	s->ops->interactive(s->ctx, true);
+	g_hash_table_remove(s->tellers, name);
+	if (!g_hash_table_size(s->tellers))
+		s->ops->interactive(s->ctx, true);
 }
 
 static void set_interactive(struct session *s, const char *sender, bool on)
 {
-	forget_teller(s);
-	if (!on)
-		s->teller_id = g_bus_watch_name_on_connection(
-			s->bus, sender, G_BUS_NAME_WATCHER_FLAGS_NONE, NULL,
-			on_teller_gone, s, NULL);
+	if (on)
+		g_hash_table_remove_all(s->tellers);
+	else if (!g_hash_table_contains(s->tellers, sender))
+		g_hash_table_insert(s->tellers, g_strdup(sender),
+				    GUINT_TO_POINTER(g_bus_watch_name_on_connection(
+					    s->bus, sender,
+					    G_BUS_NAME_WATCHER_FLAGS_NONE, NULL,
+					    on_teller_gone, s, NULL)));
 	s->ops->interactive(s->ctx, on);
 }
 
@@ -83,6 +89,8 @@ struct session *session_new(GDBusConnection *bus,
 	s->bus = g_object_ref(bus);
 	s->ops = ops;
 	s->ctx = ctx;
+	s->tellers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+					   unwatch);
 	s->node = g_dbus_node_info_new_for_xml(introspection, &err);
 	g_assert_no_error(err);
 	s->object_id = g_dbus_connection_register_object(
@@ -101,7 +109,7 @@ void session_free(struct session *s)
 {
 	if (!s)
 		return;
-	forget_teller(s);
+	g_hash_table_destroy(s->tellers);
 	if (s->object_id)
 		g_dbus_connection_unregister_object(s->bus, s->object_id);
 	g_dbus_node_info_unref(s->node);

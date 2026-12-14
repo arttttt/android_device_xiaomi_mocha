@@ -14,7 +14,7 @@
 # What is postmarketOS's is here: the OpenRC service.
 pkgname=mocha-power
 pkgver=1
-pkgrel=1
+pkgrel=2
 pkgdesc="Performance profiles and power hints of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"

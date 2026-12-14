@@ -2,7 +2,7 @@
 /*
  * session.c on a bus of the test's own (GTestDBus), called as
  * mocha-power-session calls it: launches, and the screen off as long as
- * the one who said so is on the bus
+ * anyone who said so since it was said to be on is on the bus
  */
 #include <stdio.h>
 
@@ -22,7 +22,8 @@ static void expect(const char *what, bool ok)
 
 static int launches, told;
 static bool interactive = true;
-static const char *service;	/* the session object's connection */
+static GDBusConnection *server;	/* the session object's */
+static const char *service;	/* its name */
 
 static void on_launched(void *ctx)
 {
@@ -78,22 +79,49 @@ static void screen(GDBusConnection *c, bool on)
 	call(c, "SetInteractive", g_variant_new("(b)", on));
 }
 
-/* What the bus has to say by then, said: as long as two seconds */
-static void settle(int told_by_then)
-{
-	gint64 end = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
-
-	while (told < told_by_then && g_get_monotonic_time() < end)
-		g_main_context_iteration(NULL, FALSE);
-	g_usleep(50 * 1000);
-	while (g_main_context_iteration(NULL, FALSE))
-		;
-}
-
 static void leave(GDBusConnection *c)
 {
 	g_dbus_connection_close_sync(c, NULL, NULL);
 	g_object_unref(c);
+}
+
+static void on_seen_gone(GDBusConnection *c, const char *name, gpointer done)
+{
+	(void)c;
+	(void)name;
+	*(bool *)done = true;
+}
+
+static guint timer_id;
+
+static gboolean on_too_long(gpointer done)
+{
+	expect("a client gone heard of within 2 s", false);
+	*(bool *)done = true;
+	timer_id = 0;
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * c off the bus, once the object's connection has heard so: the object
+ * hears it before this, its watch on c, when it has one, being older
+ */
+static void leave_seen(GDBusConnection *c)
+{
+	bool done = false;
+	guint watch_id;
+
+	watch_id = g_bus_watch_name_on_connection(
+		server, g_dbus_connection_get_unique_name(c),
+		G_BUS_NAME_WATCHER_FLAGS_NONE, NULL, on_seen_gone, &done, NULL);
+	timer_id = g_timeout_add(2000, on_too_long, &done);
+	leave(c);
+	while (!done)
+		g_main_context_iteration(NULL, TRUE);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	g_bus_unwatch_name(watch_id);
+	g_clear_handle_id(&timer_id, g_source_remove);
 }
 
 int main(void)
@@ -103,7 +131,7 @@ int main(void)
 		.interactive = on_interactive,
 	};
 	GTestDBus *bus = g_test_dbus_new(G_TEST_DBUS_NONE);
-	GDBusConnection *server, *a, *b;
+	GDBusConnection *a, *b;
 	struct session *session;
 	const char *address;
 
@@ -125,20 +153,41 @@ int main(void)
 	expect("...and on", interactive && told == 2);
 
 	screen(a, false);
-	leave(a);
-	settle(4);
+	leave_seen(a);
 	expect("on again as the one who said it was off leaves",
 	       interactive && told == 4);
+
+	/* Off till the last of those who said so is gone, whoever goes first */
+	a = join(address);
+	b = join(address);
+	screen(a, false);
+	screen(b, false);
+	leave_seen(b);
+	expect("the second gone: still off", !interactive && told == 6);
+	leave_seen(a);
+	expect("...on as the first goes too", interactive && told == 7);
 
 	a = join(address);
 	b = join(address);
 	screen(a, false);
+	screen(b, false);
+	screen(a, false);
+	leave_seen(a);
+	expect("the first gone, having said it twice: still off",
+	       !interactive && told == 10);
+	leave_seen(b);
+	expect("...on as the second goes too", interactive && told == 11);
+
+	/* On, said by anyone, is on: those who said off before it may go */
+	a = join(address);
+	b = join(address);
+	screen(a, false);
+	screen(b, false);
 	screen(b, true);
-	leave(a);
-	settle(7);
-	expect("one gone after another said it was on: nothing more",
-	       interactive && told == 6);
-	leave(b);
+	leave_seen(a);
+	leave_seen(b);
+	expect("said on, then both gone: nothing more",
+	       interactive && told == 14);
 
 	session_free(session);
 	leave(server);
