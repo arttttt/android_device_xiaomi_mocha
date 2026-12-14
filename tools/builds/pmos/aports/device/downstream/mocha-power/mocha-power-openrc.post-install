@@ -1,0 +1,3 @@
+#!/bin/sh
+rc-update -q add mocha-power default
+exit 0

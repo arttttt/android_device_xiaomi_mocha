@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 03:10:00 +0200
+Subject: [PATCH] main/postmarketos-base-ui-gnome: recommend no tuned-ppd where
+ the container has the profiles
+
+The Mi Pad's performance profiles are the Halium container's:
+IMochaManager keeps the one chosen, and the power HAL's battery saver
+holds power save. mocha-power serves power-profiles-daemon's names
+from them, and it provides power-profiles-provider, which this package
+depends on.
+
+tuned-ppd came only as a recommendation. On OpenRC it never started,
+since its bus activation is systemd's, but its init script could still
+be added by hand. It would then take the names from the container's
+profiles and write the governor behind init. So the image goes without
+it and without tuned, and mocha-power conflicts with both providers.
+
+Nothing else installs it, so the package itself stays as it was.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ main/postmarketos-base-ui-gnome/APKBUILD | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/main/postmarketos-base-ui-gnome/APKBUILD b/main/postmarketos-base-ui-gnome/APKBUILD
+index 3723020..11b0004 100644
+--- a/main/postmarketos-base-ui-gnome/APKBUILD
++++ b/main/postmarketos-base-ui-gnome/APKBUILD
+@@ -1,5 +1,6 @@
+-# Upstream's 14-r3 without ModemManager, as the Mi Pad has no modem, and
+-# without iio-sensor-proxy, as its sensors are mocha-sensors'. The 9999.
++# Upstream's 14-r3 without ModemManager, as the Mi Pad has no modem,
++# without iio-sensor-proxy, as its sensors are mocha-sensors', and not
++# recommending tuned-ppd, as its profiles are mocha-power's. The 9999.
+ # prefix keeps apk from taking upstream's package in its place.
+ # Co-Maintainer: Pablo Correa Gomez <pabloyoyoista@postmarketos.org>
+ # Co-Maintainer: Achill Gilgenast <achill@achill.org>
+@@ -82,7 +83,6 @@ _pmb_recommends="
+ 	rygel
+ 	showtime
+ 	snapshot
+-	tuned-ppd
+ "
+ 
+ package() {
+-- 
+2.56.1
+

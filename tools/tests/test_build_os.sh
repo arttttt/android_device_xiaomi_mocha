@@ -729,6 +729,7 @@ sums_follow_sources() {
 for a in hybris/android-headers main/hello main/hello-inline main/both \
          device/downstream/mocha-touchkeys device/downstream/mocha-vibrator \
          device/downstream/mocha-charge-led device/downstream/mocha-sensors \
+         device/downstream/mocha-power \
          hybris/feedbackd \
          device/downstream/device-xiaomi-mocha-downstream; do
     check "aports: $a's sums in the order of its sources" sums_follow_sources "$W/$a/APKBUILD"
@@ -789,6 +790,11 @@ check "aports: mocha-sensors gets its program from common/, with its bus policy"
     in_tar "$SN/mocha-sensors.tar" mocha-sensors/net.hadess.SensorProxy.conf
 check "aports: ...summed" \
     grep -qx "$(sha512 "$SN/mocha-sensors.tar")  mocha-sensors.tar" "$SN/APKBUILD"
+PP="$W/device/downstream/mocha-power"
+check "aports: mocha-power gets its program from common/, with its bus policy" \
+    in_tar "$PP/mocha-power.tar" mocha-power/mocha-power.conf
+check "aports: ...summed" \
+    grep -qx "$(sha512 "$PP/mocha-power.tar")  mocha-power.tar" "$PP/APKBUILD"
 FB="$W/hybris/feedbackd"
 takes_light_hal "$FB"
 check "aports: ...its link made by its APKBUILD" \

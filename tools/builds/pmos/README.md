@@ -127,6 +127,18 @@ never with abuild in `aports/`.
   the accelerometer and the light sensor as `net.hadess.SensorProxy`,
   iio-sensor-proxy's interface, from Android's sensors HAL, with the
   OpenRC service. The device package depends on it.
+- `device/downstream/mocha-power` packages `../common/mocha-power`,
+  the performance profiles as power-profiles-daemon gives them, from
+  Android's MochaManager and power HAL, with the OpenRC service. The
+  device package depends on it. Phosh has no switch of its own: GNOME's
+  Settings has, under Power. Its power saver is the efficiency profile,
+  as the owner chose. Power save itself is not chosen from Linux: it
+  comes with a hold, which gnome-settings-daemon takes on a low battery
+  and the power HAL is told of as its battery saver, the choice left as
+  it was. Chosen on Android, it shows as the power saver. The package is
+  the GNOME UIs' `power-profiles-provider` and conflicts with the other
+  two, tuned-ppd and power-profiles-daemon. No polkit is asked: any
+  client of the system bus may choose a profile.
 - `device/downstream/mocha-fm` packages `../common/mocha-fm`, the FM
   radio app. Its crates come from crates.io as `prepare()` runs, by the
   versions `Cargo.lock` pins.
@@ -156,6 +168,13 @@ never with abuild in `aports/`.
   `net.hadess.SensorProxy` in its place, from the HAL, with the bus
   policy iio-sensor-proxy had. It checks nothing with polkit: any client
   of the system bus may claim a sensor.
+- The patch after it takes tuned-ppd off `postmarketos-base-ui-gnome`'s
+  `_pmb_recommends`, which was all that brought it: the profiles are the
+  container's, and `mocha-power` provides `power-profiles-provider` in
+  its place. On OpenRC tuned-ppd never started, as its bus activation is
+  systemd's, but its service could be added by hand; it would take the
+  names and set the governor through tuned, behind init. pmbootstrap
+  reads the list from this tree, so no package is rebuilt.
 
 ## Versions
 

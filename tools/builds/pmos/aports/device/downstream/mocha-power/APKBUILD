@@ -1,0 +1,59 @@
+# The Mi Pad's performance profiles, for Linux, as power-profiles-daemon
+# gives them: org.freedesktop.UPower.PowerProfiles and
+# net.hadess.PowerProfiles, which GNOME's Settings switches profiles by
+# and its power plugin holds the power saver by while the battery is low.
+# The profiles are the Android container's: mocha-power asks its
+# MochaManager and power HAL, as Android's own tile and battery saver do.
+#
+# The program is tools/builds/common/mocha-power, with its bus policy,
+# which build_os.sh pmos aports packs as mocha-power.tar and sums here.
+# What is postmarketOS's is here: the OpenRC service.
+pkgname=mocha-power
+pkgver=1
+pkgrel=0
+pkgdesc="Performance profiles of the Xiaomi Mi Pad for Linux"
+url="https://github.com/arttttt/android_device_xiaomi_mocha"
+license="MIT"
+arch="armv7"
+# The system bus it serves on. It is the GNOME UIs' provider of the
+# profiles: postmarketos-base-ui-gnome depends on one. The other two take
+# the same names from elsewhere, tuned-ppd setting the governor behind the
+# container and init: they are not to be installed with it.
+depends="dbus !power-profiles-daemon !tuned-ppd"
+provides="power-profiles-provider"
+provider_priority=100
+makedepends="glib-dev libgbinder-dev meson"
+subpackages="$pkgname-openrc"
+source="
+	mocha-power.tar
+	mocha-power.initd
+	"
+builddir="$srcdir/mocha-power"
+
+build() {
+	abuild-meson . output
+	meson compile -C output
+}
+
+check() {
+	meson test --no-rebuild --print-errorlogs -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+
+# The service on in the default runlevel: the profiles are the tablet's,
+# whatever the UI.
+openrc() {
+	pkgdesc="$pkgdesc (OpenRC service)"
+	install_if="$pkgname=$pkgver-r$pkgrel openrc"
+	install="$subpkgname.post-install $subpkgname.pre-deinstall"
+
+	install -Dm755 "$srcdir"/mocha-power.initd \
+		"$subpkgdir"/etc/init.d/mocha-power
+}
+
+sha512sums="
+e3852597af999f70adb90002f14e55c679f6e72cbf9990cb4de2b4ec46a3913513ee05c729f6966f5483d86c360c6b53a9f5683b7d171d6c2a88abd6cbc51307  mocha-power.initd
+"

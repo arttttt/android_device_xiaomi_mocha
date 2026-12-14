@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# The performance profiles: mocha-power gives them as
+# power-profiles-daemon does, on the system bus, from the Android
+# container's MochaManager and power HAL.
+
+description="The performance profiles, as power-profiles-daemon gives them"
+
+supervisor=supervise-daemon
+command=/usr/bin/mocha-power
+output_log=/var/log/mocha-power.log
+error_log=/var/log/mocha-power.log
+# A crash, or a bus name lost, is all there is to restart it for, as
+# often as it takes: it waits for the binder and the HALs itself.
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	need dbus dev
+}
