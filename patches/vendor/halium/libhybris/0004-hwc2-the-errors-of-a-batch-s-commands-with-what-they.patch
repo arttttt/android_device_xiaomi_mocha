@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:14:14 +0200
+Subject: [PATCH] hwc2: the errors of a batch's commands, with what they named
+
+The commands a client writes between two validates or presents run as
+one batch, and only the validate or present that runs it returns an
+error. The others - a layer's buffer, its crop, the client target -
+went to the log, so a client could not tell that the composer had
+refused a buffer and kept showing the one before.
+
+The composer keeps the failed commands of the last batch with the
+display and layer each named, found from the selections written before
+it, and hwc2_compat_device_get_command_errors hands them to the client;
+hwc2_compat_layer_get_id gives the id they name a layer by.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/ComposerHal.cpp                   | 43 +++++++++++++++++++
+ compat/hwc2/ComposerHal.h                     | 17 ++++++++
+ compat/hwc2/hwc2_compatibility_layer.cpp      | 22 ++++++++++
+ hybris/hwc2/hwc2.c                            |  4 ++
+ .../hybris/hwc2/hwc2_compatibility_layer.h    | 16 +++++++
+ 5 files changed, 102 insertions(+)
+
+diff --git a/compat/hwc2/ComposerHal.cpp b/compat/hwc2/ComposerHal.cpp
+index cf01ad0..77b2b73 100644
+--- a/compat/hwc2/ComposerHal.cpp
++++ b/compat/hwc2/ComposerHal.cpp
+@@ -110,6 +110,38 @@ Composer::CommandWriter::~CommandWriter()
+ {
+ }
+ 
++void Composer::CommandWriter::findTarget(uint32_t location, Display* outDisplay,
++                                         Layer* outLayer) const
++{
++    constexpr uint32_t kOpcodeMask =
++        static_cast<uint32_t>(IComposerClient::Command::OPCODE_MASK);
++    constexpr uint32_t kLengthMask =
++        static_cast<uint32_t>(IComposerClient::Command::LENGTH_MASK);
++
++    *outDisplay = 0;
++    *outLayer = 0;
++    // Each command is a header, its opcode over its length, and that many
++    // words; a selection carries its id in the two after the header, the
++    // low half first.
++    for (uint32_t pos = 0; pos < location && pos < mDataWritten;) {
++        const uint32_t header = mData[pos];
++        const auto command =
++            static_cast<IComposerClient::Command>(header & kOpcodeMask);
++        const uint32_t length = header & kLengthMask;
++        if (length >= 2 && pos + 2 < mDataWritten) {
++            const uint64_t id = mData[pos + 1] |
++                (static_cast<uint64_t>(mData[pos + 2]) << 32);
++            if (command == IComposerClient::Command::SELECT_DISPLAY) {
++                *outDisplay = id;
++                *outLayer = 0;
++            } else if (command == IComposerClient::Command::SELECT_LAYER) {
++                *outLayer = id;
++            }
++        }
++        pos += 1 + length;
++    }
++}
++
+ void Composer::CommandWriter::setLayerInfo(uint32_t type, uint32_t appId)
+ {
+     constexpr uint16_t kSetLayerInfoLength = 2;
+@@ -735,6 +767,8 @@ Error Composer::setLayerInfo(Display display, Layer layer, uint32_t type,
+ 
+ Error Composer::execute()
+ {
++    mFailedCommands.clear();
++
+     // prepare input command queue
+     bool queueChanged = false;
+     uint32_t commandLength = 0;
+@@ -808,6 +842,10 @@ Error Composer::execute()
+             } else {
+                 ALOGW("command 0x%x generated error %d",
+                         command, cmdErr.error);
++                FailedCommand failed{0, 0, command, cmdErr.error};
++                mWriter.findTarget(cmdErr.location, &failed.display,
++                                   &failed.layer);
++                mFailedCommands.push_back(failed);
+             }
+         }
+     }
+@@ -817,6 +855,11 @@ Error Composer::execute()
+     return error;
+ }
+ 
++const std::vector<Composer::FailedCommand>& Composer::getFailedCommands() const
++{
++    return mFailedCommands;
++}
++
+ CommandReader::~CommandReader()
+ {
+     resetData();
+diff --git a/compat/hwc2/ComposerHal.h b/compat/hwc2/ComposerHal.h
+index 197d9b1..db1f9f5 100644
+--- a/compat/hwc2/ComposerHal.h
++++ b/compat/hwc2/ComposerHal.h
+@@ -252,12 +252,28 @@ public:
+     Error setLayerZOrder(Display display, Layer layer, uint32_t z);
+     Error setLayerInfo(Display display, Layer layer, uint32_t type,
+                        uint32_t appId);
++
++    // A command of the last batch executed that failed, other than the
++    // validate or present that ran the batch, whose error that call returns.
++    struct FailedCommand {
++        Display display;
++        Layer layer; // 0 for a command that names none
++        IComposerClient::Command command;
++        Error error;
++    };
++    const std::vector<FailedCommand>& getFailedCommands() const;
++
+ private:
+     class CommandWriter : public CommandWriterBase {
+     public:
+         CommandWriter(uint32_t initialMaxSize);
+         ~CommandWriter() override;
+ 
++        // The display and the layer the command at location acts on: the
++        // last ones selected before it in the batch.
++        void findTarget(uint32_t location, Display* outDisplay,
++                        Layer* outLayer) const;
++
+         void setLayerInfo(uint32_t type, uint32_t appId);
+         void setClientTargetMetadata(
+                 const IVrComposerClient::BufferMetadata& metadata);
+@@ -282,6 +298,7 @@ private:
+         64 * 1024 / sizeof(uint32_t) - 16;
+     CommandWriter mWriter;
+     CommandReader mReader;
++    std::vector<FailedCommand> mFailedCommands;
+ 
+     // When true, the we attach to the vr_hwcomposer service instead of the
+     // hwcomposer. This allows us to redirect surfaces to 3d surfaces in vr.
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index 0e6f34e..8dfe75b 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -21,6 +21,7 @@
+ #include <sync/sync.h>
+ #include <cutils/properties.h>
+ 
++#include "ComposerHal.h"
+ #include "HWC2.h"
+ #include "hwc2_compatibility_layer.h"
+ 
+@@ -153,6 +154,22 @@ void hwc2_compat_device_destroy_display(hwc2_compat_device_t* device,
+     free(display);
+ }
+ 
++size_t hwc2_compat_device_get_command_errors(hwc2_compat_device_t* device,
++                                             HWC2CommandError* errors,
++                                             size_t size)
++{
++    const auto& failed = device->self->getComposer()->getFailedCommands();
++
++    for (size_t i = 0; i < failed.size() && i < size; ++i) {
++        errors[i].display = failed[i].display;
++        errors[i].layer = failed[i].layer;
++        errors[i].command = static_cast<int32_t>(failed[i].command);
++        errors[i].error = static_cast<hwc2_error_t>(failed[i].error);
++    }
++
++    return failed.size();
++}
++
+ HWC2DisplayConfig* hwc2_compat_display_get_active_config(
+                             hwc2_compat_display_t* display)
+ {
+@@ -414,6 +431,11 @@ hwc2_error_t hwc2_compat_layer_set_z_order(hwc2_compat_layer_t* layer,
+     return static_cast<hwc2_error_t>(error);
+ }
+ 
++hwc2_layer_t hwc2_compat_layer_get_id(hwc2_compat_layer_t* layer)
++{
++    return layer->self->getId();
++}
++
+ int32_t hwc2_compat_out_fences_get_fence(hwc2_compat_out_fences_t* fences,
+                                          hwc2_compat_layer_t* layer)
+ {
+diff --git a/hybris/hwc2/hwc2.c b/hybris/hwc2/hwc2.c
+index 15464fa..c3c5a4b 100644
+--- a/hybris/hwc2/hwc2.c
++++ b/hybris/hwc2/hwc2.c
+@@ -42,6 +42,8 @@ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_compat_display_t*,
+ 
+ HYBRIS_IMPLEMENT_VOID_FUNCTION2(hwc2, hwc2_compat_device_destroy_display,
+                                 hwc2_compat_device_t*, hwc2_compat_display_t*);
++HYBRIS_IMPLEMENT_FUNCTION3(hwc2, size_t, hwc2_compat_device_get_command_errors,
++                           hwc2_compat_device_t*, HWC2CommandError*, size_t);
+ 
+ HYBRIS_IMPLEMENT_FUNCTION1(hwc2, HWC2DisplayConfig*,
+                            hwc2_compat_display_get_active_config,
+@@ -112,6 +114,8 @@ HYBRIS_IMPLEMENT_FUNCTION5(hwc2, hwc2_error_t, hwc2_compat_layer_set_visible_reg
+                            int32_t, int32_t);
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t, hwc2_compat_layer_set_z_order,
+                            hwc2_compat_layer_t*, uint32_t);
++HYBRIS_IMPLEMENT_FUNCTION1(hwc2, hwc2_layer_t, hwc2_compat_layer_get_id,
++                           hwc2_compat_layer_t*);
+ 
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, int32_t, hwc2_compat_out_fences_get_fence,
+                            hwc2_compat_out_fences_t*, hwc2_compat_layer_t*);
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index cac9a16..8810530 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -18,6 +18,7 @@
+ #define HWC2_COMPATIBILITY_LAYER_H_
+ 
+ #include <stdbool.h>
++#include <stddef.h>
+ #include <stdint.h>
+ #include <unistd.h>
+ 
+@@ -57,6 +58,15 @@ extern "C" {
+         float dpiY;
+     } HWC2DisplayConfig;
+ 
++    // A command of the last validate or present that failed, other than the
++    // validate or present itself, whose error that call returns.
++    typedef struct HWC2CommandError {
++        hwc2_display_t display;
++        hwc2_layer_t layer; // 0 for a command that names no layer
++        int32_t command;
++        hwc2_error_t error;
++    } HWC2CommandError;
++
+     struct hwc2_compat_device;
+     typedef struct hwc2_compat_device hwc2_compat_device_t;
+ 
+@@ -88,6 +98,11 @@ extern "C" {
+     void hwc2_compat_device_destroy_display(hwc2_compat_device_t* device,
+                                             hwc2_compat_display_t* display);
+ 
++    // Copies up to size of them into errors and says how many there are.
++    size_t hwc2_compat_device_get_command_errors(hwc2_compat_device_t* device,
++                                                 HWC2CommandError* errors,
++                                                 size_t size);
++
+     HWC2DisplayConfig* hwc2_compat_display_get_active_config(
+                                 hwc2_compat_display_t* display);
+ 
+@@ -157,6 +172,7 @@ extern "C" {
+                                               int32_t right, int32_t bottom);
+     hwc2_error_t hwc2_compat_layer_set_z_order(hwc2_compat_layer_t* layer,
+                                        uint32_t z);
++    hwc2_layer_t hwc2_compat_layer_get_id(hwc2_compat_layer_t* layer);
+ 
+     int32_t hwc2_compat_out_fences_get_fence(hwc2_compat_out_fences_t* fences,
+                                              hwc2_compat_layer_t* layer);
+-- 
+2.56.1
+

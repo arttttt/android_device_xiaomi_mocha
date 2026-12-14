@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:14:33 +0200
+Subject: [PATCH] hwc2: fences a client can tell apart
+
+hwc2_compat_out_fences_get_fence gives -1 both for a layer the composer
+gave no release fence and for a fence whose dup failed, though the
+first is an answer and the second an error: a client that took it for
+"released" would draw into a buffer still being read.
+hwc2_compat_out_fences_get_fence_checked tells the two apart, and a
+fence given as none from both.
+
+The other way, a buffer or client target whose acquire fence could not
+be duplicated went to the composer with none, to be read before it was
+drawn; it is refused with NO_RESOURCES instead.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/HWC2.cpp                           |  6 ++++++
+ compat/hwc2/hwc2_compatibility_layer.cpp       | 18 ++++++++++++++++++
+ hybris/hwc2/hwc2.c                             |  4 ++++
+ .../hybris/hwc2/hwc2_compatibility_layer.h     |  7 +++++++
+ 4 files changed, 35 insertions(+)
+
+diff --git a/compat/hwc2/HWC2.cpp b/compat/hwc2/HWC2.cpp
+index 576900b..c28a337 100644
+--- a/compat/hwc2/HWC2.cpp
++++ b/compat/hwc2/HWC2.cpp
+@@ -558,6 +558,9 @@ Error Display::setClientTarget(uint32_t slot, const sp<GraphicBuffer>& target,
+ {
+     // TODO: Properly encode client target surface damage
+     int32_t fenceFd = acquireFence->dup();
++    if (acquireFence->isValid() && fenceFd < 0) {
++        return Error::NoResources;
++    }
+     auto intError = mComposer.setClientTarget(mId, slot, target,
+             fenceFd, static_cast<Hwc2::Dataspace>(dataspace),
+             std::vector<Hwc2::IComposerClient::Rect>());
+@@ -757,6 +760,9 @@ Error Layer::setBuffer(uint32_t slot, const sp<GraphicBuffer>& buffer,
+         const sp<Fence>& acquireFence)
+ {
+     int32_t fenceFd = acquireFence->dup();
++    if (acquireFence->isValid() && fenceFd < 0) {
++        return Error::NoResources;
++    }
+     auto intError = mComposer.setLayerBuffer(mDisplayId, mId, slot, buffer,
+                                              fenceFd);
+     return static_cast<Error>(intError);
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index 8dfe75b..8008dc1 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -448,6 +448,24 @@ int32_t hwc2_compat_out_fences_get_fence(hwc2_compat_out_fences_t* fences,
+     }
+ }
+ 
++hwc2_error_t hwc2_compat_out_fences_get_fence_checked(
++        hwc2_compat_out_fences_t* fences, hwc2_compat_layer_t* layer,
++        int32_t* outFence)
++{
++    *outFence = -1;
++
++    auto iter = fences->fences.find(layer->self);
++    if (iter == fences->fences.end()) {
++        return HWC2_ERROR_BAD_LAYER;
++    }
++    if (!iter->second->isValid()) {
++        return HWC2_ERROR_NONE;
++    }
++
++    *outFence = iter->second->dup();
++    return *outFence >= 0 ? HWC2_ERROR_NONE : HWC2_ERROR_NO_RESOURCES;
++}
++
+ void hwc2_compat_out_fences_destroy(hwc2_compat_out_fences_t* fences)
+ {
+     delete fences;
+diff --git a/hybris/hwc2/hwc2.c b/hybris/hwc2/hwc2.c
+index c3c5a4b..b0e1020 100644
+--- a/hybris/hwc2/hwc2.c
++++ b/hybris/hwc2/hwc2.c
+@@ -119,6 +119,10 @@ HYBRIS_IMPLEMENT_FUNCTION1(hwc2, hwc2_layer_t, hwc2_compat_layer_get_id,
+ 
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, int32_t, hwc2_compat_out_fences_get_fence,
+                            hwc2_compat_out_fences_t*, hwc2_compat_layer_t*);
++HYBRIS_IMPLEMENT_FUNCTION3(hwc2, hwc2_error_t,
++                           hwc2_compat_out_fences_get_fence_checked,
++                           hwc2_compat_out_fences_t*, hwc2_compat_layer_t*,
++                           int32_t*);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION1(hwc2, hwc2_compat_out_fences_destroy,
+                                 hwc2_compat_out_fences_t*);
+ 
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index 8810530..99e2319 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -176,6 +176,13 @@ extern "C" {
+ 
+     int32_t hwc2_compat_out_fences_get_fence(hwc2_compat_out_fences_t* fences,
+                                              hwc2_compat_layer_t* layer);
++    // As get_fence, telling apart a layer given no release fence at all
++    // (BAD_LAYER), one whose fence is none (NONE with -1), and a fence that
++    // could not be duplicated (NO_RESOURCES).
++    hwc2_error_t hwc2_compat_out_fences_get_fence_checked(
++                                             hwc2_compat_out_fences_t* fences,
++                                             hwc2_compat_layer_t* layer,
++                                             int32_t* outFence);
+     void hwc2_compat_out_fences_destroy(hwc2_compat_out_fences_t* fences);
+ 
+     int32_t hwc2_compat_changes_get_composition_type(
+-- 
+2.56.1
+
