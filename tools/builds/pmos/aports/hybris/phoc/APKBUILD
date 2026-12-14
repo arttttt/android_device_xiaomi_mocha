@@ -45,6 +45,9 @@
 # - 0024: the backend holds the buffers it hands the composer until a frame
 #   after them is known to show, a frame refused, a fence failed or a timer
 #   come first included.
+# - 0025: the backend holds a buffer once the command handing it to the
+#   composer is taken, so a frame refused before its client target went
+#   holds no buffer of wlroots' swapchain the composer never saw.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -64,7 +67,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=16
+pkgrel=17
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -140,6 +143,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0022-backend-hwcomposer-a-buffer-shown-the-size-of-the-di.patch
 	0023-backend-hwcomposer-a-layer-handed-all-it-is-again-un.patch
 	0024-backend-hwcomposer-buffers-held-until-a-frame-after-.patch
+	0025-backend-hwcomposer-a-buffer-held-once-the-composer-i.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -225,5 +229,6 @@ d46ec2ce36d2b1b8e309d15b4e465317339a5cde62e6da6e0249743c3de90493fb1999fb8efe7ef3
 a56a353c521d0f08ce0c447a9388ef139ae9396221cd34d5a3ab4f498c7f617454da07eb232a7e2adea0f2db04487d33e643d7e3c60d6496e2580174fd7e94d7  0022-backend-hwcomposer-a-buffer-shown-the-size-of-the-di.patch
 26050834bc489aa980489c5b2fe71c24a4b1f457c1e19e94228378353de786be8afba36b88d2818f84abb009fba4a34c33e49005f986da8002e7dc6bfdd51872  0023-backend-hwcomposer-a-layer-handed-all-it-is-again-un.patch
 0f179bf591ba6c8d64c6fb91582aa32a9a1ba12434e2081a33ef0a347b1ea1ab614464ec9f53e2fb70f8e143bde401bcb4c4f01402ff969cfa7223cad1538669  0024-backend-hwcomposer-buffers-held-until-a-frame-after-.patch
+08ac780f529fbf388a3d85c5f020e27cf8c345638efdde2846f392c9184ee5a3471de8958308bfa54371dc94ea1caeda00a73a3eb3e65e804129b43893ea3828  0025-backend-hwcomposer-a-buffer-held-once-the-composer-i.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
