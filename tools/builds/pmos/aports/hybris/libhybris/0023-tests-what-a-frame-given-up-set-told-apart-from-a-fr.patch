@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:45:32 +0200
+Subject: [PATCH] tests: what a frame given up set, told apart from a frame
+ that failed
+
+The frame after a refused buffer dropped passed with no command failed
+even had its whole batch failed, which tells none; and the one after it
+left passed on any one command failed. The frame after the drop is to go
+through, validate and present; the one after it left is to be refused
+the buffer, for that layer of that display.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/test_hwc2_errors.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/hybris/tests/test_hwc2_errors.c b/hybris/tests/test_hwc2_errors.c
+index e35b23b..b65ec6e 100644
+--- a/hybris/tests/test_hwc2_errors.c
++++ b/hybris/tests/test_hwc2_errors.c
+@@ -231,13 +231,17 @@ int main(int argc, char **argv)
+ 
+ 	hwc2_compat_layer_set_buffer(layer, 0, &blob, -1);
+ 	compose(display, layer, 0, &pixels, 0, &target, &frame);
+-	check(frame.validate_failed == 1,
+-	      "a BLOB set and left: it goes with the next frame");
++	check(frame.validate == HWC2_ERROR_NONE && frame.validate_failed == 1 &&
++	      frame.first.command == COMMAND_SET_LAYER_BUFFER &&
++	      frame.first.display == config->display &&
++	      frame.first.layer == layer_id,
++	      "a BLOB set and left: it goes with the next frame, refused");
+ 	hwc2_compat_layer_set_buffer(layer, 0, &blob, -1);
+ 	hwc2_compat_display_discard_commands(display);
+ 	compose(display, layer, 0, &pixels, 0, &target, &frame);
+-	check(frame.validate_failed == 0 && frame.present_failed == 0,
+-	      "a BLOB set and dropped: it goes with no frame");
++	check(frame.validate == HWC2_ERROR_NONE && frame.validate_failed == 0 &&
++	      frame.present == HWC2_ERROR_NONE && frame.present_failed == 0,
++	      "a BLOB set and dropped: it goes with no frame, which goes through");
+ 
+ 	/* A buffer handed into a slot of its own goes by the slot alone after,
+ 	 * and the composer shows what it took then. A layer has 64 slots, and
+-- 
+2.56.1
+
