@@ -1,0 +1,55 @@
+From 21ffbf205549d9dcc18e2d845031eb05b65e43e8 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 04:43:38 +0200
+Subject: [PATCH] sys_linux: allow old timestamping options in seccomp filter
+
+On 32-bit systems with 64-bit time_t, SO_TIMESTAMP and SO_TIMESTAMPNS
+are the options added in Linux 5.1. With an older kernel setsockopt()
+fails with ENOPROTOOPT and the C library (musl, glibc) retries it with
+the old option, which the seccomp filter didn't allow. chronyd was
+killed by SIGSYS as soon as it opened its first NTP socket.
+
+Allow the old options too. musl doesn't export them, so define them if
+SO_TIMESTAMP is the new option.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sys_linux.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/sys_linux.c b/sys_linux.c
+index 1815398..57a998d 100644
+--- a/sys_linux.c
++++ b/sys_linux.c
+@@ -83,6 +83,18 @@
+ #define ADJ_NANO                0x2000  /* select nanosecond resolution */
+ #endif
+ 
++#ifdef FEAT_SCFILTER
++/* With a 64-bit time_t on a 32-bit system, SO_TIMESTAMP and SO_TIMESTAMPNS
++   are the options added in Linux 5.1, and libc retries them as the old ones
++   if the kernel doesn't know them.  musl doesn't export the old ones. */
++#if !defined(SO_TIMESTAMP_OLD) && defined(SO_TIMESTAMP)
++#if SO_TIMESTAMP == 63
++#define SO_TIMESTAMP_OLD 29
++#define SO_TIMESTAMPNS_OLD 35
++#endif
++#endif
++#endif
++
+ /* This is the uncompensated system tick value */
+ static int nominal_tick;
+ 
+@@ -597,6 +609,9 @@ SYS_Linux_EnableSystemCallFilter(int level, SYS_ProcessContext context)
+     { SOL_SOCKET, SO_REUSEPORT },
+ #endif
+     { SOL_SOCKET, SO_TIMESTAMP }, { SOL_SOCKET, SO_TIMESTAMPNS },
++#ifdef SO_TIMESTAMP_OLD
++    { SOL_SOCKET, SO_TIMESTAMP_OLD }, { SOL_SOCKET, SO_TIMESTAMPNS_OLD },
++#endif
+ #ifdef HAVE_LINUX_TIMESTAMPING
+     { SOL_SOCKET, SO_SELECT_ERR_QUEUE }, { SOL_SOCKET, SO_TIMESTAMPING },
+ #endif
+-- 
+2.56.1
+

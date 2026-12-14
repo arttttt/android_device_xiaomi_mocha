@@ -1,0 +1,159 @@
+# Forked from Alpine edge (main/chrony, 4.9-r0, aports 3bebc3c) for the
+# SmokeR24.1 kernel. Alpine starts chronyd with its seccomp filter on
+# (-F 1 in chronyd.initd), and with musl's 64-bit time_t on 32-bit ARM
+# SO_TIMESTAMPNS is Linux 5.1's new option, which this 3.10 kernel does
+# not know: musl retries it as the old one, the filter does not allow
+# that, and chronyd dies of SIGSYS on its first NTP socket.
+# seccomp-old-timestamping.patch lets the old options through. The 9999.
+# prefix keeps apk on this build.
+# Contributor: Łukasz Jendrysik
+# Contributor: Sören Tempel <soeren+alpine@soeren-tempel.net>
+# Contributor: Jakub Jirutka <jakub@jirutka.cz>
+# Maintainer: Jakub Jirutka <jakub@jirutka.cz>
+pkgname=chrony
+_pkgver=4.9
+pkgver=9999.$_pkgver
+pkgrel=0
+pkgdesc="NTP client and server programs"
+url="https://chrony-project.org/"
+arch="all"
+# The owner's choice for our packages: tests run outside the package build.
+options="!check"
+license="GPL-2.0-or-later"
+depends="$pkgname-common=$pkgver-r$pkgrel"
+makedepends="
+	asciidoctor
+	bison
+	libcap-dev
+	texinfo
+	nettle-dev
+	gnutls-dev
+	libseccomp-dev
+	"
+checkdepends="bash"
+pkgusers="$pkgname"
+pkggroups="$pkgname"
+install="
+	$pkgname-common.pre-install
+	$pkgname-common.pre-upgrade
+	$pkgname.post-upgrade
+	"
+subpackages="
+	$pkgname-nts
+	$pkgname-dbg
+	$pkgname-doc
+	$pkgname-openrc
+	$pkgname-common::noarch
+	"
+source="https://chrony-project.org/releases/chrony-$_pkgver.tar.gz
+	max_resolve_interval.patch
+	seccomp-old-timestamping.patch
+
+	chronyd.confd
+	chronyd.initd
+	chrony.conf
+	timepps.h
+	"
+
+builddir="$srcdir/$pkgname-$_pkgver"
+
+# secfixes:
+#   3.5.1-r0:
+#     - CVE-2020-14367
+
+prepare() {
+	default_prepare
+
+	# We copy timepps.h to the local build directory instead of
+	# creating a pps-tools-dev package for ppstime.h
+	# (See https://github.com/ago/pps-tools)
+	mkdir -p pps-tools/sys
+	cp "$srcdir"/timepps.h pps-tools/sys/
+
+	cp -r "$builddir" "$builddir-nts"
+}
+
+build() {
+	_build --disable-nts --disable-sechash
+	# The above build options don't affect docs.
+	make docs
+
+	cd "$builddir-nts"
+	_build
+}
+
+# Without Alpine's -flto=auto: lto1 segfaults in pmbootstrap's armv7
+# build (14.12.2026), as it does for phoc.
+_build() {
+	CPPFLAGS="$CPPFLAGS -I./pps-tools/" \
+	./configure \
+		--prefix=/usr \
+		--mandir=/usr/share/man \
+		--sysconfdir=/etc/$pkgname \
+		--chronyrundir=/run/chrony \
+		--disable-readline \
+		--with-ntp-era=0 \
+		--with-user="$pkgname" \
+		--with-chronyc-user="$pkgname" \
+		--with-pidfile=/run/chrony/chronyd.pid \
+		--with-sendmail=/usr/sbin/sendmail \
+		--enable-ntp-signd \
+		--enable-scfilter \
+		"$@"
+	make all
+}
+
+check() {
+	make -C "$builddir-nts" check
+}
+
+package() {
+	pkgdesc="$pkgdesc (without NTS and SHA/AES)"
+	provider_priority="100"  # highest (other provider is chrony-nts)
+
+	make DESTDIR="$pkgdir" install
+
+	install -Dm644 examples/chrony.logrotate "$pkgdir"/etc/logrotate.d/chrony
+	install -Dm644 examples/*.example -t "$pkgdir"/usr/share/doc/chrony/
+
+	cd "$pkgdir"
+
+	install -d etc/chrony \
+		etc/chrony/conf.d \
+		etc/chrony/sources.d
+	install -Dm644 "$srcdir"/chrony.conf etc/chrony/chrony.conf
+
+	install -Dm644 "$srcdir"/chronyd.confd etc/conf.d/chronyd
+	install -Dm755 "$srcdir"/chronyd.initd etc/init.d/chronyd
+
+	install -dm750 -o "$pkgusers" -g "$pkggroups" var/lib/chrony
+}
+
+common() {
+	pkgdesc="$pkgdesc (common files)"
+	depends=""
+
+	amove etc
+	amove var
+}
+
+nts() {
+	pkgdesc="$pkgdesc (with NTS and SHA/AES)"
+	provides="$pkgname=$pkgver-r$pkgrel"
+	provider_priority="10"  # lowest (other provider is chrony)
+
+	make -C "$builddir-nts" DESTDIR="$subpkgdir" install
+
+	cd "$subpkgdir"
+	rm -rf etc usr/share var
+}
+
+sha512sums="
+9eeee9738727e86562d75e4aee60916957e0626b767d9fea325918d3973e02b3f252c32fd1c4b4cf8461406acccbc8196d6f7d2e9d2d3ce205bc3245b83924b5  chrony-4.9.tar.gz
+f6f2056d1e70785f66b0fbec6e3ec9b0184785eac262e28e2a2c4d5a49762bf780ed7c2c7990a93f6ef063c167cea01fb8828705be558d0b8ff8c07d6962239f  max_resolve_interval.patch
+a09c55668d695ed9ca4105b0e4be9b95548dd15020a74e2e592c999a04964f6b2c6d18bc2278149b0e575d747f469c7abdb0b9634203cad5c44a2a3c0649dae9  seccomp-old-timestamping.patch
+4e7fe8cd3c2d75b32de3fbf4ffffe2f977c6aa05f902caaaa62dd5d6d7c90b3345bb78c7433585dd5b40ca4fbc662d01730d2f91af327b69e0cfbbfafb84194e  chronyd.confd
+4de13c947ed52f6d3f5bbe4904ffd2201a86bbc645f1da891d33c7a79504a5282571641b6afb8ae85bafb5245849dc1354f4e143a0a3779bcb2006ad372ee291  chronyd.initd
+0a567f8986a541737b88018cb904d64f4a20e86c54a08223773451fc6a6473adf9e65d0643117d87072ca4a01846285a40ffc44fc00559333076e19f775284af  chrony.conf
+172ce4d41d40e0cf22d076eada2bfe6d2b99bb858f3fa80eeba7e677a42bc68fe755cb847d120fff2faa9b07af172a787ec7c4a36005f1df67c19a1bc19825b8  timepps.h
+"

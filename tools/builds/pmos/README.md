@@ -1,3 +1,4 @@
+| chrony | 4.9 (`9999.4.9`) | 4.9 | its seccomp filter lets the old timestamping options through |
 # postmarketOS on mocha
 
 postmarketOS on the SmokeR24.1 kernel, installed as the tablet's only
@@ -66,6 +67,14 @@ never with abuild in `aports/`.
   held in `guint64`s. Its library's tests, with one for the first fix, run
   in `check()`. The `9999.` version keeps apk on it; it goes once upstream
   has the fixes.
+- `temp/chrony` is Alpine's chrony 4.9 with its seccomp filter letting
+  through the old `SO_TIMESTAMP` and `SO_TIMESTAMPNS`. Alpine starts
+  chronyd with the filter on (`-F 1`); with musl's 64-bit `time_t` on
+  32-bit ARM those options are Linux 5.1's new ones, which this kernel
+  answers with ENOPROTOOPT, and musl's retry with the old ones got
+  chronyd killed by SIGSYS on its first NTP socket. The `9999.` version
+  keeps apk on it; it goes once chrony or Alpine lets the old options
+  through, or the kernel learns the new ones.
 - `hybris/android-headers` is Android 12's headers for building libhybris,
   extracted from the tree by `aports` with the tree's own
   `vendor/halium/libhybris/utils/extract-headers.sh`, which
