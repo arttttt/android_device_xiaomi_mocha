@@ -46,12 +46,17 @@
 #   buffer left is refused that buffer, for its layer. The Android half
 #   writes a layer's dataspace each time it is set, for one dropped with a
 #   frame not to be taken for sent (the device tree's patches/, 0011).
+# - 0024, ours: what test_hwc2_layers shows a stack of layers with moves to
+#   hwc2_stack, to be shared.
+# - 0025, ours: test_hwc2_slices shows slices of one pool of memory, each
+#   wrapped by libnvrm and libnvgr as a buffer of the allocator's own over
+#   the pool's memory at its offset, with no copy.
 # The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
 # the way of Mesa's and the Vulkan loader's.
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=11
+pkgrel=12
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -97,6 +102,8 @@ source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive
 	0021-hwc2-a-frame-given-up-drops-the-commands-it-queued.patch
 	0022-tests-a-frame-given-up-sends-none-of-what-it-set.patch
 	0023-tests-what-a-frame-given-up-set-told-apart-from-a-fr.patch
+	0024-tests-a-stack-of-layers-shown-apart-from-the-test-th.patch
+	0025-tests-slices-of-a-pool-of-memory-each-shown-as-a-buf.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite; the test_* programs need the device
@@ -217,4 +224,6 @@ fad52ff93ffb8da47d8d2e1e7527371e986321a568f53dc909dd9bac8037af8fc8969e9c343fa6f6
 79f8192dc3755473318a283211aaa0ae8e91e87a1228169036e65a9764ed11e5e1d57aa70ab0af39d571b20cffc2f6cf90abf88131f983e4269557e2f11856c3  0021-hwc2-a-frame-given-up-drops-the-commands-it-queued.patch
 40871623d2922f7f11c921cdac5ed6cc2f6939bcd3d2978d3db1c4e3c5b82658014366b734f2242e9020378ca6822aa5ab3633506479eb214a087f71e11ba5aa  0022-tests-a-frame-given-up-sends-none-of-what-it-set.patch
 f5ade26839fbdcbd691227dce597e049a7e370dc8a36c17a1c619a00c8a55c9c050f39cc018888cbffc3e64f13b575a16739f1ffcba242d2ab233f5a278b20f9  0023-tests-what-a-frame-given-up-set-told-apart-from-a-fr.patch
+cdb76bc91f79f0ea9ea24ca5b1f63e68bf3ac10542a45349a14a855ee2def690e3bde36e10f3fdee0bd104f33a04c3ac637e8a1e673066b9575fc80a8093eafe  0024-tests-a-stack-of-layers-shown-apart-from-the-test-th.patch
+aca3d6c83deeb8d22f493cec8f4d54229f53ddbce2dbf3860b3b8c265b0b75e8a29f38200389d69556369db8c9e6384866499119f8d7e5fa0b8ce7b0af3d13e3  0025-tests-slices-of-a-pool-of-memory-each-shown-as-a-buf.patch
 "

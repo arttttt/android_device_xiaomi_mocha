@@ -1,0 +1,633 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 22:26:10 +0200
+Subject: [PATCH 25/25] tests: slices of a pool of memory, each shown as a
+ buffer of its own
+
+A client that draws with the processor hands its compositor buffers that
+are windows into one pool of memory, each at an offset and with a row
+length of its own. test_hwc2_slices shows such slices to the composer the
+way NVIDIA's libraries allow with no copy: libnvrm describes the rows of a
+slice over the pool's memory handle at its offset, and libnvgr has the
+allocator wrap the description in a buffer handle of its own.
+
+The pool is memory from the allocator, written through the kernel without
+regard to the allocator's own arrangement of it, magenta wherever no slice
+lies and past the end of each slice's rows. Each layer of the stack takes
+two slices in turn with their bands apart, every slice wears coloured
+corners, and an opaque slice has no alpha in half of each row. A slice read
+from the wrong offset, with the wrong row length, taken for another slice
+of the same pool, turned, or blended when it should not be, shows on the
+display.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/Makefile.am        |  13 +-
+ hybris/tests/test_hwc2_slices.c | 564 ++++++++++++++++++++++++++++++++
+ 2 files changed, 576 insertions(+), 1 deletion(-)
+ create mode 100644 hybris/tests/test_hwc2_slices.c
+
+diff --git a/hybris/tests/Makefile.am b/hybris/tests/Makefile.am
+index 62fc536..4e8582d 100644
+--- a/hybris/tests/Makefile.am
++++ b/hybris/tests/Makefile.am
+@@ -30,7 +30,8 @@ endif
+ if HAS_HWCOMPOSER2_HEADERS
+ bin_PROGRAMS += \
+ 	test_hwc2_errors \
+-	test_hwc2_layers
++	test_hwc2_layers \
++	test_hwc2_slices
+ endif
+ 
+ test_dlopen_SOURCES = test_dlopen.c
+@@ -221,6 +222,16 @@ test_hwc2_layers_LDADD = \
+ 	$(top_builddir)/gralloc/libgralloc.la \
+ 	$(top_builddir)/hwc2/libhwc2.la
+ 
++test_hwc2_slices_SOURCES = test_hwc2_slices.c hwc2_stack.c hwc2_stack.h
++test_hwc2_slices_CFLAGS = \
++	-I$(top_srcdir)/include \
++	$(ANDROID_HEADERS_CFLAGS)
++test_hwc2_slices_LDADD = \
++	$(top_builddir)/common/libhybris-common.la \
++	$(top_builddir)/hardware/libhardware.la \
++	$(top_builddir)/gralloc/libgralloc.la \
++	$(top_builddir)/hwc2/libhwc2.la
++
+ 
+ if HAS_ANDROID_4_2_0
+ test_hwcomposer_LDADD += \
+diff --git a/hybris/tests/test_hwc2_slices.c b/hybris/tests/test_hwc2_slices.c
+new file mode 100644
+index 0000000..62ddea1
+--- /dev/null
++++ b/hybris/tests/test_hwc2_slices.c
+@@ -0,0 +1,564 @@
++/*
++ * Copyright (C) 2026 arttttt
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/*
++ * Slices of a pool of memory, each shown as a buffer of its own.
++ *
++ * A Wayland client that draws with the processor hands its compositor
++ * windows into a pool of memory: each buffer an offset into the pool, with
++ * a size and a row length of its own. For the composer to show such a
++ * buffer where it lies, it has to reach the composer as a buffer of the
++ * allocator's whose memory is the pool and whose picture is the slice.
++ * NVIDIA's own libraries make one: libnvrm describes a surface in rows over
++ * a memory handle at an offset, and libnvgr has the allocator wrap the
++ * description in a handle of its own -- one that crosses to the composer as
++ * any other does.
++ *
++ * The pool here is memory the allocator gave, written through the kernel
++ * with no regard to how the allocator meant to arrange it, as a client
++ * writes its pool. Whatever in it is no slice's is magenta, and so is the
++ * end of every row past a slice's width: a slice read from the wrong place,
++ * or with the wrong row length, shows it.
++ *
++ * The stack (see hwc2_stack.h) is a picture over the whole display and a
++ * diagonal of tiles over it, as test_hwc2_layers has, every other tile half
++ * see-through. Each layer takes two slices in turn, of one size and with
++ * their bands of rows apart: a composer that takes the second slice of a
++ * pool for the first shows the same frame twice. Every slice wears its
++ * corners -- red at the top left, green at the top right, blue at the
++ * bottom left and white at the bottom right -- so a slice shown turned,
++ * mirrored or cut short shows it. The layers that are opaque have no alpha
++ * in the right half of each row (the byte is 0) and full alpha in the left:
++ * a composer that blends a layer it was told not to shows the halves apart.
++ *
++ * test_hwc2_slices [-l layers] [-n frames] [-b] [-a]
++ *   -l  layers, 10 when not given; the first is the size of the display
++ *   -n  frames, 300 when not given
++ *   -b  pixels in B,G,R,A order, not R,G,B,A
++ *   -a  every slice in a pool of its own, not all in one
++ */
++
++#include <android-config.h>
++#include <dlfcn.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cutils/native_handle.h>
++#include <hardware/hardware.h>
++#include <hybris/common/binding.h>
++#include <hybris/gralloc/gralloc.h>
++
++#include "hwc2_stack.h"
++
++#define STRIPE 32
++#define CORNER 16
++
++/* Bytes: where a slice may start in its pool, and the grain of its row
++ * length. The coarsest grain any reader of the composer's asks for. */
++#define SLICE_GRAIN 256
++/* Pixels in a row of the allocation a pool is made of. */
++#define POOL_WIDTH 4096
++
++/* The surface description, as libnvrm's builder writes it: words of 32
++ * bits, twenty of them a record. The builder is handed more room than it
++ * writes, as the composer hands it. */
++#define SURFACE_ROOM 64
++#define SURFACE_WIDTH 0
++#define SURFACE_HEIGHT 1
++#define SURFACE_LAYOUT 4
++#define SURFACE_PITCH 5
++#define SURFACE_OFFSET 7
++#define SURFACE_SIZE 14
++#define LAYOUT_PITCH 1
++/* The tag libnvrm gives a colour of red, green and blue. */
++#define COLOR_TAG_RGB 1
++/* How libnvrm rounds the size of a surface laid out in rows: its height to
++ * this many rows, the bytes to this many. */
++#define SIZE_ROWS 4
++#define SIZE_GRAIN 131072
++
++/* The order of a pixel's bytes, as the allocator's code for it and as the
++ * format the buffer is handed on with. */
++struct format {
++	const char *name;
++	uint32_t code;
++	int hal;
++	int red, blue;
++};
++
++static const struct format rgba = {
++	"R,G,B,A", 0x00532120, HAL_PIXEL_FORMAT_RGBA_8888, 0, 2,
++};
++static const struct format bgra = {
++	"B,G,R,A", 0x00d12120, HAL_PIXEL_FORMAT_BGRA_8888, 2, 0,
++};
++
++static const uint8_t magenta[4] = { 0xff, 0x00, 0xff, 0xff };
++
++/* NVIDIA's entry points, as the device's libraries export them. */
++static struct {
++	int (*memory_from_fd)(int fd, void **memory);
++	void (*memory_free)(void *memory);
++	uint32_t (*memory_size)(void *memory);
++	void (*memory_write)(void *memory, uint32_t offset, const void *from,
++	                     uint32_t size);
++	void (*describe_rows)(uint32_t *surface, uint32_t width, uint32_t height,
++	                      uint32_t unused, uint32_t code, uint32_t tag,
++	                      uint32_t pitch, void *memory, uint32_t offset);
++	uint32_t (*surface_size)(uint32_t *surface);
++
++	int (*import)(const uint32_t *surfaces, int count, buffer_handle_t *out);
++	int (*is_valid)(buffer_handle_t handle);
++	int (*memfd)(buffer_handle_t handle);
++	int (*format)(buffer_handle_t handle);
++	int (*stride)(buffer_handle_t handle);
++	int (*usage)(buffer_handle_t handle);
++	void (*surfaces)(buffer_handle_t handle, const void **surfaces,
++	                 size_t *count);
++} nv;
++
++/* The allocator libnvgr imports through. libnvgr looks it up itself and
++ * calls into it without asking whether it found it, so it is looked up
++ * here first. */
++static gralloc_module_t *allocator;
++
++/* Memory a client would draw into: the allocator's, through libnvrm. */
++struct pool {
++	buffer_handle_t handle;
++	void *memory;
++	uint32_t size;
++	ino_t ino;
++};
++
++/* A window into a pool. */
++struct slice {
++	struct pool *pool;
++	uint32_t offset;
++	uint32_t pitch;
++	int width, height;
++};
++
++static bool resolve(void *library, const char *name, void **slot)
++{
++	*slot = android_dlsym(library, name);
++	if (*slot == NULL)
++		fprintf(stderr, "no %s\n", name);
++	return *slot != NULL;
++}
++
++#define RESOLVE(library, name, slot) resolve(library, name, (void **)&(slot))
++
++static bool load_nvidia(void)
++{
++	const hw_module_t *module = NULL;
++	void *nvrm = android_dlopen("libnvrm.so", RTLD_LAZY);
++	void *nvgr = android_dlopen("libnvgr.so", RTLD_LAZY);
++
++	if (nvrm == NULL || nvgr == NULL) {
++		fprintf(stderr, "no %s\n", nvrm == NULL ? "libnvrm.so" : "libnvgr.so");
++		return false;
++	}
++	if (hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &module) != 0 ||
++	    module == NULL) {
++		fprintf(stderr, "no allocator module\n");
++		return false;
++	}
++	allocator = (gralloc_module_t *)module;
++	if (allocator->perform == NULL || allocator->unregisterBuffer == NULL) {
++		fprintf(stderr, "the allocator imports nothing\n");
++		return false;
++	}
++
++	return RESOLVE(nvrm, "NvRmMemHandleFromFd", nv.memory_from_fd) &&
++	       RESOLVE(nvrm, "NvRmMemHandleFree", nv.memory_free) &&
++	       RESOLVE(nvrm, "NvRmMemGetSize", nv.memory_size) &&
++	       RESOLVE(nvrm, "NvRmMemWrite", nv.memory_write) &&
++	       RESOLVE(nvrm, "NvRmSurfaceInitRmPitch", nv.describe_rows) &&
++	       RESOLVE(nvrm, "NvRmSurfaceComputeSize", nv.surface_size) &&
++	       RESOLVE(nvgr, "nvgr_import_nvrmsurface", nv.import) &&
++	       RESOLVE(nvgr, "nvgr_is_valid", nv.is_valid) &&
++	       RESOLVE(nvgr, "nvgr_get_memfd", nv.memfd) &&
++	       RESOLVE(nvgr, "nvgr_get_format", nv.format) &&
++	       RESOLVE(nvgr, "nvgr_get_stride", nv.stride) &&
++	       RESOLVE(nvgr, "nvgr_get_usage", nv.usage) &&
++	       RESOLVE(nvgr, "nvgr_get_surfaces", nv.surfaces);
++}
++
++static uint64_t align_up(uint64_t value, uint64_t grain)
++{
++	return (value + grain - 1) / grain * grain;
++}
++
++/* The bytes of its pool a slice owns as libnvrm reckons them. */
++static uint64_t slice_reach(const struct slice *slice)
++{
++	return align_up((uint64_t)slice->pitch *
++	                align_up(slice->height, SIZE_ROWS), SIZE_GRAIN);
++}
++
++/* A pool of at least `bytes`, magenta all over. */
++static bool pool_open(struct pool *pool, uint64_t bytes)
++{
++	const uint32_t row = POOL_WIDTH * 4;
++	const int rows = (int)((bytes + row - 1) / row);
++	static uint8_t paint[1 << 20];
++	uint32_t stride = 0;
++	struct stat st;
++
++	memset(pool, 0, sizeof(*pool));
++	if (hybris_gralloc_allocate(POOL_WIDTH, rows, HAL_PIXEL_FORMAT_RGBA_8888,
++	                            GRALLOC_USAGE_HW_TEXTURE |
++	                            GRALLOC_USAGE_HW_COMPOSER,
++	                            &pool->handle, &stride) != 0 ||
++	    pool->handle == NULL) {
++		fprintf(stderr, "gralloc refused a pool of %dx%d\n", POOL_WIDTH,
++		        rows);
++		return false;
++	}
++
++	const int fd = nv.memfd(pool->handle);
++	if (fd < 0 || fstat(fd, &st) != 0) {
++		fprintf(stderr, "a pool's memory has no file\n");
++		return false;
++	}
++	pool->ino = st.st_ino;
++	if (nv.memory_from_fd(fd, &pool->memory) != 0 || pool->memory == NULL) {
++		fprintf(stderr, "libnvrm would not take a pool's memory\n");
++		return false;
++	}
++	pool->size = nv.memory_size(pool->memory);
++	if (pool->size < bytes) {
++		fprintf(stderr, "a pool holds %u bytes of the %llu asked\n",
++		        pool->size, (unsigned long long)bytes);
++		return false;
++	}
++
++	for (size_t i = 0; i < sizeof(paint); i += 4)
++		memcpy(paint + i, magenta, 4);
++	for (uint32_t at = 0; at < pool->size; at += sizeof(paint)) {
++		const uint32_t left = pool->size - at;
++		nv.memory_write(pool->memory, at, paint,
++		                left < sizeof(paint) ? left : sizeof(paint));
++	}
++	return true;
++}
++
++static void pool_close(struct pool *pool)
++{
++	if (pool->memory != NULL)
++		nv.memory_free(pool->memory);
++	if (pool->handle != NULL)
++		hybris_gralloc_release(pool->handle, 1);
++}
++
++/* One pixel of `rgb` at `alpha`, premultiplied, in the order of
++ * `format`. */
++static void put(uint8_t *at, const struct format *format, const uint8_t rgb[3],
++                uint8_t alpha)
++{
++	at[format->red] = rgb[0] * alpha / 255;
++	at[1] = rgb[1] * alpha / 255;
++	at[format->blue] = rgb[2] * alpha / 255;
++	at[3] = alpha;
++}
++
++/* The slice's picture into its pool: the colour at the layer's alpha, with
++ * every other band of STRIPE rows -- the first or the second, by `band` --
++ * halfway to white, the corners over it and magenta past the width. An
++ * opaque slice is drawn at full strength, with no alpha in the right half
++ * of each row. */
++static bool paint_slice(const struct slice *slice, const struct format *format,
++                        const uint8_t rgb[3], uint8_t alpha, bool opaque,
++                        int band)
++{
++	static const uint8_t corners[4][3] = {
++		{ 0xff, 0x00, 0x00 }, { 0x00, 0xff, 0x00 },
++		{ 0x00, 0x00, 0xff }, { 0xff, 0xff, 0xff },
++	};
++	const size_t bytes = (size_t)slice->pitch * slice->height;
++	uint8_t *pixels = malloc(bytes);
++	uint8_t lit[3];
++
++	if (pixels == NULL)
++		return false;
++	for (int c = 0; c < 3; ++c)
++		lit[c] = rgb[c] + (0xff - rgb[c]) / 2;
++
++	for (int y = 0; y < slice->height; ++y) {
++		uint8_t *row = pixels + (size_t)y * slice->pitch;
++		const uint8_t *colour = y / STRIPE % 2 == band ? lit : rgb;
++		const bool top = y < CORNER;
++		const bool bottom = y >= slice->height - CORNER;
++
++		for (int x = 0; x < slice->width; ++x) {
++			const bool left = x < CORNER;
++			const bool right = x >= slice->width - CORNER;
++			const uint8_t *c = colour;
++
++			if ((top || bottom) && (left || right))
++				c = corners[(bottom ? 2 : 0) + (right ? 1 : 0)];
++			put(row + x * 4, format, c, opaque ? 0xff : alpha);
++			if (opaque && x >= slice->width / 2)
++				row[x * 4 + 3] = 0x00;
++		}
++		for (uint32_t x = slice->width * 4; x < slice->pitch; x += 4)
++			memcpy(row + x, magenta, 4);
++	}
++
++	nv.memory_write(slice->pool->memory, slice->offset, pixels, bytes);
++	free(pixels);
++	return true;
++}
++
++/* The slice as a buffer of the allocator's own: its rows described over
++ * the pool's memory, the description wrapped by libnvgr. Tells what the
++ * libraries made of it. */
++static bool import_slice(struct ANativeWindowBuffer *buffer,
++                         const struct slice *slice,
++                         const struct format *format, int index)
++{
++	uint32_t surface[SURFACE_ROOM] __attribute__((aligned(8)));
++	const uint64_t reach = slice_reach(slice);
++	buffer_handle_t handle = NULL;
++	const void *described = NULL;
++	size_t count = 0;
++	struct stat st;
++	char what[320];
++
++	memset(surface, 0, sizeof(surface));
++	nv.describe_rows(surface, slice->width, slice->height, 0, format->code,
++	                 COLOR_TAG_RGB, slice->pitch, slice->pool->memory,
++	                 slice->offset);
++	const uint32_t sized = nv.surface_size(surface);
++	snprintf(what, sizeof(what),
++	         "slice %d: libnvrm reckons its %dx%d rows of %u bytes as %u bytes, %u in the description, %llu by the rule",
++	         index, slice->width, slice->height, slice->pitch, sized,
++	         surface[SURFACE_SIZE], (unsigned long long)reach);
++	stack_check(sized == reach && surface[SURFACE_SIZE] == reach, what);
++
++	const int imported = nv.import(surface, 1, &handle);
++	if (imported != 0 || handle == NULL) {
++		snprintf(what, sizeof(what),
++		         "slice %d: libnvgr imports it (%d, handle %p)", index,
++		         imported, (const void *)handle);
++		stack_check(false, what);
++		return false;
++	}
++
++	nv.surfaces(handle, &described, &count);
++	const uint32_t *word = described;
++	const int fd = nv.memfd(handle);
++	const bool same_memory = fd >= 0 && fstat(fd, &st) == 0 &&
++	                         st.st_ino == slice->pool->ino;
++	const bool as_described = word != NULL && count == 1 &&
++		word[SURFACE_WIDTH] == (uint32_t)slice->width &&
++		word[SURFACE_HEIGHT] == (uint32_t)slice->height &&
++		word[SURFACE_LAYOUT] == LAYOUT_PITCH &&
++		word[SURFACE_PITCH] == slice->pitch &&
++		word[SURFACE_OFFSET] == slice->offset;
++	snprintf(what, sizeof(what),
++	         "slice %d: %dx%d at %u in rows of %u: the buffer is %s, format %d, stride %d, usage 0x%x, %zu surface(s) of %ux%u at %u in rows of %u, layout %u, %s",
++	         index, slice->width, slice->height, slice->offset, slice->pitch,
++	         nv.is_valid(handle) ? "valid" : "INVALID", nv.format(handle),
++	         nv.stride(handle), nv.usage(handle), count,
++	         word ? word[SURFACE_WIDTH] : 0, word ? word[SURFACE_HEIGHT] : 0,
++	         word ? word[SURFACE_OFFSET] : 0, word ? word[SURFACE_PITCH] : 0,
++	         word ? word[SURFACE_LAYOUT] : 0,
++	         same_memory ? "the pool's memory" : "OTHER memory");
++	stack_check(nv.is_valid(handle) && nv.format(handle) == format->hal &&
++	            nv.stride(handle) == (int)(slice->pitch / 4) &&
++	            as_described && same_memory, what);
++
++	memset(buffer, 0, sizeof(*buffer));
++	buffer->width = slice->width;
++	buffer->height = slice->height;
++	buffer->stride = nv.stride(handle);
++	buffer->format = format->hal;
++	buffer->usage = nv.usage(handle);
++	buffer->handle = handle;
++	return true;
++}
++
++/* The reverse of the import: the allocator forgets the buffer, and its
++ * handle is closed and gone. */
++static bool release_slice(buffer_handle_t handle)
++{
++	const int forgotten = allocator->unregisterBuffer(allocator, handle);
++
++	native_handle_close(handle);
++	native_handle_delete((native_handle_t *)handle);
++	return forgotten == 0;
++}
++
++/* Where each layer lies, how it looks and how its slices are laid out --
++ * layer 0 over the whole display, the rest tiles a third of the display
++ * wide and a quarter high from its top left corner to its bottom right. */
++struct layer_plan {
++	int x, y;
++	struct slice slices[STACK_BUFFERS];
++	const uint8_t *rgb;
++	uint8_t alpha;
++	bool opaque;
++};
++
++static void plan_layer(struct layer_plan *plan, int index, int count,
++                       int width, int height)
++{
++	static const uint8_t colours[][3] = {
++		{ 0xe0, 0x40, 0x40 }, { 0x40, 0xc0, 0x40 }, { 0x40, 0x60, 0xe0 },
++		{ 0xe0, 0xc0, 0x30 }, { 0xc0, 0x40, 0xc0 }, { 0x30, 0xc0, 0xc0 },
++		{ 0xe0, 0x80, 0x30 }, { 0x90, 0x90, 0x90 },
++	};
++	static const uint8_t ground[3] = { 0x20, 0x20, 0x28 };
++	int w = width, h = height;
++	uint32_t pitch = align_up((uint64_t)width * 4, SLICE_GRAIN);
++
++	memset(plan, 0, sizeof(*plan));
++	plan->rgb = ground;
++	plan->alpha = 0xff;
++	plan->opaque = true;
++	if (index > 0) {
++		const int tiles = count - 1;
++
++		w = width / 3;
++		h = height / 4;
++		if (tiles > 1) {
++			plan->x = (width - w) * (index - 1) / (tiles - 1);
++			plan->y = (height - h) * (index - 1) / (tiles - 1);
++		}
++		/* A row longer than its pixels, as a client's may be. */
++		pitch = align_up((uint64_t)w * 4, SLICE_GRAIN) + SLICE_GRAIN;
++		plan->rgb = colours[(index - 1) % (sizeof(colours) / sizeof(colours[0]))];
++		plan->opaque = index % 2 == 1;
++		plan->alpha = plan->opaque ? 0xff : 0x80;
++	}
++	for (int b = 0; b < STACK_BUFFERS; ++b) {
++		plan->slices[b].width = w;
++		plan->slices[b].height = h;
++		plan->slices[b].pitch = pitch;
++	}
++}
++
++int main(int argc, char **argv)
++{
++	const struct format *format = &rgba;
++	int count = 10, frames = 300;
++	bool apart = false;
++	int width, height, opt;
++
++	while ((opt = getopt(argc, argv, "l:n:ba")) != -1) {
++		switch (opt) {
++		case 'l': count = atoi(optarg); break;
++		case 'n': frames = atoi(optarg); break;
++		case 'b': format = &bgra; break;
++		case 'a': apart = true; break;
++		default: count = 0; break;
++		}
++	}
++	if (count < 1 || frames < 1) {
++		fprintf(stderr, "usage: %s [-l layers] [-n frames] [-b] [-a]\n",
++		        argv[0]);
++		return 1;
++	}
++
++	hwc2_compat_display_t *display = stack_open_display(&width, &height);
++	if (display == NULL)
++		return 1;
++	hybris_gralloc_initialize(0);
++	if (!load_nvidia())
++		return 1;
++
++	const int slices = count * STACK_BUFFERS;
++	struct layer_plan *plans = calloc(count, sizeof(*plans));
++	struct pool *pools = calloc(apart ? slices : 1, sizeof(*pools));
++	struct stack_layer *layers = calloc(count, sizeof(*layers));
++	if (plans == NULL || pools == NULL || layers == NULL)
++		return 1;
++
++	/* Every slice past the one before it, at the next grain and a grain
++	 * of magenta apart, as a pool's buffers lie; or alone in a pool of
++	 * its own, a grain in. */
++	uint64_t next = SLICE_GRAIN, shared = 0;
++	for (int i = 0; i < count; ++i) {
++		plan_layer(&plans[i], i, count, width, height);
++		for (int b = 0; b < STACK_BUFFERS; ++b) {
++			struct slice *slice = &plans[i].slices[b];
++
++			if (apart) {
++				slice->pool = &pools[i * STACK_BUFFERS + b];
++				slice->offset = SLICE_GRAIN;
++				if (!pool_open(slice->pool,
++				               slice->offset + slice_reach(slice)))
++					return 1;
++				continue;
++			}
++			slice->pool = &pools[0];
++			slice->offset = (uint32_t)next;
++			next = align_up(next + (uint64_t)slice->pitch * slice->height,
++			                SLICE_GRAIN) + SLICE_GRAIN;
++			if (slice->offset + slice_reach(slice) > shared)
++				shared = slice->offset + slice_reach(slice);
++		}
++	}
++	if (!apart && !pool_open(&pools[0], shared))
++		return 1;
++	printf("%d layers over %dx%d in %s, %d frames, %s\n", count, width,
++	       height, format->name, frames,
++	       apart ? "each slice in a pool of its own" : "all slices in one pool");
++
++	for (int i = 0; i < count; ++i) {
++		struct layer_plan *plan = &plans[i];
++
++		for (int b = 0; b < STACK_BUFFERS; ++b) {
++			if (!paint_slice(&plan->slices[b], format, plan->rgb,
++			                 plan->alpha, plan->opaque, b) ||
++			    !import_slice(&layers[i].buffers[b], &plan->slices[b],
++			                  format, i * STACK_BUFFERS + b))
++				return stack_verdict();
++			layers[i].made++;
++		}
++		layers[i].hwc = stack_add_layer(display, i + 1, plan->x, plan->y,
++		                                plan->slices[0].width,
++		                                plan->slices[0].height,
++		                                plan->opaque ? HWC2_BLEND_MODE_NONE :
++		                                HWC2_BLEND_MODE_PREMULTIPLIED);
++		if (layers[i].hwc == NULL)
++			return 1;
++	}
++
++	stack_show(display, layers, count, frames);
++
++	stack_destroy(display, layers, count);
++	int kept = 0;
++	for (int i = 0; i < count; ++i)
++		for (int b = 0; b < layers[i].made; ++b)
++			kept += !release_slice(layers[i].buffers[b].handle);
++	char what[80];
++	snprintf(what, sizeof(what),
++	         "the allocator forgets every slice (%d it would not)", kept);
++	stack_check(kept == 0, what);
++	for (int p = 0; p < (apart ? slices : 1); ++p)
++		pool_close(&pools[p]);
++	free(layers);
++	free(pools);
++	free(plans);
++
++	return stack_verdict();
++}
+-- 
+2.56.1
+
