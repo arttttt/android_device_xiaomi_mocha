@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:02:08 +0200
+Subject: [PATCH] output: a cursor move a backend shows at once asks for no
+ frame
+
+Every move of a hardware cursor asked for a frame, as a backend whose
+moves go with the next commit needs one; a backend that moves the
+cursor at once then drew and committed a frame for each move all the
+same, with nothing in it changed.
+
+A backend says its moves show at once, and then asks for a frame itself
+only for a move it cannot show so.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/wlr/interfaces/wlr_output.h | 7 +++++++
+ types/output/cursor.c               | 4 +++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/subprojects/wlroots-0.20.x/include/wlr/interfaces/wlr_output.h b/subprojects/wlroots-0.20.x/include/wlr/interfaces/wlr_output.h
+index 6da2c2c..c6767e7 100644
+--- a/subprojects/wlroots-0.20.x/include/wlr/interfaces/wlr_output.h
++++ b/subprojects/wlroots-0.20.x/include/wlr/interfaces/wlr_output.h
+@@ -53,6 +53,13 @@ struct wlr_output_impl {
+ 	 * The position is relative to the cursor hotspot, see set_cursor.
+ 	 */
+ 	bool (*move_cursor)(struct wlr_output *output, int x, int y);
++	/**
++	 * Whether move_cursor shows the cursor at its new position by itself,
++	 * with no commit after it, and asks for a frame (see
++	 * wlr_output_update_needs_frame()) only for a move it cannot show so.
++	 * Otherwise every move asks for a frame, which carries it.
++	 */
++	bool move_cursor_at_once;
+ 	/**
+ 	 * Cleanup backend-specific resources tied to the output.
+ 	 */
+diff --git a/subprojects/wlroots-0.20.x/types/output/cursor.c b/subprojects/wlroots-0.20.x/types/output/cursor.c
+index b63cf7a..2dcf530 100644
+--- a/subprojects/wlroots-0.20.x/types/output/cursor.c
++++ b/subprojects/wlroots-0.20.x/types/output/cursor.c
+@@ -41,7 +41,9 @@ static bool output_move_hardware_cursor(struct wlr_output *output, int x, int y)
+ 	if (!output->impl->move_cursor(output, x, y)) {
+ 		return false;
+ 	}
+-	wlr_output_update_needs_frame(output);
++	if (!output->impl->move_cursor_at_once) {
++		wlr_output_update_needs_frame(output);
++	}
+ 	return true;
+ }
+ 
+-- 
+2.56.1
+

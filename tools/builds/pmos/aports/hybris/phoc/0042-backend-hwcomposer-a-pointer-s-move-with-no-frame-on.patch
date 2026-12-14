@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:03:23 +0200
+Subject: [PATCH] backend/hwcomposer: a pointer's move with no frame, once a
+ refresh
+
+The composer placed the sprite as soon as it was told where, and
+wlroots drew and committed a whole frame after every move all the same,
+one each refresh while the pointer moved: the moves cost the frames
+they were to spare.
+
+A move the composer places alone asks for no frame now; one that takes
+the sprite off the display or back on, or comes before the composer
+holds it on the cursor, still asks for one, which carries it. The
+composer is told at most once a refresh, as SurfaceFlinger tells it at
+most once a frame: a move after a quiet while at once, the last of
+those that come quicker when the refresh is over.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/cursor.c  | 76 +++++++++++++++++++++++++++++-------
+ backend/hwcomposer/output.c  |  3 +-
+ include/backend/hwcomposer.h |  5 +++
+ 3 files changed, 69 insertions(+), 15 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/cursor.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/cursor.c
+index 9179679..ef4c9ab 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/cursor.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/cursor.c
+@@ -7,14 +7,18 @@
+ #include <wlr/util/transform.h>
+ 
+ #include "backend/hwcomposer.h"
++#include "util/time.h"
+ 
+ /*
+  * The pointer goes to the composer as a layer of cursor composition over all
+  * others, which it puts on the display controller's cursor: a sprite of the
+  * controller's own, placed by a register that latches on the next vertical
+  * blank, with no frame. So a move goes to the composer at once, between
+- * frames, as SurfaceFlinger sends one; the sprite, and whether it shows, go
+- * with frames, the layer named in every one while the pointer shows.
++ * frames, as SurfaceFlinger sends one, and asks for no frame; the sprite, and
++ * whether it shows, go with frames, the layer named in every one while the
++ * pointer shows. Moves go at most once a refresh, as SurfaceFlinger sends
++ * them at most once a frame: one after a quiet while at once, the last of
++ * those that come quicker when the refresh is over.
+  *
+  * A composer that puts the layer on no cursor asks for it to be of another
+  * composition: of device composition, which the frame shows it as, or of
+@@ -23,11 +27,16 @@
+  * is lit again.
+  */
+ 
++static int handle_throttle(void *data);
++
+ bool hwcomposer_cursor_init(struct wlr_hwcomposer_output *output) {
+ 	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
+ 	*cursor = (struct wlr_hwcomposer_cursor){0};
+-	return wlr_drm_format_set_add(&cursor->formats, DRM_FORMAT_ABGR8888,
+-		DRM_FORMAT_MOD_INVALID);
++	cursor->throttle = wl_event_loop_add_timer(output->backend->event_loop,
++		handle_throttle, output);
++	return cursor->throttle != NULL &&
++		wlr_drm_format_set_add(&cursor->formats, DRM_FORMAT_ABGR8888,
++			DRM_FORMAT_MOD_INVALID);
+ }
+ 
+ void hwcomposer_cursor_finish(struct wlr_hwcomposer_output *output) {
+@@ -39,6 +48,10 @@ void hwcomposer_cursor_finish(struct wlr_hwcomposer_output *output) {
+ 		wl_event_source_remove(cursor->give_up);
+ 		cursor->give_up = NULL;
+ 	}
++	if (cursor->throttle != NULL) {
++		wl_event_source_remove(cursor->throttle);
++		cursor->throttle = NULL;
++	}
+ 	wlr_drm_format_set_finish(&cursor->formats);
+ }
+ 
+@@ -100,6 +113,31 @@ bool hwcomposer_cursor_set(struct wlr_hwcomposer_output *output,
+ 	return true;
+ }
+ 
++// Where the sprite goes now, to the composer, which places it with no frame;
++// a move it refuses goes with a frame
++static void send_position(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	cursor->moved = false;
++	cursor->sent_msec = get_current_time_msec();
++	struct wlr_box frame = cursor_frame(cursor);
++	hwc2_error_t error = hwc2_compat_layer_set_cursor_position(
++		cursor->layer.hwc, frame.x, frame.y);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: moving the pointer failed: %d",
++			output->wlr_output.name, error);
++		cursor->placed = false;
++		wlr_output_update_needs_frame(&output->wlr_output);
++	}
++}
++
++static int handle_throttle(void *data) {
++	struct wlr_hwcomposer_output *output = data;
++	if (output->cursor.moved && output->cursor.placed) {
++		send_position(output);
++	}
++	return 0;
++}
++
+ bool hwcomposer_cursor_move(struct wlr_hwcomposer_output *output, int x, int y) {
+ 	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
+ 	struct wlr_output *wlr_output = &output->wlr_output;
+@@ -113,18 +151,24 @@ bool hwcomposer_cursor_move(struct wlr_hwcomposer_output *output, int x, int y)
+ 	cursor->x = point.x;
+ 	cursor->y = point.y;
+ 
+-	// A sprite off the display goes with the next frame, as one that comes
+-	// back on: a frame follows every move
+-	if (!cursor->placed || !hwcomposer_cursor_shows(output)) {
++	// A sprite that goes off the display or comes back on, or that the
++	// composer does not hold on the cursor yet, goes with a frame
++	bool shows = hwcomposer_cursor_shows(output);
++	if (shows != cursor->pending || (shows && !cursor->placed)) {
++		cursor->moved = false;
++		wlr_output_update_needs_frame(wlr_output);
+ 		return true;
+ 	}
+-	struct wlr_box frame = cursor_frame(cursor);
+-	hwc2_error_t error = hwc2_compat_layer_set_cursor_position(
+-		cursor->layer.hwc, frame.x, frame.y);
+-	if (error != HWC2_ERROR_NONE) {
+-		wlr_log(WLR_ERROR, "Output %s: moving the pointer failed: %d",
+-			wlr_output->name, error);
+-		cursor->placed = false;
++	if (!shows) {
++		return true;
++	}
++	int64_t period_msec = (output->refresh_period + 999999) / 1000000;
++	int64_t wait = cursor->sent_msec + period_msec - get_current_time_msec();
++	if (wait <= 0) {
++		send_position(output);
++	} else if (!cursor->moved) {
++		cursor->moved = true;
++		wl_event_source_timer_update(cursor->throttle, wait);
+ 	}
+ 	return true;
+ }
+@@ -167,6 +211,9 @@ bool hwcomposer_cursor_hand(struct wlr_hwcomposer_output *output, uint32_t z) {
+ 		.frame = cursor_frame(cursor),
+ 		.z = z,
+ 	};
++	// The frame carries the last move, at the vertical blank it shows on
++	cursor->moved = false;
++	cursor->sent_msec = get_current_time_msec();
+ 	hwcomposer_layer_set_state(&cursor->layer, &state);
+ 	if (!hwcomposer_layer_set_buffer(&cursor->layer, source.buffer,
+ 			source.native, hwcomposer_source_dup_fence(&source))) {
+@@ -240,6 +287,7 @@ void hwcomposer_cursor_forget(struct wlr_hwcomposer_output *output,
+ 
+ void hwcomposer_cursor_off(struct wlr_hwcomposer_output *output) {
+ 	output->cursor.placed = false;
++	output->cursor.moved = false;
+ }
+ 
+ void hwcomposer_cursor_lit(struct wlr_hwcomposer_output *output) {
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 90a4867..f9ff44b 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -533,6 +533,7 @@ static const struct wlr_output_impl output_impl = {
+ 	.get_primary_formats = output_get_primary_formats,
+ 	.set_cursor = output_set_cursor,
+ 	.move_cursor = output_move_cursor,
++	.move_cursor_at_once = true,
+ 	.get_cursor_formats = output_get_cursor_formats,
+ };
+ 
+@@ -588,7 +589,7 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	}
+ 
+ 	if (!hwcomposer_cursor_init(output)) {
+-		wlr_log(WLR_ERROR, "Failed to allocate the cursor's formats");
++		wlr_log(WLR_ERROR, "Failed to set up the cursor");
+ 		goto error_present;
+ 	}
+ 
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index 21f1928..61cdd9f 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -166,6 +166,11 @@ struct wlr_hwcomposer_cursor {
+ 	bool refused;
+ 	bool locked; // wlroots' software cursors, for it
+ 	struct wl_event_source *give_up; // while due
++	// The composer is told where the sprite goes at most once a refresh:
++	// when it last was, and whether a move waits for the timer since
++	int64_t sent_msec;
++	bool moved;
++	struct wl_event_source *throttle;
+ 	struct wlr_drm_format_set formats;
+ };
+ 
+-- 
+2.56.1
+
