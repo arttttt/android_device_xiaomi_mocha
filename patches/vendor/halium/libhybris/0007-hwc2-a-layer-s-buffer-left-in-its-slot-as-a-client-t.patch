@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 12:30:41 +0200
+Subject: [PATCH] hwc2: a layer's buffer left in its slot, as a client target's
+ may be
+
+hwc2_compat_layer_set_buffer() read the buffer whatever it was, so a
+client could not leave a layer's buffer in its slot and hand the slot
+alone, as it can a client target's: every frame took the composer's
+import of the buffer anew, and what the composer made of it, a Vulkan
+image among it, with it.
+
+A NULL buffer now goes to the composer as no handle, and the composer
+shows the buffer it took into the slot before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/hwc2_compatibility_layer.cpp          | 15 +++++++++------
+ .../hybris/hwc2/hwc2_compatibility_layer.h        |  6 ++++++
+ 2 files changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index d79f2c2..e667074 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -335,12 +335,15 @@ hwc2_error_t hwc2_compat_layer_set_buffer(hwc2_compat_layer_t* layer,
+                                           struct ANativeWindowBuffer* buffer,
+                                           const int32_t acquireFenceFd)
+ {
+-    android::sp<android::GraphicBuffer> target(
+-        new android::GraphicBuffer(buffer->handle,
+-            android::GraphicBuffer::WRAP_HANDLE,
+-            buffer->width, buffer->height,
+-            buffer->format, /* layerCount */ 1,
+-            buffer->usage, buffer->stride));
++    android::sp<android::GraphicBuffer> target = nullptr;
++
++    if (buffer) {
++        target = new android::GraphicBuffer(buffer->handle,
++                     android::GraphicBuffer::WRAP_HANDLE,
++                     buffer->width, buffer->height,
++                     buffer->format, /* layerCount */ 1,
++                     buffer->usage, buffer->stride);
++    }
+ 
+     android::sp<android::Fence> acquireFence(
+             new android::Fence(acquireFenceFd));
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index 99e2319..9a98c98 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -123,6 +123,11 @@ extern "C" {
+     hwc2_error_t hwc2_compat_display_present(hwc2_compat_display_t* display,
+                                      int32_t* outPresentFence);
+ 
++    /* A buffer goes to the composer in a slot of the client target's, or of
++     * a layer's: 64 each, as SurfaceFlinger has. One handed before into the
++     * same slot goes by the slot alone, buffer NULL, and the composer shows
++     * what it took then; one handed with its buffer takes the slot's place
++     * and lets the one before go. */
+     hwc2_error_t hwc2_compat_display_set_client_target(hwc2_compat_display_t* display,
+                                                uint32_t slot,
+                                                struct ANativeWindowBuffer* buffer,
+@@ -144,6 +149,7 @@ extern "C" {
+                                                  int32_t* outPresentFence,
+                                                  uint32_t* state);
+ 
++    /* Slots as for hwc2_compat_display_set_client_target. */
+     hwc2_error_t hwc2_compat_layer_set_buffer(hwc2_compat_layer_t* layer,
+                                               uint32_t slot,
+                                               struct ANativeWindowBuffer* buffer,
+-- 
+2.56.1
+

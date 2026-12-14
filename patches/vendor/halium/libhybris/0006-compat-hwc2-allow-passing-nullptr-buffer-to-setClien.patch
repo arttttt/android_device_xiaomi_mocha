@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikita Ukhrenkov <nikita.ukhrenkov@jolla.com>
+Date: Tue, 13 May 2025 15:29:53 +0300
+Subject: [PATCH] compat: hwc2: allow passing nullptr buffer to setClientTarget
+
+Make hwc2_compat_display_set_client_target properly handle null
+buffer argument by checking before dereferencing.
+
+Passing the buffer can be skipped if the server had already cached
+the buffer handle in the specified slot.
+
+(cherry picked from commit 64f32e1b8f1d64bc8797dca6d74524cb76efb8cd)
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/hwc2_compatibility_layer.cpp | 19 +++++++++++--------
+ 1 file changed, 11 insertions(+), 8 deletions(-)
+
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index 8008dc1..d79f2c2 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -287,17 +287,20 @@ hwc2_error_t hwc2_compat_display_set_client_target(hwc2_compat_display_t* displa
+                                             const int32_t acquireFenceFd,
+                                             android_dataspace_t dataspace)
+ {
+-    android::sp<android::GraphicBuffer> target(
+-        new android::GraphicBuffer(buffer->handle,
+-            android::GraphicBuffer::WRAP_HANDLE,
+-            buffer->width, buffer->height,
+-            buffer->format, /* layerCount */ 1,
+-            buffer->usage, buffer->stride));
++    android::sp<android::GraphicBuffer> target = nullptr;
++
++    if (buffer) {
++        target = new android::GraphicBuffer(buffer->handle,
++                     android::GraphicBuffer::WRAP_HANDLE,
++                     buffer->width, buffer->height,
++                     buffer->format, /* layerCount */ 1,
++                     buffer->usage, buffer->stride);
++    }
+ 
+     android::sp<android::Fence> acquireFence(
+             new android::Fence(acquireFenceFd));
+ 
+-    HWC2::Error error = display->self->setClientTarget(0, target,
++    HWC2::Error error = display->self->setClientTarget(slot, target,
+                                         acquireFence, HAL_DATASPACE_UNKNOWN);
+ 
+     return static_cast<hwc2_error_t>(error);
+@@ -342,7 +345,7 @@ hwc2_error_t hwc2_compat_layer_set_buffer(hwc2_compat_layer_t* layer,
+     android::sp<android::Fence> acquireFence(
+             new android::Fence(acquireFenceFd));
+ 
+-    HWC2::Error error = layer->self->setBuffer(0, target, acquireFence);
++    HWC2::Error error = layer->self->setBuffer(slot, target, acquireFence);
+ 
+     return static_cast<hwc2_error_t>(error);
+ }
+-- 
+2.56.1
+
