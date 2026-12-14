@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:10:34 +0200
+Subject: [PATCH] backend/hwcomposer: what the validate asked for, by name
+
+The backend saw only the counts a validate gives back, and refused a
+frame with changes without saying which. It now takes both lists after
+every validate, as SurfaceFlinger does, whatever the counts: the
+composer hands them back with its answer and may count changes under
+NONE as well as under HAS_CHANGES.
+
+The one layer is still of client composition, which a composer may not
+take over, so a type or a request asked of it still refuses the frame;
+the log now names them, and says so where the counts and the lists
+disagree. Display requests are hints and only logged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c | 50 ++++++++++++++++++++++++++++++++++---
+ 1 file changed, 47 insertions(+), 3 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index f1f07f5..6ea5c5f 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -178,6 +178,52 @@ static void wait_present(struct wlr_hwcomposer_output *output) {
+ 	finish_present(output, false);
+ }
+ 
++// What the validate asked for, read after every one whatever its counts: the
++// composer hands both lists back with its answer, and counts changes under
++// NONE as well as under HAS_CHANGES. The one layer is of client
++// composition, which a composer may not take over, so a type or a request
++// asked of it refuses the frame, and the log says which. The counts must
++// match the lists, which hold no layer but this one.
++static bool client_layer_unchanged(struct wlr_hwcomposer_output *output,
++		uint32_t num_types, uint32_t num_requests) {
++	hwc2_compat_changes_t *changes = NULL;
++	hwc2_error_t error = hwc2_compat_display_get_changes(output->display,
++		&changes);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: reading what the validate asked "
++			"for failed: %d", output->wlr_output.name, error);
++		return false;
++	}
++	int32_t type = hwc2_compat_changes_get_composition_type(changes,
++		output->layer);
++	int32_t layer_requests = hwc2_compat_changes_get_layer_requests(changes,
++		output->layer);
++	int32_t display_requests =
++		hwc2_compat_changes_get_display_requests(changes);
++	hwc2_compat_changes_destroy(changes);
++
++	uint32_t listed_types = type != HWC2_COMPOSITION_INVALID ? 1 : 0;
++	uint32_t listed_requests = layer_requests != 0 ? 1 : 0;
++	if (listed_types != num_types || listed_requests != num_requests) {
++		wlr_log(WLR_ERROR, "Output %s: the validate counted %"PRIu32
++			" type changes and %"PRIu32" layer requests, its lists hold "
++			"%"PRIu32" and %"PRIu32, output->wlr_output.name,
++			num_types, num_requests, listed_types, listed_requests);
++		return false;
++	}
++	if (display_requests != 0) {
++		wlr_log(WLR_DEBUG, "Output %s: display requests 0x%"PRIx32,
++			output->wlr_output.name, (uint32_t)display_requests);
++	}
++	if (type != HWC2_COMPOSITION_INVALID || layer_requests != 0) {
++		wlr_log(WLR_ERROR, "Output %s: the composer asks the client layer "
++			"to be composed as %"PRId32", with requests 0x%"PRIx32,
++			output->wlr_output.name, type, (uint32_t)layer_requests);
++		return false;
++	}
++	return true;
++}
++
+ static bool output_present(struct wlr_hwcomposer_output *output,
+ 		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
+ 	struct android_buffer *buffer = android_buffer_from_buffer(wlr_buffer);
+@@ -193,9 +239,7 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 			output->wlr_output.name, error);
+ 		return false;
+ 	}
+-	if (num_types != 0 || num_requests != 0) {
+-		wlr_log(WLR_ERROR, "Output %s: the composer asks for changes to "
+-			"the client layer", output->wlr_output.name);
++	if (!client_layer_unchanged(output, num_types, num_requests)) {
+ 		return false;
+ 	}
+ 	error = hwc2_compat_display_accept_changes(output->display);
+-- 
+2.56.1
+
