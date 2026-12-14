@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:26:22 +0200
+Subject: [PATCH] output: scan a fullscreen view out only when drawn at full
+ alpha
+
+A view's alpha and its surface's alpha multiplier were lost when it was
+scanned out: drawn, phoc blends it over black by them, and leaves it out
+at zero; shown itself, the buffer went as it was. A view drawn with
+either below one is drawn.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/output.c b/src/output.c
+index 95dbe74..0cfe890 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -30,6 +30,7 @@
+ #include <wlr/backend/drm.h>
+ #include <wlr/config.h>
+ #include <wlr/render/swapchain.h>
++#include <wlr/types/wlr_alpha_modifier_v1.h>
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_gamma_control_v1.h>
+ #include <wlr/types/wlr_output_layout.h>
+@@ -429,6 +430,23 @@ count_surface_iterator (PhocOutput         *output,
+ }
+ 
+ 
++/*
++ * Whether the view's surface is drawn at full alpha: neither the view's own
++ * alpha nor the surface's multiplier make it see-through.
++ */
++static bool
++view_drawn_opaque (PhocView *view)
++{
++  const struct wlr_alpha_modifier_surface_v1_state *modifier;
++
++  if (phoc_view_get_alpha (view) < 1.0f)
++    return false;
++
++  modifier = wlr_alpha_modifier_v1_get_surface_state (view->wlr_surface);
++  return modifier == NULL || modifier->multiplier >= 1.0;
++}
++
++
+ /*
+  * Whether the surface's buffer lies on the output's pixels one to one: whole,
+  * and scaled by just what the output's scale undoes - by the surface's own
+@@ -513,6 +531,9 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   if (wlr_surface->buffer == NULL)
+     return false;
+ 
++  if (!view_drawn_opaque (view))
++    return false;
++
+   if (!surface_buffer_matches_output (wlr_surface, wlr_output))
+     return false;
+ 
+-- 
+2.56.1
+

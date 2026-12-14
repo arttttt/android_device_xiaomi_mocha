@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:26:01 +0200
+Subject: [PATCH] output-shield: no client's buffer shown itself while the
+ shield is up
+
+A fullscreen view whose buffer the output could show itself was shown
+so with the shield up, as when the shell goes away or an output is set
+up anew: the shield is drawn at the end of a frame phoc draws, and a
+frame scanned out is not drawn. The view showed through it.
+
+The shield holds the output's lock against scan-out from the moment it
+is drawn until it is down, through the fade.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output-shield.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/output-shield.c b/src/output-shield.c
+index ec24e1b..b811429 100644
+--- a/src/output-shield.c
++++ b/src/output-shield.c
+@@ -45,6 +45,9 @@ struct _PhocOutputShield {
+   PhocPropertyEaser  *easer;
+ 
+   gulong              render_end_id;
++  /* Whether the output is kept from showing a client's buffer itself, which
++   * the shield would not cover */
++  gboolean            scanout_locked;
+ };
+ 
+ static void phoc_output_shield_animatable_interface_init (PhocAnimatableInterface *iface);
+@@ -139,6 +142,10 @@ stop_render (PhocOutputShield *self)
+   if (self->spinner)
+     phoc_bling_unmap (PHOC_BLING (self->spinner));
+ 
++  if (self->scanout_locked && self->output)
++    wlr_output_lock_attach_render (self->output->wlr_output, false);
++  self->scanout_locked = FALSE;
++
+   if (renderer)
+     g_clear_signal_handler (&self->render_end_id, renderer);
+ }
+@@ -190,6 +197,9 @@ start_render (PhocOutputShield *self, gboolean show_spinner)
+                                                   "render-end",
+                                                   G_CALLBACK (on_render),
+                                                   self);
++  /* Drawn over every frame until it is down, fading included */
++  wlr_output_lock_attach_render (output, true);
++  self->scanout_locked = TRUE;
+ }
+ 
+ 
+-- 
+2.56.1
+

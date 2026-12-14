@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:26:08 +0200
+Subject: [PATCH] output: no client's buffer shown itself under what phoc draws
+ over it
+
+The display cutouts, the touch points and the damage highlights phoc is
+asked to draw over every frame were not drawn while a fullscreen view
+was scanned out. A frame with any of them is drawn.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/output.c b/src/output.c
+index f6d46de..95dbe74 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -488,6 +488,12 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   if (priv->blings)
+     return false;
+ 
++  /* What phoc draws over every frame when asked to */
++  if (priv->cutouts_texture ||
++      phoc_server_check_debug_flags (server, PHOC_SERVER_DEBUG_FLAG_TOUCH_POINTS) ||
++      phoc_server_check_debug_flags (server, PHOC_SERVER_DEBUG_FLAG_DAMAGE_TRACKING))
++    return false;
++
+   if (phoc_output_has_layer (self, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY))
+     return false;
+ 
+-- 
+2.56.1
+

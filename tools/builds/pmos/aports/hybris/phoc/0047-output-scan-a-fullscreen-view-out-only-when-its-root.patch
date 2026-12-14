@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:27:15 +0200
+Subject: [PATCH] output: scan a fullscreen view out only when its root covers
+ the output
+
+The test of a view to scan out counted its surfaces, and took one that
+was not its root, or none, as well as the root; and it took the root's
+size for where it lies: a view that moves its root, as one whose window
+geometry starts off its surface's origin, was shown from the output's
+corner, while drawn it lies off it, and input goes where it is drawn.
+
+The view must meet the output with its root alone, which phoc draws over
+all of the output's pixels with a buffer as large as the output: where
+phoc draws it is worked out as drawing does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output.c | 58 +++++++++++++++++++++++++++++++++++-----------------
+ 1 file changed, 39 insertions(+), 19 deletions(-)
+
+diff --git a/src/output.c b/src/output.c
+index 0cfe890..0dafa7e 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -417,16 +417,32 @@ surface_send_frame_done_iterator (PhocOutput         *output,
+ }
+ 
+ 
++/* The surfaces of a view that meet an output: how many, and the last one
++ * with where phoc draws it on the output's pixels */
++typedef struct {
++  size_t              count;
++  struct wlr_surface *surface;
++  struct wlr_box      dst;
++} PhocScanOutSurfaces;
++
++
+ static void
+-count_surface_iterator (PhocOutput         *output,
+-                        struct wlr_surface *wlr_surface,
+-                        struct wlr_box     *box,
+-                        float               scale,
+-                        void               *data)
++scan_out_surface_iterator (PhocOutput         *output,
++                           struct wlr_surface *wlr_surface,
++                           struct wlr_box     *box,
++                           float               scale,
++                           void               *data)
+ {
+-  size_t *n = data;
++  PhocScanOutSurfaces *met = data;
++
++  /* As render_surface_iterator places it */
++  met->dst = *box;
++  phoc_utils_scale_box (&met->dst, scale);
++  phoc_utils_scale_box (&met->dst, output->wlr_output->scale);
++  phoc_output_transform_box (output, &met->dst);
+ 
+-  (*n)++;
++  met->surface = wlr_surface;
++  met->count++;
+ }
+ 
+ 
+@@ -448,16 +464,20 @@ view_drawn_opaque (PhocView *view)
+ 
+ 
+ /*
+- * Whether the surface's buffer lies on the output's pixels one to one: whole,
+- * and scaled by just what the output's scale undoes - by the surface's own
+- * scale, or by a viewport, as clients scaling fractionally show their buffers
+- * at a scale of 1.
++ * Whether the surface's buffer, drawn at dst, lies on the output's pixels one
++ * to one: whole, turned as the output is, as large as the output, and drawn
++ * over all of it - whatever scaled it there, the surface's own scale or a
++ * viewport (clients scaling fractionally show their buffers at a scale of 1),
++ * and wherever the view put its root.
+  */
+ static bool
+-surface_buffer_matches_output (struct wlr_surface *wlr_surface, struct wlr_output *wlr_output)
++surface_buffer_matches_output (struct wlr_surface    *wlr_surface,
++                               const struct wlr_box  *dst,
++                               struct wlr_output     *wlr_output)
+ {
+   int width = wlr_surface->current.buffer_width;
+   int height = wlr_surface->current.buffer_height;
++  const struct wlr_box whole = { .width = wlr_output->width, .height = wlr_output->height };
+   struct wlr_fbox src;
+ 
+   if (wlr_surface->current.transform != wlr_output->transform)
+@@ -467,9 +487,8 @@ surface_buffer_matches_output (struct wlr_surface *wlr_surface, struct wlr_outpu
+   if (src.x != 0 || src.y != 0 || src.width != width || src.height != height)
+     return false;
+ 
+-  wlr_output_transform_coords (wlr_surface->current.transform, &width, &height);
+-  return width == (int) roundf (wlr_surface->current.width * wlr_output->scale) &&
+-    height == (int) roundf (wlr_surface->current.height * wlr_output->scale);
++  return width == wlr_output->width && height == wlr_output->height &&
++    wlr_box_equal (dst, &whole);
+ }
+ 
+ 
+@@ -481,7 +500,7 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   PhocInput *input = phoc_server_get_input (server);
+   PhocDesktop *desktop = phoc_server_get_desktop (server);
+   struct wlr_output *wlr_output = self->wlr_output;
+-  size_t n_surfaces = 0;
++  PhocScanOutSurfaces met = { 0 };
+   struct wlr_surface *wlr_surface;
+ 
+   g_assert (PHOC_IS_VIEW (view));
+@@ -518,8 +537,9 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   if (!phoc_view_is_mapped (view))
+     return false;
+ 
+-  phoc_output_view_for_each_surface (self, view, count_surface_iterator, &n_surfaces);
+-  if (n_surfaces > 1)
++  /* The view's root alone: no subsurface, popup, nor a root off the output */
++  phoc_output_view_for_each_surface (self, view, scan_out_surface_iterator, &met);
++  if (met.count != 1 || met.surface != view->wlr_surface)
+     return false;
+ 
+   if (PHOC_IS_XWAYLAND_SURFACE (view)) {
+@@ -534,7 +554,7 @@ scan_out_fullscreen_view (PhocOutput *self, PhocView *view, struct wlr_output_st
+   if (!view_drawn_opaque (view))
+     return false;
+ 
+-  if (!surface_buffer_matches_output (wlr_surface, wlr_output))
++  if (!surface_buffer_matches_output (wlr_surface, &met.dst, wlr_output))
+     return false;
+ 
+   if (!wlr_output_is_direct_scanout_allowed (wlr_output))
+-- 
+2.56.1
+
