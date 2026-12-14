@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 19:22:36 +0200
+Subject: [PATCH] hwc2: move a cursor layer at once
+
+Layer::setCursorPosition is there in compat/hwc2, but the C API had no
+way to reach it, and the command it writes waited in the queue for the
+next validate. HWC2 has a cursor's position set between a present and
+the next validate, from any thread, for a composer that puts a layer of
+cursor composition on a cursor plane to move it with no frame: so the
+C API now names it, and the Android half sends the command at once,
+alone, a refusal of it the call's error. SurfaceFlinger moves a cursor
+the same way, by the position alone, in a transaction of its own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/hwc2/hwc2.c                                    | 2 ++
+ hybris/include/hybris/hwc2/hwc2_compatibility_layer.h | 4 ++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/hybris/hwc2/hwc2.c b/hybris/hwc2/hwc2.c
+index 9d28e81..f2a0e6d 100644
+--- a/hybris/hwc2/hwc2.c
++++ b/hybris/hwc2/hwc2.c
+@@ -118,6 +118,8 @@ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t, hwc2_compat_layer_set_z_order,
+                            hwc2_compat_layer_t*, uint32_t);
+ HYBRIS_IMPLEMENT_FUNCTION1(hwc2, hwc2_layer_t, hwc2_compat_layer_get_id,
+                            hwc2_compat_layer_t*);
++HYBRIS_IMPLEMENT_FUNCTION3(hwc2, hwc2_error_t, hwc2_compat_layer_set_cursor_position,
++                           hwc2_compat_layer_t*, int32_t, int32_t);
+ 
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, int32_t, hwc2_compat_out_fences_get_fence,
+                            hwc2_compat_out_fences_t*, hwc2_compat_layer_t*);
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index 9a98c98..ce9e747 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -179,6 +179,10 @@ extern "C" {
+     hwc2_error_t hwc2_compat_layer_set_z_order(hwc2_compat_layer_t* layer,
+                                        uint32_t z);
+     hwc2_layer_t hwc2_compat_layer_get_id(hwc2_compat_layer_t* layer);
++    // Moves a layer of cursor composition the composer took as one, between
++    // a present and the next validate, at once: no frame goes with it.
++    hwc2_error_t hwc2_compat_layer_set_cursor_position(hwc2_compat_layer_t* layer,
++                                               int32_t x, int32_t y);
+ 
+     int32_t hwc2_compat_out_fences_get_fence(hwc2_compat_out_fences_t* fences,
+                                              hwc2_compat_layer_t* layer);
+-- 
+2.56.1
+
