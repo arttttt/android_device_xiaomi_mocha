@@ -386,7 +386,7 @@ index 6d4f314..ff14177 100644
  		return true;
 diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/submit.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/submit.c
 new file mode 100644
-index 0000000..32d8190
+index 0000000..3bab227
 --- /dev/null
 +++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/submit.c
 @@ -0,0 +1,319 @@
@@ -705,12 +705,12 @@ index 0000000..32d8190
 +}
 +
 +void hwcomposer_submit_off(struct wlr_hwcomposer_output *output) {
-+	// The next frame shown is logged, whatever it is
++	// What the log of frames tells the next one shown from starts over
 +	output->scanning_out = false;
 +	output->stacked = 0;
 +}
 diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
-index 0512ce3..fa716c4 100644
+index 0512ce3..1021edf 100644
 --- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
 +++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
 @@ -232,6 +232,16 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
@@ -718,9 +718,9 @@ index 0512ce3..fa716c4 100644
  void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output);
  
 +// Hands the composer a frame - the primary buffer, the output layers of the
-+// state over it, the pointer over all - once the frame before shows: a
++// state over it, the pointer over all - once the frame before is done with: a
 +// commit's, of the sequence number given, or, with NULL, the frame presented
-+// last shown again. False if the composer refused it.
++// last shown again. True if the composer took it.
 +bool hwcomposer_submit(struct wlr_hwcomposer_output *output,
 +	struct wlr_buffer *primary, const struct wlr_output_state *state,
 +	const uint32_t *commit_seq);
