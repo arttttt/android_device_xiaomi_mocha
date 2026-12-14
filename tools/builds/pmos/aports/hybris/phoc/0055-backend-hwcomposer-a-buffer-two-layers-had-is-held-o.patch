@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 21:27:51 +0200
+Subject: [PATCH 55/57] backend/hwcomposer: a buffer two layers had is held
+ once when retired
+
+A buffer handed to two layers of a frame, as two surfaces may share
+one, was held twice among frames retired: what is held there is let go
+together, and needs one hold of a buffer however many it was handed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/present.c | 24 +++++++++++++++++-------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+index 4cb0be8..939fc3e 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+@@ -69,14 +69,22 @@ static void frame_destroy(struct wlr_hwcomposer_frame *frame) {
+ 	free(frame);
+ }
+ 
++static bool frame_holds(const struct wlr_hwcomposer_frame *frame, size_t count,
++		const struct wlr_buffer *buffer) {
++	for (size_t i = 0; i < count; i++) {
++		if (frame->buffers[i] == buffer) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static bool retired_holds(struct wlr_hwcomposer_present *present,
+-		struct wlr_buffer *buffer) {
++		const struct wlr_buffer *buffer) {
+ 	struct wlr_hwcomposer_frame *frame;
+ 	wl_list_for_each(frame, &present->retired, link) {
+-		for (size_t i = 0; i < frame->count; i++) {
+-			if (frame->buffers[i] == buffer) {
+-				return true;
+-			}
++		if (frame_holds(frame, frame->count, buffer)) {
++			return true;
+ 		}
+ 	}
+ 	return false;
+@@ -88,10 +96,12 @@ static void retire(struct wlr_hwcomposer_present *present,
+ 		return;
+ 	}
+ 	// Frames retired are released together: a buffer held there already
+-	// needs no other hold, and the frame shown again over and over adds none
++	// needs no other hold - nor one two layers of a frame had - and the frame
++	// shown again over and over adds none
+ 	size_t kept = 0;
+ 	for (size_t i = 0; i < frame->count; i++) {
+-		if (retired_holds(present, frame->buffers[i])) {
++		if (frame_holds(frame, kept, frame->buffers[i]) ||
++				retired_holds(present, frame->buffers[i])) {
+ 			wlr_buffer_unlock(frame->buffers[i]);
+ 		} else {
+ 			frame->buffers[kept++] = frame->buffers[i];
+-- 
+2.56.1
+

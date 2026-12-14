@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 21:28:51 +0200
+Subject: [PATCH 56/57] backend/hwcomposer: a display that would not go off
+ again is turned off later
+
+A display lit for a frame refused, which the composer would not turn
+off again either, was left on while wlroots took it for off, holding
+what the frame held with nothing to let it go: a few such commits held
+every buffer of wlroots' swapchain, and the display could not be lit
+again, even with the composer well by then.
+
+Turning it off is owed until it goes off or is lit again, and is tried
+again the way the last frame is shown again, by the same bookkeeping:
+what to do for the buffers of frames refused is the output's to know,
+when to do it is the present's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c  | 18 +++++++++++--
+ backend/hwcomposer/present.c | 49 +++++++++++++++++++++++++++---------
+ include/backend/hwcomposer.h | 31 +++++++++++++++++------
+ 3 files changed, 76 insertions(+), 22 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 682a752..6d4f314 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -446,11 +446,23 @@ static bool output_set_power(struct wlr_hwcomposer_output *output,
+ 		output->scanning_out = false;
+ 		output->stacked = 0;
+ 	} else {
++		hwcomposer_present_lit(&output->present);
+ 		hwcomposer_cursor_lit(output);
+ 	}
+ 	return true;
+ }
+ 
++// The display turned off, as wlroots takes it for since the frame that lit it
++// was refused
++static void turn_off(void *data) {
++	output_set_power(data, false);
++}
++
++static const struct wlr_hwcomposer_present_recovery recovery = {
++	.show_again = show_again,
++	.turn_off = turn_off,
++};
++
+ static bool output_commit(struct wlr_output *wlr_output,
+ 		const struct wlr_output_state *state) {
+ 	struct wlr_hwcomposer_output *output =
+@@ -491,9 +503,11 @@ static bool output_commit(struct wlr_output *wlr_output,
+ 		return true;
+ 	}
+ 	// A display lit for a frame refused goes off again, as wlroots takes it
+-	// for: off, what the frame held is let go, for the next try to have
++	// for: off, what the frame held is let go, for the next try to have. Till
++	// then it is held, and going off is tried again.
+ 	if (!presented && (state->committed & WLR_OUTPUT_STATE_ENABLED) &&
+ 			!wlr_output->enabled) {
++		hwcomposer_present_owe_off(&output->present);
+ 		output_set_power(output, false);
+ 	}
+ 	return presented;
+@@ -610,7 +624,7 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	}
+ 
+ 	if (!hwcomposer_present_init(&output->present, &output->wlr_output,
+-			backend->event_loop, output->refresh_period, show_again, output)) {
++			backend->event_loop, output->refresh_period, &recovery, output)) {
+ 		wlr_log(WLR_ERROR, "Failed to create a frame timer");
+ 		goto error_layer;
+ 	}
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+index 939fc3e..f9a0fc5 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+@@ -28,6 +28,10 @@
+  * show - the frame presented last is shown again, for no commit: a refresh
+  * later, each refresh for a second's worth of tries, then less and less
+  * often, until a frame shows or the display goes off.
++ *
++ * A display lit for a frame refused goes off again, as wlroots takes it for,
++ * and what the frame held is let go once it does. One the composer would not
++ * turn off is tried again the same way, holding it all until it goes off.
+  */
+ 
+ // How long a commit waits for the frame before it to show, at most
+@@ -123,12 +127,17 @@ static int repeat_delay_ms(struct wlr_hwcomposer_present *present) {
+ 	return doublings < 6 ? REPEAT_SLOW_MS << doublings : REPEAT_SLOWEST_MS;
+ }
+ 
++static bool recovery_owed(struct wlr_hwcomposer_present *present) {
++	return !present->presenting &&
++		(present->off_owed || !wl_list_empty(&present->retired));
++}
++
+ // Frames retired waiting, with none on its way to let them go, have the frame
+-// presented last shown again: when it was to be already, if it was, for
+-// commits refused over and over not to put it off
++// presented last shown again, and a display to go off is turned off: when
++// that was to be already, if it was, for commits refused over and over not to
++// put it off
+ static void recover_later(struct wlr_hwcomposer_present *present) {
+-	if (present->repeat_armed || present->presenting ||
+-			wl_list_empty(&present->retired)) {
++	if (present->repeat_armed || !recovery_owed(present)) {
+ 		return;
+ 	}
+ 	wl_event_source_timer_update(present->repeat_timer,
+@@ -147,16 +156,22 @@ static void stop_recovering(struct wlr_hwcomposer_present *present) {
+ static int handle_repeat(void *data) {
+ 	struct wlr_hwcomposer_present *present = data;
+ 	present->repeat_armed = false;
+-	if (present->presenting || wl_list_empty(&present->retired)) {
++	if (!recovery_owed(present)) {
+ 		return 0;
+ 	}
+ 	present->repeats++;
+ 	if (present->repeats == REPEATS_QUICK + 1) {
+-		wlr_log(WLR_ERROR, "Output %s: the last frame shown again %d times "
+-			"and not known to show, the buffers of frames refused are held; "
+-			"it is tried less often", present->output->name, REPEATS_QUICK);
++		wlr_log(WLR_ERROR, "Output %s: %s %d times, the buffers of frames "
++			"refused are held; it is tried less often", present->output->name,
++			present->off_owed ? "the display refused to go off" :
++			"the last frame shown again and not known to show",
++			REPEATS_QUICK);
++	}
++	if (present->off_owed) {
++		present->recovery->turn_off(present->recovery_data);
++	} else {
++		present->recovery->show_again(present->recovery_data);
+ 	}
+-	present->show_again(present->show_again_data);
+ 	return 0;
+ }
+ 
+@@ -277,14 +292,15 @@ static int handle_timer(void *data) {
+ 
+ bool hwcomposer_present_init(struct wlr_hwcomposer_present *present,
+ 		struct wlr_output *output, struct wl_event_loop *event_loop,
+-		int64_t refresh_period, void (*show_again)(void *data), void *data) {
++		int64_t refresh_period,
++		const struct wlr_hwcomposer_present_recovery *recovery, void *data) {
+ 	*present = (struct wlr_hwcomposer_present){
+ 		.output = output,
+ 		.event_loop = event_loop,
+ 		.refresh_period = refresh_period,
+ 		.fence = -1,
+-		.show_again = show_again,
+-		.show_again_data = data,
++		.recovery = recovery,
++		.recovery_data = data,
+ 	};
+ 	wl_list_init(&present->retired);
+ 	present->timer = wl_event_loop_add_timer(event_loop, handle_timer, present);
+@@ -408,7 +424,16 @@ void hwcomposer_present_off(struct wlr_hwcomposer_present *present) {
+ 	frame_destroy(present->front);
+ 	present->front = NULL;
+ 	release_retired(present);
++	present->off_owed = false;
+ 	stop_recovering(present);
+ 	present->frame_owed = false;
+ 	wl_event_source_timer_update(present->timer, 0);
+ }
++
++void hwcomposer_present_owe_off(struct wlr_hwcomposer_present *present) {
++	present->off_owed = true;
++}
++
++void hwcomposer_present_lit(struct wlr_hwcomposer_present *present) {
++	present->off_owed = false;
++}
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index c636714..0512ce3 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -79,6 +79,14 @@ struct wlr_hwcomposer_layer {
+ 
+ struct wlr_hwcomposer_frame;
+ 
++// What the output does for the buffers of frames refused to be let go
++struct wlr_hwcomposer_present_recovery {
++	// Presents the frame presented last again, with no commit
++	void (*show_again)(void *data);
++	// Turns the display off again, as wlroots takes it for
++	void (*turn_off)(void *data);
++};
++
+ // The frames handed to the composer: the buffers it may read, held until it
+ // is known to read them no more, and the events wlroots is owed for them.
+ // A client's buffer is held itself, not the wlr_buffer wlroots made of it:
+@@ -105,15 +113,17 @@ struct wlr_hwcomposer_present {
+ 	bool frame_owed;
+ 	// For frame events with no fence to watch
+ 	struct wl_event_source *timer;
+-	// Shows the frame presented last again, by show_again, while frames
+-	// retired wait for one after them to show and none is on its way; and
+-	// how many times it did since a frame last showed. The time it is set for
+-	// stays, for a refusal not to put it off.
++	// The display wlroots takes for off, which the composer did not turn off
++	bool off_owed;
++	// Shows the frame presented last again while frames retired wait for one
++	// after them to show and none is on its way, or turns the display off
++	// while that is owed; and how many times it did since a frame last
++	// showed. The time it is set for stays, for a refusal not to put it off.
+ 	struct wl_event_source *repeat_timer;
+ 	bool repeat_armed;
+ 	int repeats;
+-	void (*show_again)(void *data);
+-	void *show_again_data;
++	const struct wlr_hwcomposer_present_recovery *recovery;
++	void *recovery_data;
+ };
+ 
+ struct wlr_hwcomposer_backend {
+@@ -316,10 +326,10 @@ void hwcomposer_cursor_forget(struct wlr_hwcomposer_output *output,
+ void hwcomposer_cursor_off(struct wlr_hwcomposer_output *output);
+ void hwcomposer_cursor_lit(struct wlr_hwcomposer_output *output);
+ 
+-// show_again presents the frame presented last again, with no commit
+ bool hwcomposer_present_init(struct wlr_hwcomposer_present *present,
+ 	struct wlr_output *output, struct wl_event_loop *event_loop,
+-	int64_t refresh_period, void (*show_again)(void *data), void *data);
++	int64_t refresh_period,
++	const struct wlr_hwcomposer_present_recovery *recovery, void *data);
+ void hwcomposer_present_finish(struct wlr_hwcomposer_present *present);
+ // Waits for the frame last presented to show, if it has not: false if it
+ // does not in time, the frame not to be followed by another yet
+@@ -343,5 +353,10 @@ void hwcomposer_present_skip(struct wlr_hwcomposer_present *present,
+ 	uint32_t commit_seq);
+ // The display went off
+ void hwcomposer_present_off(struct wlr_hwcomposer_present *present);
++// The display is to go off, as wlroots takes it for: until it does, what
++// frames held stays held, and turning it off is tried again
++void hwcomposer_present_owe_off(struct wlr_hwcomposer_present *present);
++// The display is lit: going off is owed no more
++void hwcomposer_present_lit(struct wlr_hwcomposer_present *present);
+ 
+ #endif
+-- 
+2.56.1
+

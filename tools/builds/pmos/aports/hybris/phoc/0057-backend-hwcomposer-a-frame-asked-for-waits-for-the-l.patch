@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 21:29:03 +0200
+Subject: [PATCH 57/57] backend/hwcomposer: a frame asked for waits for the
+ last frame shown again
+
+A frame asked for while the last frame was shown again was drawn at
+once, its commit waiting for that one to show, up to a second when it
+would not: wlroots waited for no frame event, as it does for a commit's
+frame.
+
+wlroots waits for the frame event of the frame shown again, too, and a
+frame asked for meanwhile comes with it. A commit made with no frame
+asked for still waits.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/present.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+index f9a0fc5..2a5beb0 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+@@ -379,6 +379,12 @@ void hwcomposer_present_done(struct wlr_hwcomposer_present *present,
+ 	present->presenting = true;
+ 	present->repeat = commit_seq == NULL;
+ 	present->commit_seq = commit_seq != NULL ? *commit_seq : 0;
++	// The frame shown again is waited for as a commit's is: a frame wlroots
++	// asks for meanwhile comes with its frame event, not at once, for the
++	// commit to wait in, for it to show
++	if (present->repeat) {
++		present->output->frame_pending = true;
++	}
+ 	present->fence = fence;
+ 	if (fence >= 0) {
+ 		present->fence_source = wl_event_loop_add_fd(present->event_loop,
+-- 
+2.56.1
+

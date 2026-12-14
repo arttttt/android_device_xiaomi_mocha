@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 21:27:41 +0200
+Subject: [PATCH 54/57] backend/hwcomposer: a refusal does not put off the last
+ frame shown again
+
+Each commit refused set the time the last frame was to be shown again
+anew: commits refused half a second apart, once the tries came a second
+apart, put it off for as long as they came, the buffers of frames
+refused held all the while.
+
+The time it is set for stays until it comes, or a frame shows, or the
+display goes off; and a series of tries after either starts over.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/present.c | 21 ++++++++++++++++-----
+ include/backend/hwcomposer.h |  4 +++-
+ 2 files changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+index a4532f9..4cb0be8 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/present.c
+@@ -114,17 +114,29 @@ static int repeat_delay_ms(struct wlr_hwcomposer_present *present) {
+ }
+ 
+ // Frames retired waiting, with none on its way to let them go, have the frame
+-// presented last shown again
++// presented last shown again: when it was to be already, if it was, for
++// commits refused over and over not to put it off
+ static void recover_later(struct wlr_hwcomposer_present *present) {
+-	if (present->presenting || wl_list_empty(&present->retired)) {
++	if (present->repeat_armed || present->presenting ||
++			wl_list_empty(&present->retired)) {
+ 		return;
+ 	}
+ 	wl_event_source_timer_update(present->repeat_timer,
+ 		repeat_delay_ms(present));
++	present->repeat_armed = true;
++}
++
++// A frame shows, or the display is off: no frame is shown again, and one to
++// be shown again later starts over
++static void stop_recovering(struct wlr_hwcomposer_present *present) {
++	wl_event_source_timer_update(present->repeat_timer, 0);
++	present->repeat_armed = false;
++	present->repeats = 0;
+ }
+ 
+ static int handle_repeat(void *data) {
+ 	struct wlr_hwcomposer_present *present = data;
++	present->repeat_armed = false;
+ 	if (present->presenting || wl_list_empty(&present->retired)) {
+ 		return 0;
+ 	}
+@@ -202,7 +214,7 @@ static void finish_present(struct wlr_hwcomposer_present *present,
+ 				"was shown again %d times", present->output->name,
+ 				present->repeats);
+ 		}
+-		present->repeats = 0;
++		stop_recovering(present);
+ 	}
+ 
+ 	if (!present->repeat) {
+@@ -386,8 +398,7 @@ void hwcomposer_present_off(struct wlr_hwcomposer_present *present) {
+ 	frame_destroy(present->front);
+ 	present->front = NULL;
+ 	release_retired(present);
+-	present->repeats = 0;
+-	wl_event_source_timer_update(present->repeat_timer, 0);
++	stop_recovering(present);
+ 	present->frame_owed = false;
+ 	wl_event_source_timer_update(present->timer, 0);
+ }
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index 01392ed..c636714 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -107,8 +107,10 @@ struct wlr_hwcomposer_present {
+ 	struct wl_event_source *timer;
+ 	// Shows the frame presented last again, by show_again, while frames
+ 	// retired wait for one after them to show and none is on its way; and
+-	// how many times it did since a frame last showed
++	// how many times it did since a frame last showed. The time it is set for
++	// stays, for a refusal not to put it off.
+ 	struct wl_event_source *repeat_timer;
++	bool repeat_armed;
+ 	int repeats;
+ 	void (*show_again)(void *data);
+ 	void *show_again_data;
+-- 
+2.56.1
+

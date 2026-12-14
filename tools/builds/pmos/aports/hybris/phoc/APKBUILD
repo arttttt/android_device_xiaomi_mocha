@@ -99,6 +99,11 @@
 #   retired wait - a frame taken but not known to show included - each
 #   refresh for a second, then less and less often, holding each of their
 #   buffers once; and a display lit for a frame refused goes off again.
+# - 0054-0057: commits refused no longer put off the last frame shown again;
+#   a buffer two layers had is held once; a display that would not go off
+#   again is turned off later, the same way; and a frame asked for while the
+#   last frame is shown again comes with its frame event, its commit not
+#   waiting for that one to show.
 # 0043 calls a function of libhybris' hwc2 C API from libhybris 0021 on,
 # hence the least libhybris it runs with.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
@@ -120,7 +125,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=30
+pkgrel=31
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -227,6 +232,10 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0051-output-shield-the-shield-covers-all-of-the-output-at.patch
 	0052-backend-hwcomposer-the-last-frame-shown-again-until-.patch
 	0053-backend-hwcomposer-a-display-lit-for-a-frame-refused.patch
+	0054-backend-hwcomposer-a-refusal-does-not-put-off-the-la.patch
+	0055-backend-hwcomposer-a-buffer-two-layers-had-is-held-o.patch
+	0056-backend-hwcomposer-a-display-that-would-not-go-off-a.patch
+	0057-backend-hwcomposer-a-frame-asked-for-waits-for-the-l.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -349,5 +358,9 @@ c1045cd949cb94dd282fefdd91ec3ded46aa5beb691a20e3ac3659faa5f2d72bfa080727678cac79
 afc95aa2281ac295cf44e41c43a03fbdae88023b73a12a4f56bb7966ac6fda92b5e8307c862581e5fbe0de5fa8d16ac4ede12c973445d3e08ecee1a29889bae5  0051-output-shield-the-shield-covers-all-of-the-output-at.patch
 0ce94a128b95ab9242eca3c5d2509fccbf00899ecf5b06dccc6de489c8ff5e32a668680634192ca25fa551f87e49405d49874ba4451fe33ad209ee0e96bb9ecd  0052-backend-hwcomposer-the-last-frame-shown-again-until-.patch
 34a501d9e041d2e0ac40d7f5da02a634a7384df717cbff6e8ee9c9b4473ff86757ed47e4ab57b8b12f67dca33c9dab58d7afd8868320ec137d6afcf9980669bb  0053-backend-hwcomposer-a-display-lit-for-a-frame-refused.patch
+655a3983c5888930cc381f88454fc538164df9d1a6ef679fdda31bae7e9b8299d6ba74940c3e12e921de3add0be4b0e85aca8e7fc46aa133f270e55b78a37792  0054-backend-hwcomposer-a-refusal-does-not-put-off-the-la.patch
+b7c87c4d08b8ad3ae40599985d81316924d77d9d3eb534ea66b9232835e048feb93907955afe6d01b187e66f9bf576003718357d1c1cd483ed7e3968c8c2ec8b  0055-backend-hwcomposer-a-buffer-two-layers-had-is-held-o.patch
+32e9662c797219ccb8c1eadcb67786b6ad0a08b6733d8680fb3324a147e66581f8c2dfd6b346d9e925c8c21ba6dcaa158deb1b9db37f8668107fdf02fce6d1b2  0056-backend-hwcomposer-a-display-that-would-not-go-off-a.patch
+3597f5ec009a041babc16e5ec2fa3d65c6f8523aad2057c2dd6988abbf2003aad98877a39520723966c3cd108335e388bb10b09d1380670ff76f87c98d55f43a  0057-backend-hwcomposer-a-frame-asked-for-waits-for-the-l.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
