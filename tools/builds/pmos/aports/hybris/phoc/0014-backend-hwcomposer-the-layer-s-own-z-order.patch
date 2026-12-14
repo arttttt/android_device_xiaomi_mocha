@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 05:52:19 +0200
+Subject: [PATCH] backend/hwcomposer: the layer's own z order
+
+The composer orders its layers by z and keeps one per value; a layer
+given none is at 0. SurfaceFlinger gives each layer a z of its own, and
+so does the backend now, through the call libhybris' hwc2 C API has for
+it: the client layer is at 1, which tells a dump of the composer that
+the z was set, from the 0 of one that never was.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index d3483c6..f1f07f5 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -370,6 +370,11 @@ static hwc2_compat_layer_t *create_client_layer(hwc2_compat_display_t *display,
+ 	hwc2_compat_layer_set_source_crop(layer, 0.0f, 0.0f, width, height);
+ 	hwc2_compat_layer_set_display_frame(layer, 0, 0, width, height);
+ 	hwc2_compat_layer_set_visible_region(layer, 0, 0, width, height);
++	// A z of its own, as SurfaceFlinger gives every layer: the composer
++	// orders layers by z and keeps one per value. 1 rather than the 0 a
++	// layer has when none is set, for a dump of the composer to show that
++	// this one was.
++	hwc2_compat_layer_set_z_order(layer, 1);
+ 	return layer;
+ }
+ 
+-- 
+2.56.1
+
