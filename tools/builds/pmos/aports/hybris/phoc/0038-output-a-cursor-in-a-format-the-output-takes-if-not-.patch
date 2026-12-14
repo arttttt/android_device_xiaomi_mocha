@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 19:43:15 +0200
+Subject: [PATCH] output: a cursor in a format the output takes, if not
+ ARGB8888
+
+The cursor was drawn in ARGB8888 or not at all: an output whose cursor
+plane takes no ARGB8888 kept the pointer in software however many other
+formats it offered. Tegra's display controller takes only ABGR8888 for
+its cursor.
+
+ARGB8888 still comes first, as every DRM cursor plane takes it; then any
+format the output takes that the renderer draws into.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ types/output/cursor.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/subprojects/wlroots-0.20.x/types/output/cursor.c b/subprojects/wlroots-0.20.x/types/output/cursor.c
+index 5e93b0b..b63cf7a 100644
+--- a/subprojects/wlroots-0.20.x/types/output/cursor.c
++++ b/subprojects/wlroots-0.20.x/types/output/cursor.c
+@@ -179,7 +179,23 @@ static bool output_pick_cursor_format(struct wlr_output *output,
+ 		}
+ 	}
+ 
+-	return output_pick_format(output, display_formats, format, DRM_FORMAT_ARGB8888);
++	// ARGB8888, which every DRM cursor plane takes; else another the output
++	// takes and the renderer draws into, for a plane that takes no ARGB8888
++	if (output_pick_format(output, display_formats, format,
++			DRM_FORMAT_ARGB8888)) {
++		return true;
++	}
++	if (display_formats == NULL) {
++		return false;
++	}
++	for (size_t i = 0; i < display_formats->len; i++) {
++		uint32_t fmt = display_formats->formats[i].format;
++		if (fmt != DRM_FORMAT_ARGB8888 &&
++				output_pick_format(output, display_formats, format, fmt)) {
++			return true;
++		}
++	}
++	return false;
+ }
+ 
+ static struct wlr_buffer *render_cursor_buffer(struct wlr_output_cursor *cursor) {
+-- 
+2.56.1
+

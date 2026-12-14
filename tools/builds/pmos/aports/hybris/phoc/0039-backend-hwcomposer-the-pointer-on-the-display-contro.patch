@@ -1,0 +1,617 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 19:26:49 +0200
+Subject: [PATCH] backend/hwcomposer: the pointer on the display controller's
+ cursor
+
+wlroots drew the pointer into the primary buffer: every move damaged
+two rectangles of it, drew them again and sent a whole frame, and a
+visible pointer kept a fullscreen client's buffer from being shown as
+it is.
+
+The pointer now goes to the composer as a layer of cursor composition
+over all others, which a composer with a cursor plane puts there: a
+move goes at once, between frames, as SurfaceFlinger sends one, and the
+composer places the sprite with no frame; the sprite, and whether it
+shows, go with the frames wlroots commits after every update. The
+sprite is RGBA, what the plane takes, and of up to 256 pixels a side.
+
+A composer that puts the layer on no cursor asks for it to be of
+another composition; the frame shows it as one of device composition,
+or is refused if of client composition, and wlroots draws the pointer
+after either, until the display is lit again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/cursor.c    | 256 +++++++++++++++++++++++++++++++++
+ backend/hwcomposer/meson.build |   1 +
+ backend/hwcomposer/output.c    |  87 +++++++++--
+ include/backend/hwcomposer.h   |  61 ++++++++
+ 4 files changed, 390 insertions(+), 15 deletions(-)
+ create mode 100644 backend/hwcomposer/cursor.c
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/cursor.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/cursor.c
+new file mode 100644
+index 0000000..9179679
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/cursor.c
+@@ -0,0 +1,256 @@
++#include <drm_fourcc.h>
++#include <stdlib.h>
++#include <wlr/interfaces/wlr_output.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/util/box.h>
++#include <wlr/util/log.h>
++#include <wlr/util/transform.h>
++
++#include "backend/hwcomposer.h"
++
++/*
++ * The pointer goes to the composer as a layer of cursor composition over all
++ * others, which it puts on the display controller's cursor: a sprite of the
++ * controller's own, placed by a register that latches on the next vertical
++ * blank, with no frame. So a move goes to the composer at once, between
++ * frames, as SurfaceFlinger sends one; the sprite, and whether it shows, go
++ * with frames, the layer named in every one while the pointer shows.
++ *
++ * A composer that puts the layer on no cursor asks for it to be of another
++ * composition: of device composition, which the frame shows it as, or of
++ * client composition, which nothing drew into the client target for, and the
++ * frame is refused. wlroots draws the pointer after either, until the display
++ * is lit again.
++ */
++
++bool hwcomposer_cursor_init(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	*cursor = (struct wlr_hwcomposer_cursor){0};
++	return wlr_drm_format_set_add(&cursor->formats, DRM_FORMAT_ABGR8888,
++		DRM_FORMAT_MOD_INVALID);
++}
++
++void hwcomposer_cursor_finish(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	hwcomposer_layer_finish(&cursor->layer);
++	wlr_buffer_unlock(cursor->buffer);
++	cursor->buffer = NULL;
++	if (cursor->give_up != NULL) {
++		wl_event_source_remove(cursor->give_up);
++		cursor->give_up = NULL;
++	}
++	wlr_drm_format_set_finish(&cursor->formats);
++}
++
++const struct wlr_drm_format_set *hwcomposer_cursor_get_formats(
++		struct wlr_hwcomposer_output *output) {
++	return &output->cursor.formats;
++}
++
++// Where the sprite goes on the display: the pointer, less the hotspot
++static struct wlr_box cursor_frame(const struct wlr_hwcomposer_cursor *cursor) {
++	return (struct wlr_box){
++		.x = cursor->x - cursor->hotspot_x,
++		.y = cursor->y - cursor->hotspot_y,
++		.width = cursor->buffer->width,
++		.height = cursor->buffer->height,
++	};
++}
++
++bool hwcomposer_cursor_shows(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	if (cursor->buffer == NULL || cursor->refused) {
++		return false;
++	}
++	struct wlr_box frame = cursor_frame(cursor);
++	struct wlr_box display = {
++		.width = output->mode.width,
++		.height = output->mode.height,
++	};
++	struct wlr_box visible;
++	return wlr_box_intersection(&visible, &frame, &display);
++}
++
++bool hwcomposer_cursor_set(struct wlr_hwcomposer_output *output,
++		struct wlr_buffer *buffer, int hotspot_x, int hotspot_y) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	if (buffer != NULL) {
++		struct wlr_hwcomposer_source source;
++		if (!hwcomposer_source_from_buffer(buffer, &source)) {
++			wlr_log(WLR_DEBUG, "Output %s: the pointer is not drawn into an "
++				"Android buffer", output->wlr_output.name);
++			return false;
++		}
++		if (buffer->width > HWCOMPOSER_CURSOR_MAX_SIDE ||
++				buffer->height > HWCOMPOSER_CURSOR_MAX_SIDE) {
++			wlr_log(WLR_DEBUG, "Output %s: a %dx%d pointer is larger than "
++				"the cursor", output->wlr_output.name, buffer->width,
++				buffer->height);
++			return false;
++		}
++		wlr_buffer_lock(buffer);
++	} else {
++		// No layer to move until a frame shows one again
++		cursor->placed = false;
++	}
++	wlr_buffer_unlock(cursor->buffer);
++	cursor->buffer = buffer;
++	cursor->hotspot_x = hotspot_x;
++	cursor->hotspot_y = hotspot_y;
++	return true;
++}
++
++bool hwcomposer_cursor_move(struct wlr_hwcomposer_output *output, int x, int y) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	struct wlr_output *wlr_output = &output->wlr_output;
++
++	// wlroots gives the point as the output is turned; the display is not
++	struct wlr_box point = { .x = x, .y = y };
++	int width, height;
++	wlr_output_transformed_resolution(wlr_output, &width, &height);
++	wlr_box_transform(&point, &point,
++		wlr_output_transform_invert(wlr_output->transform), width, height);
++	cursor->x = point.x;
++	cursor->y = point.y;
++
++	// A sprite off the display goes with the next frame, as one that comes
++	// back on: a frame follows every move
++	if (!cursor->placed || !hwcomposer_cursor_shows(output)) {
++		return true;
++	}
++	struct wlr_box frame = cursor_frame(cursor);
++	hwc2_error_t error = hwc2_compat_layer_set_cursor_position(
++		cursor->layer.hwc, frame.x, frame.y);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: moving the pointer failed: %d",
++			wlr_output->name, error);
++		cursor->placed = false;
++	}
++	return true;
++}
++
++bool hwcomposer_cursor_prepare(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	cursor->pending = hwcomposer_cursor_shows(output);
++	if (!cursor->pending) {
++		hwcomposer_layer_finish(&cursor->layer);
++		cursor->placed = false;
++		return true;
++	}
++	if (cursor->layer.hwc == NULL &&
++			!hwcomposer_layer_init(&cursor->layer, output->display)) {
++		wlr_log(WLR_ERROR, "Output %s: creating the pointer's layer failed",
++			output->wlr_output.name);
++		return false;
++	}
++	return true;
++}
++
++// The sprite as wlroots drew it, turned as the display is: the whole buffer,
++// pixel for pixel, its frame in part off the display at an edge
++bool hwcomposer_cursor_hand(struct wlr_hwcomposer_output *output, uint32_t z) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	if (!cursor->pending) {
++		return true;
++	}
++	struct wlr_hwcomposer_source source;
++	if (!hwcomposer_source_from_buffer(cursor->buffer, &source)) {
++		abort(); // unreachable: set takes no other buffer
++	}
++	struct wlr_hwcomposer_layer_state state = {
++		.composition = HWC2_COMPOSITION_CURSOR,
++		.blend = HWC2_BLEND_MODE_PREMULTIPLIED,
++		.crop = {
++			.width = cursor->buffer->width,
++			.height = cursor->buffer->height,
++		},
++		.frame = cursor_frame(cursor),
++		.z = z,
++	};
++	hwcomposer_layer_set_state(&cursor->layer, &state);
++	if (!hwcomposer_layer_set_buffer(&cursor->layer, source.buffer,
++			source.native, hwcomposer_source_dup_fence(&source))) {
++		wlr_log(WLR_ERROR, "Output %s: setting the pointer's buffer failed",
++			output->wlr_output.name);
++		return false;
++	}
++	hwcomposer_present_hold(&output->present, source.buffer);
++	return true;
++}
++
++struct wlr_hwcomposer_layer *hwcomposer_cursor_layer(
++		struct wlr_hwcomposer_output *output) {
++	return output->cursor.pending ? &output->cursor.layer : NULL;
++}
++
++static void handle_give_up(void *data) {
++	struct wlr_hwcomposer_output *output = data;
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	cursor->give_up = NULL;
++	if (!cursor->locked) {
++		cursor->locked = true;
++		wlr_output_lock_software_cursors(&output->wlr_output, true);
++	}
++}
++
++// wlroots is told once the commit is done: what it does of a lock, it does
++// at once, the pointer's damage among it
++static void give_up(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	wlr_log(WLR_INFO, "Output %s: the composer puts the pointer on no cursor, "
++		"wlroots is to draw it", output->wlr_output.name);
++	cursor->refused = true;
++	cursor->placed = false;
++	if (cursor->give_up == NULL && !cursor->locked) {
++		cursor->give_up = wl_event_loop_add_idle(output->backend->event_loop,
++			handle_give_up, output);
++	}
++}
++
++void hwcomposer_cursor_taken(struct wlr_hwcomposer_output *output,
++		bool refused) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	if (!cursor->pending) {
++		return;
++	}
++	if (refused) {
++		// The composer holds it as a layer of device composition now
++		hwcomposer_layer_forget(&cursor->layer);
++		give_up(output);
++		return;
++	}
++	hwcomposer_layer_taken(&cursor->layer);
++	if (!cursor->placed) {
++		wlr_log(WLR_INFO, "Output %s: the composer shows the pointer on the "
++			"cursor", output->wlr_output.name);
++		cursor->placed = true;
++	}
++}
++
++// A frame the composer refused for the pointer's layer asked to be of client
++// composition goes on without it, or it would be refused for ever
++void hwcomposer_cursor_forget(struct wlr_hwcomposer_output *output,
++		bool refused) {
++	hwcomposer_layer_forget(&output->cursor.layer);
++	output->cursor.placed = false;
++	if (refused && output->cursor.pending) {
++		give_up(output);
++	}
++}
++
++void hwcomposer_cursor_off(struct wlr_hwcomposer_output *output) {
++	output->cursor.placed = false;
++}
++
++void hwcomposer_cursor_lit(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_cursor *cursor = &output->cursor;
++	cursor->refused = false;
++	if (cursor->give_up != NULL) {
++		wl_event_source_remove(cursor->give_up);
++		cursor->give_up = NULL;
++	}
++	if (cursor->locked) {
++		cursor->locked = false;
++		wlr_output_lock_software_cursors(&output->wlr_output, false);
++	}
++}
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+index f585ab8..f06b4c7 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -15,6 +15,7 @@ endif
+ 
+ wlr_files += files(
+ 	'backend.c',
++	'cursor.c',
+ 	'layer.c',
+ 	'output.c',
+ 	'output_layer.c',
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 21ef788..90a4867 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -145,11 +145,15 @@ static bool batch_taken(struct wlr_hwcomposer_output *output,
+ // be granted - a composer may not take over a layer of client composition,
+ // and one of device composition it hands back has nothing drawn for it - but
+ // the one request a client may leave undone: to clear the client target
+-// under a layer, where a frame with layers of device composition has none.
+-// A type or another request asked refuses the frame, and the log says which.
++// under a layer, where a frame with layers of device composition has none;
++// and for a layer that may be shown as another, the type it may be: the
++// pointer's, which a composer that puts it on no cursor shows as a layer of
++// device composition. A type or another request asked refuses the frame, and
++// the log says which; the pointer's layer asked to be another type is drawn
++// by wlroots after, whichever.
+ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 		hwc2_compat_changes_t *changes, struct wlr_hwcomposer_layer *layer,
+-		uint32_t *listed_types, uint32_t *listed_requests) {
++		int32_t fallback, uint32_t *listed_types, uint32_t *listed_requests) {
+ 	int32_t type = hwc2_compat_changes_get_composition_type(changes,
+ 		layer->hwc);
+ 	int32_t requests = hwc2_compat_changes_get_layer_requests(changes,
+@@ -160,7 +164,7 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 	if (requests != 0) {
+ 		(*listed_requests)++;
+ 	}
+-	if (type != HWC2_COMPOSITION_INVALID ||
++	if ((type != HWC2_COMPOSITION_INVALID && type != fallback) ||
+ 			(requests & ~HWC2_LAYER_REQUEST_CLEAR_CLIENT_TARGET) != 0) {
+ 		wlr_log(WLR_ERROR, "Output %s: the composer asks the layer at z "
+ 			"%"PRIu32" to be composed as %"PRId32", with requests 0x%"PRIx32,
+@@ -173,9 +177,10 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ // What the validate asked for, read after every one whatever its counts: the
+ // composer hands both lists back with its answer, and counts changes under
+ // NONE as well as under HAS_CHANGES. The counts must match the lists, which
+-// hold no layer but those of the frame.
++// hold no layer but those of the frame. Whether the composer put the pointer
++// on no cursor goes to cursor_refused.
+ static bool layers_kept(struct wlr_hwcomposer_output *output,
+-		uint32_t num_types, uint32_t num_requests) {
++		uint32_t num_types, uint32_t num_requests, bool *cursor_refused) {
+ 	hwc2_compat_changes_t *changes = NULL;
+ 	hwc2_error_t error = hwc2_compat_display_get_changes(output->display,
+ 		&changes);
+@@ -186,14 +191,22 @@ static bool layers_kept(struct wlr_hwcomposer_output *output,
+ 	}
+ 	uint32_t listed_types = 0, listed_requests = 0;
+ 	bool kept = layer_kept(output, changes, &output->layer,
+-		&listed_types, &listed_requests);
++		HWC2_COMPOSITION_INVALID, &listed_types, &listed_requests);
+ 	struct wlr_hwcomposer_output_layer *layer;
+ 	wl_list_for_each(layer, &output->layers, link) {
+ 		if (layer->pending.buffer != NULL) {
+ 			kept = layer_kept(output, changes, &layer->layer,
+-				&listed_types, &listed_requests) && kept;
++				HWC2_COMPOSITION_INVALID, &listed_types,
++				&listed_requests) && kept;
+ 		}
+ 	}
++	struct wlr_hwcomposer_layer *cursor = hwcomposer_cursor_layer(output);
++	if (cursor != NULL) {
++		kept = layer_kept(output, changes, cursor, HWC2_COMPOSITION_DEVICE,
++			&listed_types, &listed_requests) && kept;
++		*cursor_refused = hwc2_compat_changes_get_composition_type(changes,
++			cursor->hwc) != HWC2_COMPOSITION_INVALID;
++	}
+ 	int32_t display_requests =
+ 		hwc2_compat_changes_get_display_requests(changes);
+ 	hwc2_compat_changes_destroy(changes);
+@@ -270,10 +283,10 @@ static void log_frame(struct wlr_hwcomposer_output *output, bool scanout,
+ }
+ 
+ // What wlroots drew goes as the client target, unless output layers go over
+-// it; a client's buffer goes itself
++// it; a client's buffer goes itself. The pointer goes over all of them.
+ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		struct wlr_buffer *primary, const struct wlr_output_state *state,
+-		size_t stacked, uint32_t commit_seq) {
++		size_t stacked, uint32_t commit_seq, bool *cursor_refused) {
+ 	struct wlr_hwcomposer_source source;
+ 	if (!hwcomposer_source_from_buffer(primary, &source)) {
+ 		abort(); // unreachable: the test lets no other buffer through
+@@ -289,8 +302,10 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		return false;
+ 	}
+ 	if (!hwcomposer_output_layers_prepare(output, state, PRIMARY_Z + 1) ||
++			!hwcomposer_cursor_prepare(output) ||
+ 			!set_layer(output, client ? NULL : &source) ||
+-			!hwcomposer_output_layers_hand(output)) {
++			!hwcomposer_output_layers_hand(output) ||
++			!hwcomposer_cursor_hand(output, PRIMARY_Z + 1 + stacked)) {
+ 		return false;
+ 	}
+ 
+@@ -303,7 +318,7 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		return false;
+ 	}
+ 	if (!batch_taken(output, "validate") ||
+-			!layers_kept(output, num_types, num_requests)) {
++			!layers_kept(output, num_types, num_requests, cursor_refused)) {
+ 		return false;
+ 	}
+ 	error = hwc2_compat_display_accept_changes(output->display);
+@@ -364,19 +379,25 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 	if (!hwcomposer_present_wait(&output->present)) {
+ 		return false;
+ 	}
+-	// The primary buffer, and those of the output layers over it
++	// The primary buffer, those of the output layers over it, and the
++	// pointer's
+ 	size_t stacked = hwcomposer_output_layers_count(output, state);
+-	if (!hwcomposer_present_begin(&output->present, 1 + stacked)) {
++	size_t pointer = hwcomposer_cursor_shows(output) ? 1 : 0;
++	if (!hwcomposer_present_begin(&output->present, 1 + stacked + pointer)) {
+ 		hwcomposer_present_refused(&output->present);
+ 		return false;
+ 	}
+-	if (present_frame(output, primary, state, stacked, commit_seq)) {
++	bool cursor_refused = false;
++	if (present_frame(output, primary, state, stacked, commit_seq,
++			&cursor_refused)) {
+ 		hwcomposer_layer_taken(&output->layer);
+ 		hwcomposer_output_layers_taken(output);
++		hwcomposer_cursor_taken(output, cursor_refused);
+ 		return true;
+ 	}
+ 	hwcomposer_layer_forget(&output->layer);
+ 	hwcomposer_output_layers_forget(output);
++	hwcomposer_cursor_forget(output, cursor_refused);
+ 	hwcomposer_slots_clear(&output->target_slots);
+ 	hwcomposer_present_refused(&output->present);
+ 	return false;
+@@ -400,10 +421,13 @@ static bool output_set_power(struct wlr_hwcomposer_output *output,
+ 
+ 	if (!enabled) {
+ 		hwcomposer_present_off(&output->present);
++		hwcomposer_cursor_off(output);
+ 		wlr_buffer_unlock(output->primary);
+ 		output->primary = NULL;
+ 		output->scanning_out = false;
+ 		output->stacked = 0;
++	} else {
++		hwcomposer_cursor_lit(output);
+ 	}
+ 	return true;
+ }
+@@ -457,6 +481,27 @@ static const struct wlr_drm_format_set *output_get_primary_formats(
+ 	return android_get_formats();
+ }
+ 
++static bool output_set_cursor(struct wlr_output *wlr_output,
++		struct wlr_buffer *buffer, int hotspot_x, int hotspot_y) {
++	return hwcomposer_cursor_set(hwcomposer_output_from_output(wlr_output),
++		buffer, hotspot_x, hotspot_y);
++}
++
++static bool output_move_cursor(struct wlr_output *wlr_output, int x, int y) {
++	return hwcomposer_cursor_move(hwcomposer_output_from_output(wlr_output),
++		x, y);
++}
++
++static const struct wlr_drm_format_set *output_get_cursor_formats(
++		struct wlr_output *wlr_output, uint32_t buffer_caps) {
++	static const struct wlr_drm_format_set no_formats = {0};
++	if (!(buffer_caps & WLR_BUFFER_CAP_ANDROID)) {
++		return &no_formats;
++	}
++	return hwcomposer_cursor_get_formats(
++		hwcomposer_output_from_output(wlr_output));
++}
++
+ void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output) {
+ 	// The composer wants the display drawn again, whether damaged or not
+ 	wlr_output_schedule_frame(&output->wlr_output);
+@@ -471,6 +516,7 @@ static void output_destroy(struct wlr_output *wlr_output) {
+ 
+ 	// The composer lets go of the buffers it was handed before wlroots does
+ 	hwcomposer_slots_clear(&output->target_slots);
++	hwcomposer_cursor_finish(output);
+ 	hwcomposer_layer_finish(&output->layer);
+ 	hwc2_compat_device_destroy_display(output->backend->device,
+ 		output->display);
+@@ -485,6 +531,9 @@ static const struct wlr_output_impl output_impl = {
+ 	.test = output_test,
+ 	.commit = output_commit,
+ 	.get_primary_formats = output_get_primary_formats,
++	.set_cursor = output_set_cursor,
++	.move_cursor = output_move_cursor,
++	.get_cursor_formats = output_get_cursor_formats,
+ };
+ 
+ bool wlr_output_is_hwcomposer(struct wlr_output *wlr_output) {
+@@ -538,6 +587,11 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 		goto error_layer;
+ 	}
+ 
++	if (!hwcomposer_cursor_init(output)) {
++		wlr_log(WLR_ERROR, "Failed to allocate the cursor's formats");
++		goto error_present;
++	}
++
+ 	// What gralloc and the composer take for certain, as SurfaceFlinger's
+ 	// client target: RGBA_8888, which is DRM's ABGR8888.
+ 	struct wlr_output_state state;
+@@ -578,6 +632,9 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 
+ 	return output;
+ 
++error_present:
++	hwcomposer_cursor_finish(output);
++	hwcomposer_present_finish(&output->present);
+ error_layer:
+ 	hwcomposer_layer_finish(&output->layer);
+ error_output:
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index ff3e230..21f1928 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -7,6 +7,7 @@
+ #include <wlr/backend/hwcomposer.h>
+ #include <wlr/backend/interface.h>
+ #include <wlr/interfaces/wlr_output.h>
++#include <wlr/render/drm_format_set.h>
+ #include <wlr/util/addon.h>
+ #include <wlr/util/box.h>
+ 
+@@ -143,6 +144,31 @@ struct wlr_hwcomposer_output_layer {
+ 	uint32_t z;
+ };
+ 
++// The display controller's cursor holds a sprite of up to this many pixels a
++// side
++#define HWCOMPOSER_CURSOR_MAX_SIDE 256
++
++// The pointer, as wlroots draws it, on a layer of cursor composition over all
++// others: the composer puts it on the display controller's cursor, a sprite
++// it places by a register, and moves it there between frames
++struct wlr_hwcomposer_cursor {
++	struct wlr_hwcomposer_layer layer; // hwc NULL while not shown
++	struct wlr_buffer *buffer; // held; NULL if there is no pointer
++	int hotspot_x, hotspot_y; // in the buffer
++	int x, y; // where the pointer points, on the display
++	// Whether the frame being handed shows the pointer
++	bool pending;
++	// Whether the frame last presented put the pointer on the cursor, for a
++	// move to go to the composer at once
++	bool placed;
++	// The composer put the pointer on no cursor: wlroots draws it, until the
++	// display is lit again
++	bool refused;
++	bool locked; // wlroots' software cursors, for it
++	struct wl_event_source *give_up; // while due
++	struct wlr_drm_format_set formats;
++};
++
+ struct wlr_hwcomposer_output {
+ 	struct wlr_output wlr_output;
+ 	struct wlr_hwcomposer_backend *backend;
+@@ -169,6 +195,8 @@ struct wlr_hwcomposer_output {
+ 	// again; and over it, or over what wlroots drew, so many output layers
+ 	bool scanning_out;
+ 	size_t stacked;
++
++	struct wlr_hwcomposer_cursor cursor;
+ };
+ 
+ struct wlr_hwcomposer_backend *hwcomposer_backend_from_backend(
+@@ -239,6 +267,39 @@ void hwcomposer_output_layers_keep(struct wlr_hwcomposer_output *output);
+ void hwcomposer_output_layers_taken(struct wlr_hwcomposer_output *output);
+ void hwcomposer_output_layers_forget(struct wlr_hwcomposer_output *output);
+ 
++bool hwcomposer_cursor_init(struct wlr_hwcomposer_output *output);
++void hwcomposer_cursor_finish(struct wlr_hwcomposer_output *output);
++// What the composer puts on the cursor: RGBA, which is DRM's ABGR8888
++const struct wlr_drm_format_set *hwcomposer_cursor_get_formats(
++	struct wlr_hwcomposer_output *output);
++// The pointer wlroots drew, its hotspot in the buffer, or NULL for none:
++// false if the composer cannot put it on the cursor, for wlroots to draw it
++bool hwcomposer_cursor_set(struct wlr_hwcomposer_output *output,
++	struct wlr_buffer *buffer, int hotspot_x, int hotspot_y);
++// Where the pointer points, as wlroots gives it: moved by the composer at
++// once if the cursor shows it
++bool hwcomposer_cursor_move(struct wlr_hwcomposer_output *output, int x, int y);
++// Whether a frame now shows the pointer
++bool hwcomposer_cursor_shows(struct wlr_hwcomposer_output *output);
++// The composer's layer for the pointer a frame shows, made, or gone if it
++// shows none: before anything is handed to a layer, as for output layers
++bool hwcomposer_cursor_prepare(struct wlr_hwcomposer_output *output);
++// Hands its layer what it is to be, over all others at z, holding its buffer
++// in the frame
++bool hwcomposer_cursor_hand(struct wlr_hwcomposer_output *output, uint32_t z);
++// The layer of the pointer the frame being handed shows, or NULL
++struct wlr_hwcomposer_layer *hwcomposer_cursor_layer(
++	struct wlr_hwcomposer_output *output);
++// The composer took the frame, or refused it, the pointer on the cursor or
++// asked to be of another composition: then wlroots draws it
++void hwcomposer_cursor_taken(struct wlr_hwcomposer_output *output,
++	bool refused);
++void hwcomposer_cursor_forget(struct wlr_hwcomposer_output *output,
++	bool refused);
++// The display went off, or is lit
++void hwcomposer_cursor_off(struct wlr_hwcomposer_output *output);
++void hwcomposer_cursor_lit(struct wlr_hwcomposer_output *output);
++
+ bool hwcomposer_present_init(struct wlr_hwcomposer_present *present,
+ 	struct wlr_output *output, struct wl_event_loop *event_loop,
+ 	int64_t refresh_period);
+-- 
+2.56.1
+

@@ -69,6 +69,11 @@
 # - 0036-0037: only over a primary buffer phoc drew, not one scanned out
 #   or a modeset's; a frame that fails before its commit has the next
 #   one draw everything, the changes a layer showed among it.
+# - 0038-0039: the backend puts the pointer on the display controller's
+#   cursor, as a layer of cursor composition over all others, which the
+#   composer moves at once, between frames; if the composer takes it on no
+#   cursor, wlroots draws it. wlroots draws a cursor in a format the output
+#   takes, ABGR8888 here, when it takes no ARGB8888.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -88,7 +93,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=22
+pkgrel=24
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -178,6 +183,8 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0035-output-show-the-layers-alone-in-a-frame-that-changes.patch
 	0036-output-show-the-layers-alone-only-over-a-primary-buf.patch
 	0037-output-draw-it-all-again-after-a-frame-that-failed-t.patch
+	0038-output-a-cursor-in-a-format-the-output-takes-if-not-.patch
+	0039-backend-hwcomposer-the-pointer-on-the-display-contro.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -284,5 +291,7 @@ fa593494a3d66b27052efdd0a898d00820f313ac372a6542b2e7b2b21f0aa79e6dc106e1e571e7a2
 a7a4e870c7729a377e350ebc19014323a6010b675aee8d69e6fa54a8494fe8699e6af68066480b6a5d1a911149a4217b1f4488f038834f6f76bf562178a8d06f  0035-output-show-the-layers-alone-in-a-frame-that-changes.patch
 3c583ea22dc9a00896b421700005124b0c4c7ef48fa5eb947889e668aeca2ab39d0d26c22b3daa9fcb0f88cd8d46abe6bf8194d48477989cb929e6a3db6c3e46  0036-output-show-the-layers-alone-only-over-a-primary-buf.patch
 6ab3b823d36eda27e5b01a26182be4f26b6d823e279110bf0ea02f848b19cc66d1f397fd12b8161883c6b93ff14c176b2124064328ef1fc63488f907e862547c  0037-output-draw-it-all-again-after-a-frame-that-failed-t.patch
+a553897c17baefa812d2263118e3e39c34b0c6474c40afcdef7ff0c064b47d1cfe748052ac2c7eb9a2fae51781c8cfc55b2f74c51d15cb9c2456cc3afed0b13e  0038-output-a-cursor-in-a-format-the-output-takes-if-not-.patch
+6681f0218e5e0b6581bb04e24a99dbe1d67b207c495ffb1c6afd61a49e4977ca07b29dc656fbcaa719128fd64ffc288d284b0d149155f851e5820071420d4b24  0039-backend-hwcomposer-the-pointer-on-the-display-contro.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
