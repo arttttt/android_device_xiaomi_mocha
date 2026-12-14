@@ -30,12 +30,15 @@
 #   word on slots;
 # - 0018, ours: test_hwc2_errors hands its buffers into slots of their own,
 #   and after by the slot alone.
+# - 0019, ours: test_hwc2_layers, a stack of DEVICE layers, more than the
+#   display controller has windows, with no CLIENT layer: the composer is
+#   to take it as it is and show it.
 # The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
 # the way of Mesa's and the Vulkan loader's.
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=6
+pkgrel=8
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -76,6 +79,7 @@ source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive
 	0016-tests-what-a-client-is-told-of-a-command-the-compose.patch
 	0017-hwc2-a-layer-s-buffer-left-in-its-slot-as-a-client-t.patch
 	0018-tests-a-buffer-left-in-its-slot-and-a-slot-past-a-la.patch
+	0019-tests-a-stack-of-layers-the-composer-draws-itself.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite; the test_* programs need the device
@@ -191,4 +195,5 @@ d5deb8e167c07e33d132f7198f3fbc1ea5e7576e6f150e2057234236f309e547f36d88d2ba79fbef
 f7f5d213dc56376314f7583569cb79f1bc2e01d75321e5ba64a2c6ab7b44c2f2c29d1214be6c79e412ac6790cba4c3538596d7d22910633ab5f71fd62a04aa85  0016-tests-what-a-client-is-told-of-a-command-the-compose.patch
 811fda29cc3d6d0db62c8426c4c65f380bb96cb80348dfacc65d36ff60623aac22d9a7246b5d5aba71898fa122ae586442411dc4a8781ef63e6bfab8e55c9ddd  0017-hwc2-a-layer-s-buffer-left-in-its-slot-as-a-client-t.patch
 13a5619bfe4b9b161f8ed87f3818905731465e152a24e8eedc81c2db03828dd7ddc1f3f032931029ff119a05443efdbd82f024d11dbaf2e948ff8640ce518554  0018-tests-a-buffer-left-in-its-slot-and-a-slot-past-a-la.patch
+ffdf67386ed1eebc9cea3f145c5b9e89569b708a378470aba6466a4baabca8c112e1c0e5ec9c310f82c8d57e65df60d8c0c8a30d31d805f865ddab4887ee8e83  0019-tests-a-stack-of-layers-the-composer-draws-itself.patch
 "

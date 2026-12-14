@@ -1,0 +1,457 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 14:05:56 +0200
+Subject: [PATCH] tests: a stack of layers the composer draws itself
+
+test_hwc2_layers hands the composer a stack of DEVICE layers, more than
+a display controller has windows, with no CLIENT layer and no client
+target: an opaque layer over the whole display, and a diagonal of tiles
+over it, every other one half see-through, each layer taking two
+buffers in turn. A composer that draws whatever it is handed changes no
+layer's type and asks nothing of the client but, at most, to clear its
+target under a layer -- with no target, nothing to do -- and every
+frame's present succeeds with a fence that signals.
+
+It takes the number of layers and of frames, 10 and 300 by default,
+and runs with no compositor holding the composer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/Makefile.am        |  13 +-
+ hybris/tests/test_hwc2_layers.c | 393 ++++++++++++++++++++++++++++++++
+ 2 files changed, 405 insertions(+), 1 deletion(-)
+ create mode 100644 hybris/tests/test_hwc2_layers.c
+
+diff --git a/hybris/tests/Makefile.am b/hybris/tests/Makefile.am
+index 8a5a002..bd3e712 100644
+--- a/hybris/tests/Makefile.am
++++ b/hybris/tests/Makefile.am
+@@ -29,7 +29,8 @@ endif
+ 
+ if HAS_HWCOMPOSER2_HEADERS
+ bin_PROGRAMS += \
+-	test_hwc2_errors
++	test_hwc2_errors \
++	test_hwc2_layers
+ endif
+ 
+ test_dlopen_SOURCES = test_dlopen.c
+@@ -210,6 +211,16 @@ test_hwc2_errors_LDADD = \
+ 	$(top_builddir)/gralloc/libgralloc.la \
+ 	$(top_builddir)/hwc2/libhwc2.la
+ 
++test_hwc2_layers_SOURCES = test_hwc2_layers.c
++test_hwc2_layers_CFLAGS = \
++	-I$(top_srcdir)/include \
++	$(ANDROID_HEADERS_CFLAGS)
++test_hwc2_layers_LDADD = \
++	$(top_builddir)/common/libhybris-common.la \
++	$(top_builddir)/hardware/libhardware.la \
++	$(top_builddir)/gralloc/libgralloc.la \
++	$(top_builddir)/hwc2/libhwc2.la
++
+ 
+ if HAS_ANDROID_4_2_0
+ test_hwcomposer_LDADD += \
+diff --git a/hybris/tests/test_hwc2_layers.c b/hybris/tests/test_hwc2_layers.c
+new file mode 100644
+index 0000000..e67a0da
+--- /dev/null
++++ b/hybris/tests/test_hwc2_layers.c
+@@ -0,0 +1,393 @@
++/*
++ * Copyright (C) 2026 arttttt
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/*
++ * A stack of layers the composer draws itself.
++ *
++ * Every layer is DEVICE, more of them than a display controller has
++ * windows, and none is CLIENT: no client target is set. A composer that
++ * draws whatever it is handed takes such a frame as it is -- its validate
++ * changes no layer's type, and asks nothing of the client but, at most, to
++ * clear its target under a layer, which with no target is nothing to do --
++ * and shows it, handing back a present fence that signals.
++ *
++ * The stack is a compositor's own picture at the bottom, opaque over the
++ * whole display, and over it a diagonal of tiles, each over a part of the
++ * one below and every other one half see-through. Each layer has two
++ * buffers, striped apart, and takes them in turn as a client redrawing
++ * would, so no frame is the one before it again. A frame is handed only
++ * once the one before it has shown, as a compositor hands them.
++ *
++ * test_hwc2_layers [layers [frames]], 10 and 300 when not given. The
++ * composer serves one client at a time, so run this with no compositor
++ * holding it.
++ */
++
++#include <android-config.h>
++#include <errno.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <hardware/gralloc.h>
++#include <hybris/gralloc/gralloc.h>
++#include <hybris/hwc2/hwc2_compatibility_layer.h>
++
++#define BUFFERS 2
++#define STRIPE 32
++#define FENCE_TIMEOUT_MS 1000
++
++struct layer {
++	hwc2_compat_layer_t *hwc;
++	struct ANativeWindowBuffer buffers[BUFFERS];
++	int allocated;
++};
++
++static hwc2_compat_device_t *device;
++static int failures;
++
++static void on_vsync(HWC2EventListener *listener, int32_t sequence,
++                     hwc2_display_t display, int64_t timestamp)
++{
++}
++
++static void on_hotplug(HWC2EventListener *listener, int32_t sequence,
++                       hwc2_display_t display, bool connected, bool primary)
++{
++	hwc2_compat_device_on_hotplug(device, display, connected);
++}
++
++static void on_refresh(HWC2EventListener *listener, int32_t sequence,
++                       hwc2_display_t display)
++{
++}
++
++static HWC2EventListener listener = {
++	on_vsync,
++	on_hotplug,
++	on_refresh,
++};
++
++static void check(bool ok, const char *what)
++{
++	printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
++	if (!ok)
++		failures++;
++}
++
++static bool allocate(struct ANativeWindowBuffer *buffer, int width,
++                     int height, int format)
++{
++	const int usage = GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER |
++		GRALLOC_USAGE_SW_WRITE_OFTEN;
++	buffer_handle_t handle = NULL;
++	uint32_t stride = 0;
++
++	if (hybris_gralloc_allocate(width, height, format, usage, &handle,
++	                            &stride) != 0 || handle == NULL) {
++		fprintf(stderr, "gralloc refused a %dx%d buffer of format 0x%x\n",
++		        width, height, format);
++		return false;
++	}
++
++	memset(buffer, 0, sizeof(*buffer));
++	buffer->width = width;
++	buffer->height = height;
++	buffer->stride = stride;
++	buffer->format = format;
++	buffer->usage = usage;
++	buffer->handle = handle;
++	return true;
++}
++
++/* The colour, premultiplied by its alpha, over the whole buffer, with every
++ * other band of STRIPE rows -- the first or the second, by `band` --
++ * halfway to white at the same alpha. */
++static bool fill(struct ANativeWindowBuffer *buffer, const uint8_t rgb[3],
++                 uint8_t alpha, int band)
++{
++	uint8_t *pixels = NULL;
++
++	if (hybris_gralloc_lock(buffer->handle, GRALLOC_USAGE_SW_WRITE_OFTEN, 0,
++	                        0, buffer->width, buffer->height,
++	                        (void **)&pixels) != 0 || pixels == NULL) {
++		fprintf(stderr, "gralloc would not lock a buffer for writing\n");
++		return false;
++	}
++
++	uint8_t plain[4], lit[4];
++	for (int c = 0; c < 3; ++c) {
++		plain[c] = rgb[c] * alpha / 255;
++		lit[c] = plain[c] + (alpha - plain[c]) / 2;
++	}
++	plain[3] = lit[3] = alpha;
++
++	for (int y = 0; y < buffer->height; ++y) {
++		uint8_t *row = pixels + (size_t)y * buffer->stride * 4;
++		const uint8_t *pixel = y / STRIPE % 2 == band ? lit : plain;
++
++		for (int x = 0; x < buffer->width; ++x)
++			memcpy(row + x * 4, pixel, 4);
++	}
++
++	hybris_gralloc_unlock(buffer->handle);
++	return true;
++}
++
++/* Layer 0 over the whole display, the rest tiles a third of the display
++ * wide and a quarter high, from its top left corner to its bottom right. */
++static bool make_layer(hwc2_compat_display_t *display, struct layer *layer,
++                       int index, int count, int width, int height)
++{
++	static const uint8_t colours[][3] = {
++		{ 0xe0, 0x40, 0x40 }, { 0x40, 0xc0, 0x40 }, { 0x40, 0x60, 0xe0 },
++		{ 0xe0, 0xc0, 0x30 }, { 0xc0, 0x40, 0xc0 }, { 0x30, 0xc0, 0xc0 },
++		{ 0xe0, 0x80, 0x30 }, { 0x90, 0x90, 0x90 },
++	};
++	static const uint8_t ground[3] = { 0x20, 0x20, 0x28 };
++	int x = 0, y = 0, w = width, h = height;
++	int format = HAL_PIXEL_FORMAT_RGBX_8888;
++	int blend = HWC2_BLEND_MODE_NONE;
++	const uint8_t *rgb = ground;
++	uint8_t alpha = 0xff;
++
++	if (index > 0) {
++		const int tiles = count - 1;
++
++		w = width / 3;
++		h = height / 4;
++		if (tiles > 1) {
++			x = (width - w) * (index - 1) / (tiles - 1);
++			y = (height - h) * (index - 1) / (tiles - 1);
++		}
++		format = HAL_PIXEL_FORMAT_RGBA_8888;
++		blend = HWC2_BLEND_MODE_PREMULTIPLIED;
++		rgb = colours[(index - 1) % (sizeof(colours) / sizeof(colours[0]))];
++		alpha = index % 2 == 0 ? 0x80 : 0xff;
++	}
++
++	for (int b = 0; b < BUFFERS; ++b) {
++		if (!allocate(&layer->buffers[b], w, h, format))
++			return false;
++		layer->allocated++;
++		if (!fill(&layer->buffers[b], rgb, alpha, b))
++			return false;
++	}
++
++	layer->hwc = hwc2_compat_display_create_layer(display);
++	if (layer->hwc == NULL) {
++		fprintf(stderr, "the composer made no layer %d\n", index);
++		return false;
++	}
++	hwc2_compat_layer_set_composition_type(layer->hwc, HWC2_COMPOSITION_DEVICE);
++	hwc2_compat_layer_set_blend_mode(layer->hwc, blend);
++	hwc2_compat_layer_set_source_crop(layer->hwc, 0.0f, 0.0f, w, h);
++	hwc2_compat_layer_set_display_frame(layer->hwc, x, y, x + w, y + h);
++	hwc2_compat_layer_set_visible_region(layer->hwc, x, y, x + w, y + h);
++	hwc2_compat_layer_set_z_order(layer->hwc, index + 1);
++	return true;
++}
++
++/* Whether the fence signals in time; closes it either way. */
++static bool wait_fence(int32_t fence)
++{
++	struct pollfd pfd = { .fd = fence, .events = POLLIN };
++	int ret;
++
++	do {
++		ret = poll(&pfd, 1, FENCE_TIMEOUT_MS);
++	} while (ret < 0 && errno == EINTR);
++	close(fence);
++	return ret == 1 && (pfd.revents & POLLIN) && !(pfd.revents & POLLERR);
++}
++
++/* What the validate asked: the layers whose type it changed and what it
++ * asked of each, told the first time; whether it asked anything but to
++ * clear the client target under a layer -- a request the client may let
++ * be, and one with nothing to clear when it has no target. */
++static bool asked_more(hwc2_compat_display_t *display, struct layer *layers,
++                       int count, int frame, bool tell)
++{
++	hwc2_compat_changes_t *changes = NULL;
++	bool more = false;
++
++	if (hwc2_compat_display_get_changes(display, &changes) != HWC2_ERROR_NONE ||
++	    changes == NULL) {
++		printf("frame %d: what the validate asked could not be read\n", frame);
++		return true;
++	}
++	for (int i = 0; i < count; ++i) {
++		const int32_t type =
++			hwc2_compat_changes_get_composition_type(changes, layers[i].hwc);
++		const int32_t request =
++			hwc2_compat_changes_get_layer_requests(changes, layers[i].hwc);
++
++		more = more || (request & ~HWC2_LAYER_REQUEST_CLEAR_CLIENT_TARGET);
++		if (tell && type != HWC2_COMPOSITION_INVALID)
++			printf("frame %d: layer %d (z %d) to type %d\n", frame, i,
++			       i + 1, type);
++		if (tell && request != 0)
++			printf("frame %d: layer %d (z %d) asked for 0x%x\n", frame, i,
++			       i + 1, request);
++	}
++	const int32_t display_requests =
++		hwc2_compat_changes_get_display_requests(changes);
++	more = more || display_requests != 0;
++	if (tell && display_requests != 0)
++		printf("frame %d: the display asked for 0x%x\n", frame,
++		       display_requests);
++	hwc2_compat_changes_destroy(changes);
++	return more;
++}
++
++static double seconds(void)
++{
++	struct timespec now;
++
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return now.tv_sec + now.tv_nsec / 1e9;
++}
++
++int main(int argc, char **argv)
++{
++	const int count = argc > 1 ? atoi(argv[1]) : 10;
++	const int frames = argc > 2 ? atoi(argv[2]) : 300;
++	hwc2_compat_display_t *display = NULL;
++	int validate_failed = 0, changed = 0, asked = 0, cleared = 0;
++	int commands_failed = 0;
++	int present_failed = 0, fences_late = 0;
++	int32_t shown = -1;
++	char what[160];
++
++	if (count < 1 || frames < 1) {
++		fprintf(stderr, "usage: %s [layers [frames]], each at least 1\n",
++		        argv[0]);
++		return 1;
++	}
++
++	device = hwc2_compat_device_new(false);
++	if (device == NULL) {
++		fprintf(stderr, "no composer\n");
++		return 1;
++	}
++	hwc2_compat_device_register_callback(device, &listener, 0);
++
++	for (int i = 0; i < 5 * 1000 && display == NULL; ++i) {
++		display = hwc2_compat_device_get_display_by_id(device, 0);
++		if (display == NULL)
++			usleep(1000);
++	}
++	if (display == NULL) {
++		fprintf(stderr, "no display in 5 s: does a compositor hold the composer?\n");
++		return 1;
++	}
++	hwc2_compat_display_set_power_mode(display, HWC2_POWER_MODE_ON);
++
++	HWC2DisplayConfig *config = hwc2_compat_display_get_active_config(display);
++	const int width = config->width, height = config->height;
++
++	hybris_gralloc_initialize(0);
++	struct layer *layers = calloc(count, sizeof(*layers));
++	if (layers == NULL)
++		return 1;
++	for (int i = 0; i < count; ++i)
++		if (!make_layer(display, &layers[i], i, count, width, height))
++			return 1;
++	printf("%d layers over %dx%d, %d frames\n", count, width, height, frames);
++
++	const double start = seconds();
++	for (int f = 0; f < frames; ++f) {
++		uint32_t types = 0, requests = 0;
++		int32_t fence = -1;
++
++		if (shown >= 0 && !wait_fence(shown))
++			fences_late++;
++		shown = -1;
++
++		for (int i = 0; i < count; ++i)
++			hwc2_compat_layer_set_buffer(layers[i].hwc, f % BUFFERS,
++			                             f < BUFFERS ? &layers[i].buffers[f] : NULL,
++			                             -1);
++
++		const hwc2_error_t validated =
++			hwc2_compat_display_validate(display, &types, &requests);
++		if (validated != HWC2_ERROR_NONE && validated != HWC2_ERROR_HAS_CHANGES)
++			validate_failed++;
++		if (hwc2_compat_device_get_command_errors(device, NULL, 0) > 0)
++			commands_failed++;
++		if (types != 0 || requests != 0) {
++			const bool tell = changed + asked + cleared == 0 ||
++				(types != 0 && changed == 0);
++
++			if (asked_more(display, layers, count, f, tell))
++				asked++;
++			else if (requests != 0)
++				cleared++;
++			if (types != 0)
++				changed++;
++			hwc2_compat_display_accept_changes(display);
++		}
++
++		if (hwc2_compat_display_present(display, &fence) != HWC2_ERROR_NONE ||
++		    fence < 0)
++			present_failed++;
++		if (hwc2_compat_device_get_command_errors(device, NULL, 0) > 0)
++			commands_failed++;
++		shown = fence;
++	}
++	if (shown >= 0 && !wait_fence(shown))
++		fences_late++;
++	const double elapsed = seconds() - start;
++
++	printf("%d frames in %.2f s: %.1f a second\n", frames, elapsed,
++	       frames / elapsed);
++	snprintf(what, sizeof(what), "every validate succeeds (%d failed)",
++	         validate_failed);
++	check(validate_failed == 0, what);
++	snprintf(what, sizeof(what), "no layer's type changed (%d frames did)",
++	         changed);
++	check(changed == 0, what);
++	snprintf(what, sizeof(what),
++	         "nothing asked of the client but to clear a target it has none of (%d frames asked more)",
++	         asked);
++	check(asked == 0, what);
++	if (cleared > 0)
++		printf("%d frames asked to clear the client target under a layer\n",
++		       cleared);
++	snprintf(what, sizeof(what), "no command refused (%d batches had one)",
++	         commands_failed);
++	check(commands_failed == 0, what);
++	snprintf(what, sizeof(what), "every present succeeds with a fence (%d did not)",
++	         present_failed);
++	check(present_failed == 0, what);
++	snprintf(what, sizeof(what), "every present fence signals within %d ms (%d did not)",
++	         FENCE_TIMEOUT_MS, fences_late);
++	check(fences_late == 0, what);
++
++	for (int i = 0; i < count; ++i) {
++		if (layers[i].hwc != NULL)
++			hwc2_compat_display_destroy_layer(display, layers[i].hwc);
++		for (int b = 0; b < layers[i].allocated; ++b)
++			hybris_gralloc_release(layers[i].buffers[b].handle, 1);
++	}
++	free(layers);
++
++	printf("%s\n", failures == 0 ? "all passed" : "FAILED");
++	return failures == 0 ? 0 : 1;
++}
+-- 
+2.56.1
+
