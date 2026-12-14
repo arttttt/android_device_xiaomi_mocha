@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 17:40:31 +0200
+Subject: [PATCH] output: show the layers alone in a frame that changes nothing
+ else
+
+What changes on a surface a layer shows no longer damages the primary
+buffers, as they are drawn without it: the output just gets a frame. A
+frame that damages nothing the primary buffers hold then has the output
+show it with the layers alone, over the primary buffer it shows, as long
+as the layers show the surfaces they showed, at their places. Otherwise
+the frame draws a primary buffer, whole as the layers changed.
+
+The surfaces the layers show are presented with the frame committed
+next, whether it draws a primary buffer or not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output-layers.c | 54 ++++++++++++++++++++++++++++++++++++++++-----
+ src/output-layers.h |  2 ++
+ src/output.c        | 49 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 99 insertions(+), 6 deletions(-)
+
+diff --git a/src/output-layers.c b/src/output-layers.c
+index de3d79a..6437945 100644
+--- a/src/output-layers.c
++++ b/src/output-layers.c
+@@ -31,7 +31,9 @@
+  *
+  * The primary buffers then hold the frame without the surfaces layers show,
+  * so whenever those surfaces or their places change, every primary buffer is
+- * drawn anew.
++ * drawn anew. While they do not, what the surfaces change does not damage
++ * the primary buffers: a frame nothing else damages has the layers alone show
++ * it, over the primary buffer the output shows.
+  */
+ struct _PhocOutputLayers {
+   PhocOutput             *output;
+@@ -477,9 +479,8 @@ phoc_output_layers_offer (PhocOutputLayers *self, struct wlr_output_state *state
+  * @passed: Whether the output's test passed
+  *
+  * Takes the surfaces the output's layers show from the test, with a failed
+- * test none, and has them presented with the frame as shown on the output
+- * itself. The frame draws the others, so the state offers them no more: the
+- * commit is not to show what the test did not.
++ * test none. The frame draws the others, so the state offers them no more:
++ * the commit is not to show what the test did not.
+  */
+ void
+ phoc_output_layers_tested (PhocOutputLayers *self, struct wlr_output_state *state, gboolean passed)
+@@ -495,10 +496,29 @@ phoc_output_layers_tested (PhocOutputLayers *self, struct wlr_output_state *stat
+     PhocOutputLayersEntry *entry = layer_state->layer->data;
+ 
+     entry->shows = layer_state->buffer && layer_state->accepted;
++    if (!entry->shows)
++      *layer_state = (struct wlr_output_layer_state) { .layer = entry->layer };
++  }
++}
++
++/**
++ * phoc_output_layers_present:
++ * @self: The output layers
++ *
++ * Has the surfaces the layers show presented with the frame committed next,
++ * as shown on the output itself, whether the frame draws a primary buffer or
++ * not.
++ */
++void
++phoc_output_layers_present (PhocOutputLayers *self)
++{
++  GHashTableIter iter;
++  PhocOutputLayersEntry *entry;
++
++  g_hash_table_iter_init (&iter, self->entries);
++  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &entry)) {
+     if (entry->shows)
+       wlr_presentation_surface_scanned_out_on_output (entry->surface, self->output->wlr_output);
+-    else
+-      *layer_state = (struct wlr_output_layer_state) { .layer = entry->layer };
+   }
+ }
+ 
+@@ -548,6 +568,28 @@ phoc_output_layers_moved (PhocOutputLayers *self)
+   return FALSE;
+ }
+ 
++/**
++ * phoc_output_layers_showed:
++ * @self: The output layers
++ *
++ * Returns: Whether the primary buffers were drawn last without surfaces layers
++ *   showed: a frame that changes nothing else may show the layers alone
++ */
++gboolean
++phoc_output_layers_showed (PhocOutputLayers *self)
++{
++  GHashTableIter iter;
++  PhocOutputLayersEntry *entry;
++
++  g_hash_table_iter_init (&iter, self->entries);
++  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &entry)) {
++    if (entry->drawn_shows)
++      return TRUE;
++  }
++
++  return FALSE;
++}
++
+ /**
+  * phoc_output_layers_drawn:
+  * @self: The output layers
+diff --git a/src/output-layers.h b/src/output-layers.h
+index a4de7f6..970fd0b 100644
+--- a/src/output-layers.h
++++ b/src/output-layers.h
+@@ -31,10 +31,12 @@ void                    phoc_output_layers_modeset   (PhocOutputLayers        *s
+ void                    phoc_output_layers_tested    (PhocOutputLayers        *self,
+                                                       struct wlr_output_state *state,
+                                                       gboolean                 passed);
++void                    phoc_output_layers_present   (PhocOutputLayers *self);
+ 
+ gboolean                phoc_output_layers_shows     (PhocOutputLayers   *self,
+                                                       struct wlr_surface *surface);
+ gboolean                phoc_output_layers_moved     (PhocOutputLayers *self);
++gboolean                phoc_output_layers_showed    (PhocOutputLayers *self);
+ void                    phoc_output_layers_drawn     (PhocOutputLayers *self);
+ gboolean                phoc_output_layers_committed (PhocOutputLayers              *self,
+                                                       const struct wlr_output_state *state,
+diff --git a/src/output.c b/src/output.c
+index 96427ca..006732e 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -650,6 +650,41 @@ offer_layers (PhocOutput *self, struct wlr_output_state *pending)
+ }
+ 
+ 
++/*
++ * Has the output show a frame that damages nothing the primary buffers hold
++ * with the layers alone, over the primary buffer it shows - as long as the
++ * layers show the surfaces they showed, at their places.
++ *
++ * Returns: Whether the frame is done with
++ */
++static bool
++show_layers_alone (PhocOutput *self, struct wlr_output_state *pending)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++  bool committed;
++
++  if (pending->committed & ~WLR_OUTPUT_STATE_DAMAGE)
++    return false;
++
++  if (pixman_region32_not_empty (&priv->damage_ring.current))
++    return false;
++
++  if (!phoc_output_layers_showed (priv->layers) || !layers_allowed (self))
++    return false;
++
++  offer_layers (self, pending);
++  if (phoc_output_layers_moved (priv->layers))
++    return false;
++
++  phoc_output_layers_present (priv->layers);
++  committed = wlr_output_commit_state (self->wlr_output, pending);
++  if (phoc_output_layers_committed (priv->layers, pending, committed))
++    phoc_output_damage_whole (self);
++
++  return true;
++}
++
++
+ PHOC_TRACE_NO_INLINE static void
+ phoc_output_draw (PhocOutput *self)
+ {
+@@ -686,6 +721,9 @@ phoc_output_draw (PhocOutput *self)
+   if (scanned_out)
+     goto out;
+ 
++  if (show_layers_alone (self, &pending))
++    goto out;
++
+   if (!wlr_output_configure_primary_swapchain (wlr_output, &pending, &wlr_output->swapchain))
+     goto out;
+ 
+@@ -730,6 +768,7 @@ phoc_output_draw (PhocOutput *self)
+     goto out;
+   }
+ 
++  phoc_output_layers_present (priv->layers);
+   committed = wlr_output_commit_state (wlr_output, &pending);
+   if (phoc_output_layers_committed (priv->layers, &pending, committed))
+     phoc_output_damage_whole (self);
+@@ -1844,6 +1883,7 @@ damage_surface_iterator (PhocOutput         *self,
+                          float               scale,
+                          void               *data)
+ {
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
+   bool *whole = data;
+   PhocSurface *surface = wlr_surface->data;
+ 
+@@ -1855,6 +1895,15 @@ damage_surface_iterator (PhocOutput         *self,
+   pixman_region32_t damage;
+   pixman_region32_init (&damage);
+   wlr_surface_get_effective_damage (wlr_surface, &damage);
++
++  /* A layer shows what changes on the surface, over primary buffers drawn
++   * without it */
++  if (phoc_output_layers_shows (priv->layers, wlr_surface)) {
++    if (pixman_region32_not_empty (&damage))
++      wlr_output_schedule_frame (self->wlr_output);
++    pixman_region32_clear (&damage);
++  }
++
+   pixman_region32_union (&damage, &damage, phoc_surface_get_damage (surface));
+   phoc_surface_clear_damage (surface);
+ 
+-- 
+2.56.1
+

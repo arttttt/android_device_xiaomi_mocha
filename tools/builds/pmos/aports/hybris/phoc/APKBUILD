@@ -63,6 +63,9 @@
 #   primary buffers are drawn whole whenever those change or move. A frame
 #   whose layers are lost is drawn whole again, and an output that keeps
 #   failing frames with layers goes on without them.
+# - 0035: what changes on a surface a layer shows no longer damages the
+#   primary buffers; a frame that changes nothing else commits the layers
+#   alone, over the primary buffer shown, without drawing a new one.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -82,7 +85,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=20
+pkgrel=21
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -169,6 +172,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0032-output-layers-pick-which-surfaces-of-a-frame-output-.patch
 	0033-output-layers-loss-how-an-output-goes-on-after-frame.patch
 	0034-output-show-the-surfaces-output-layers-can-show-on-t.patch
+	0035-output-show-the-layers-alone-in-a-frame-that-changes.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -272,5 +276,6 @@ da50f37e2d6a909e513e59df418fdd1493ed4cabe02581f2123a9bb0e3fdb036e1af8d15da563bf3
 4b8d7ee5d50cf1b0a9855674cf8472f7a216cfe5ecaee205e7416308493d9f42f532bead314bfd8aa5984f38cb11eeb5225acb6a9a6a23159a053debea4120ba  0032-output-layers-pick-which-surfaces-of-a-frame-output-.patch
 a895eab1920c0031521f0db04700ba1b28a909a500df80a9f65a8fc1b45787b240073e52da42733d964c6049bc101cf993f9c5692103076147481d5cfdb73617  0033-output-layers-loss-how-an-output-goes-on-after-frame.patch
 fa593494a3d66b27052efdd0a898d00820f313ac372a6542b2e7b2b21f0aa79e6dc106e1e571e7a2ff7432acbcd88e9142e6e0c77c12e7283a646add2adc7efc  0034-output-show-the-surfaces-output-layers-can-show-on-t.patch
+a7a4e870c7729a377e350ebc19014323a6010b675aee8d69e6fa54a8494fe8699e6af68066480b6a5d1a911149a4217b1f4488f038834f6f76bf562178a8d06f  0035-output-show-the-layers-alone-in-a-frame-that-changes.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
