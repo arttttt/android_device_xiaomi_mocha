@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:20:23 +0200
+Subject: [PATCH] hwc2: a present fence that cannot be handed on is an error
+
+A present fence whose copy failed came back as no fence at all, with
+the present a success: a client could not tell it from a frame the
+composer gave no fence for, and took the frame as shown.
+
+It is NO_RESOURCES now, with no fence, as a release fence that cannot
+be handed on already is.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/hwc2_compatibility_layer.cpp | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index d91570b..176a2a6 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -272,10 +272,14 @@ hwc2_error_t hwc2_compat_display_present(hwc2_compat_display_t* display,
+     android::sp<android::Fence> presentFence;
+     HWC2::Error error = display->self->present(&presentFence);
+ 
+-    if (presentFence != NULL) {
++    // A fence the composer gave that cannot be handed on is an error: told
++    // as no fence, it would read as a frame the composer gave none for
++    *outPresentFence = -1;
++    if (presentFence != NULL && presentFence->isValid()) {
+         *outPresentFence = presentFence->dup();
+-    } else {
+-        *outPresentFence = -1;
++        if (*outPresentFence < 0 && error == HWC2::Error::None) {
++            return HWC2_ERROR_NO_RESOURCES;
++        }
+     }
+ 
+     return static_cast<hwc2_error_t>(error);
+-- 
+2.56.1
+
