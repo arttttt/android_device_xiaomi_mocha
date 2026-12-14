@@ -22,7 +22,7 @@ arch="armv7"
 depends="dbus !power-profiles-daemon !tuned-ppd"
 provides="power-profiles-provider"
 provider_priority=100
-makedepends="glib-dev libgbinder-dev meson"
+makedepends="glib-dev libevdev-dev libgbinder-dev linux-headers meson"
 subpackages="$pkgname-openrc"
 source="
 	mocha-power.tar

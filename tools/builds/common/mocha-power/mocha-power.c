@@ -9,6 +9,8 @@
  *   power plugin holds the power saver while the battery is low. The
  *   profile chosen is IMochaManager's to keep (choice.c); a hold is the
  *   power HAL's battery saver, which init holds power save in force for.
+ * - Someone acting on the tablet, from its input devices (input.c): a
+ *   touch or a key is Boost::INTERACTION.
  *
  * When a hint is given is this program's to say; what it does, the HAL's.
  * The governor's settings are init's alone to write, from power.mocha.rc.
@@ -20,6 +22,7 @@
 
 #include "choice.h"
 #include "hints.h"
+#include "input.h"
 #include "power-profiles.h"
 
 /* What could not be read from the container, or sent to it, tried again */
@@ -30,6 +33,8 @@
  * how long matters to it only as a launch the HAL comes back during.
  */
 #define LAUNCH_MS 5000
+
+#define INPUT_DIR "/dev/input"
 
 static const char *const names[] = {
 	"org.freedesktop.UPower.PowerProfiles",
@@ -42,6 +47,7 @@ struct daemon {
 	/* From when the names are ours */
 	struct choice *choice;
 	struct hints *hints;
+	struct input *input;
 	guint owned;
 	int status;
 };
@@ -62,10 +68,20 @@ static void on_holds(void *ctx)
 		hints_low_power(d->hints, power_profiles_held(d->pp));
 }
 
+static void on_acted(void *ctx)
+{
+	struct daemon *d = ctx;
+
+	hints_interaction(d->hints, g_get_monotonic_time());
+}
+
 /* The container's services looked for once all the names are this one's */
 static void on_name_acquired(GDBusConnection *bus, const char *name,
 			     gpointer data)
 {
+	static const struct input_ops input_ops = {
+		.acted = on_acted,
+	};
 	struct daemon *d = data;
 
 	(void)bus;
@@ -75,6 +91,7 @@ static void on_name_acquired(GDBusConnection *bus, const char *name,
 	d->hints = hints_new(RETRY_MS, LAUNCH_MS);
 	hints_low_power(d->hints, power_profiles_held(d->pp));
 	d->choice = choice_new(d->pp, RETRY_MS);
+	d->input = input_new(INPUT_DIR, &input_ops, d);
 }
 
 /* Another has one, or the bus is gone: for the supervisor to start again */

@@ -13,6 +13,7 @@ project('mocha-power', 'c',
 glib = dependency('glib-2.0')
 gio = dependency('gio-2.0')
 gbinder = dependency('libgbinder')
+libevdev = dependency('libevdev')
 
 executable('mocha-power',
   'mocha-power.c',
@@ -20,9 +21,10 @@ executable('mocha-power',
   'choice.c',
   'hints.c',
   'holds.c',
+  'input.c',
   'power-profiles.c',
   'profiles.c',
-  dependencies: [glib, gio, gbinder],
+  dependencies: [glib, gio, gbinder, libevdev],
   install: true,
 )
 
@@ -52,3 +54,8 @@ test('choice',
 test('hints',
   executable('test-hints', 'test-hints.c', 'hints.c',
     link_with: fake_aidl, dependencies: glib))
+
+# Which devices are read, and which of their frames are someone acting
+test('input',
+  executable('test-input', 'test-input.c', 'input.c',
+    dependencies: [glib, libevdev]))
