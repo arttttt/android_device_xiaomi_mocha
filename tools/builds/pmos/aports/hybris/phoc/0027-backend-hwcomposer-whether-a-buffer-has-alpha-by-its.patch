@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 15:32:56 +0200
+Subject: [PATCH] backend/hwcomposer: whether a buffer has alpha, by its
+ Android format
+
+Whether the composer reads a buffer's alpha went by the format wlroots
+gives it: for a client's buffer, by what libhybris' EGL tells, which is
+a buffer with alpha for any it hands over as an external texture, an
+RGBX one included. Such a buffer shown by the composer itself was
+blended by an alpha that holds nothing, which may leave it see-through.
+The buffer's Android format, which the composer reads it by, tells
+instead, for a client's buffer and one wlroots drew alike.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/source.c | 28 ++++++++++++++++++++++------
+ 1 file changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
+index c9c0d74..1a66be6 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
+@@ -1,19 +1,35 @@
+-#include <drm_fourcc.h>
+ #include <wlr/types/wlr_buffer.h>
++
++#include <android-config.h>
++#include <system/window.h>
++
+ #include "backend/hwcomposer.h"
+ #include "render/android.h"
+ 
++// Whether a buffer of the Android format has no alpha to read, as the
++// composer reads it. What libhybris' EGL tells of a client's buffer does not
++// say: one it hands over as an external texture has alpha to wlroots,
++// whatever its format.
++static bool format_opaque(int format) {
++	switch (format) {
++	case HAL_PIXEL_FORMAT_RGBX_8888:
++	case HAL_PIXEL_FORMAT_RGB_888:
++	case HAL_PIXEL_FORMAT_RGB_565:
++		return true;
++	}
++	return false;
++}
++
+ bool hwcomposer_source_from_buffer(struct wlr_buffer *buffer,
+ 		struct wlr_hwcomposer_source *source) {
+ 	struct android_buffer *drawn = android_buffer_from_buffer(buffer);
+ 	if (drawn != NULL) {
+-		uint32_t format = android_buffer_get_format(drawn);
++		struct ANativeWindowBuffer *native = android_buffer_get_native(drawn);
+ 		*source = (struct wlr_hwcomposer_source){
+ 			.buffer = buffer,
+-			.native = android_buffer_get_native(drawn),
++			.native = native,
+ 			.drawn = drawn,
+-			.opaque = format == DRM_FORMAT_XBGR8888 ||
+-				format == DRM_FORMAT_XRGB8888,
++			.opaque = format_opaque(native->format),
+ 		};
+ 		return true;
+ 	}
+@@ -38,7 +54,7 @@ bool hwcomposer_source_from_buffer(struct wlr_buffer *buffer,
+ 	*source = (struct wlr_hwcomposer_source){
+ 		.buffer = android_wlegl_buffer_get_base(wlegl),
+ 		.native = native,
+-		.opaque = android_wlegl_buffer_get_format(wlegl) == DRM_FORMAT_XBGR8888,
++		.opaque = format_opaque(native->format),
+ 	};
+ 	return true;
+ }
+-- 
+2.56.1
+

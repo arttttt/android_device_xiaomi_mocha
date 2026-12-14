@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 15:22:36 +0200
+Subject: [PATCH] backend/hwcomposer: a layer's buffer with the fence of its
+ drawing
+
+A layer of device composition was handed only clients' buffers, whose
+EGL waited for their drawing before it handed them over, so it went with
+no fence. A buffer wlroots drew goes with the fence of its drawing, as
+the client target does, for the composer to wait on before it reads it:
+the fence a layer's buffer comes with is the caller's to give now, and
+a source tells which it has.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/layer.c   | 6 ++++--
+ backend/hwcomposer/output.c  | 6 +++---
+ backend/hwcomposer/source.c  | 5 +++++
+ include/backend/hwcomposer.h | 9 +++++++--
+ 4 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
+index 9d3c14e..40e13f6 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
+@@ -79,13 +79,15 @@ void hwcomposer_layer_set_state(struct wlr_hwcomposer_layer *layer,
+ }
+ 
+ bool hwcomposer_layer_set_buffer(struct wlr_hwcomposer_layer *layer,
+-		struct wlr_buffer *buffer, struct ANativeWindowBuffer *native) {
++		struct wlr_buffer *buffer, struct ANativeWindowBuffer *native,
++		int acquire_fence) {
+ 	// Whether the composer takes the buffer or refuses it, it may hold it
+ 	layer->buffered = true;
+ 	uint32_t slot;
+ 	bool held = hwcomposer_slots_find(&layer->slots, buffer, &slot);
++	// The composer takes the fence, error or not
+ 	return hwc2_compat_layer_set_buffer(layer->hwc, slot, held ? NULL : native,
+-		-1) == HWC2_ERROR_NONE;
++		acquire_fence) == HWC2_ERROR_NONE;
+ }
+ 
+ void hwcomposer_layer_taken(struct wlr_hwcomposer_layer *layer) {
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 96605b0..4da2dc4 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -209,7 +209,8 @@ static bool set_layer(struct wlr_hwcomposer_output *output,
+ 		state.blend = HWC2_BLEND_MODE_PREMULTIPLIED;
+ 	}
+ 	hwcomposer_layer_set_state(layer, &state);
+-	if (!hwcomposer_layer_set_buffer(layer, scanout->buffer, scanout->native)) {
++	if (!hwcomposer_layer_set_buffer(layer, scanout->buffer, scanout->native,
++			hwcomposer_source_dup_fence(scanout))) {
+ 		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed",
+ 			output->wlr_output.name);
+ 		return false;
+@@ -256,8 +257,7 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		bool held = hwcomposer_slots_find(&output->target_slots, source.buffer,
+ 			&slot);
+ 		error = hwc2_compat_display_set_client_target(output->display, slot,
+-			held ? NULL : source.native,
+-			android_buffer_dup_acquire_fence(source.drawn),
++			held ? NULL : source.native, hwcomposer_source_dup_fence(&source),
+ 			HAL_DATASPACE_UNKNOWN);
+ 		if (error != HWC2_ERROR_NONE) {
+ 			wlr_log(WLR_ERROR, "Output %s: setting the client target "
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
+index 1a66be6..da9d7ef 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
+@@ -58,3 +58,8 @@ bool hwcomposer_source_from_buffer(struct wlr_buffer *buffer,
+ 	};
+ 	return true;
+ }
++
++int hwcomposer_source_dup_fence(const struct wlr_hwcomposer_source *source) {
++	return source->drawn != NULL ?
++		android_buffer_dup_acquire_fence(source->drawn) : -1;
++}
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index b2889f5..e3d6c6d 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -149,6 +149,9 @@ void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output);
+ // cannot be handed it
+ bool hwcomposer_source_from_buffer(struct wlr_buffer *buffer,
+ 	struct wlr_hwcomposer_source *source);
++// A fence of the caller's own that signals when wlroots finished drawing into
++// the buffer, if it drew it; -1 for a client's, or if there is none
++int hwcomposer_source_dup_fence(const struct wlr_hwcomposer_source *source);
+ 
+ // The slot for the buffer, and whether the composer holds it there already, so
+ // that it goes by the slot alone; if not, it goes with its buffer into a free
+@@ -167,9 +170,11 @@ void hwcomposer_layer_finish(struct wlr_hwcomposer_layer *layer);
+ bool hwcomposer_layer_unbuffer(struct wlr_hwcomposer_layer *layer);
+ void hwcomposer_layer_set_state(struct wlr_hwcomposer_layer *layer,
+ 	const struct wlr_hwcomposer_layer_state *state);
+-// The buffer, by its slot alone if the composer holds it there already
++// The buffer, by its slot alone if the composer holds it there already, with
++// a fence that signals when it is drawn, or -1; the composer takes the fence
+ bool hwcomposer_layer_set_buffer(struct wlr_hwcomposer_layer *layer,
+-	struct wlr_buffer *buffer, struct ANativeWindowBuffer *native);
++	struct wlr_buffer *buffer, struct ANativeWindowBuffer *native,
++	int acquire_fence);
+ // The composer took the frame, and with it what the layer was handed
+ void hwcomposer_layer_taken(struct wlr_hwcomposer_layer *layer);
+ // A frame refused: what the composer holds of the layer is not known
+-- 
+2.56.1
+

@@ -48,6 +48,12 @@
 # - 0025: the backend holds a buffer once the command handing it to the
 #   composer is taken, so a frame refused before its client target went
 #   holds no buffer of wlroots' swapchain the composer never saw.
+# - 0026-0030: the backend shows output layers as layers of device
+#   composition the composer places itself, over the primary buffer, which
+#   goes as one too under them; a layer it cannot show as it is, and one
+#   under it that it meets, wlroots draws into the primary buffer. A buffer
+#   keeps the fence of its drawing for everyone who shows it, and whether
+#   the composer reads its alpha goes by its Android format.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -67,7 +73,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=17
+pkgrel=18
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -144,6 +150,11 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0023-backend-hwcomposer-a-layer-handed-all-it-is-again-un.patch
 	0024-backend-hwcomposer-buffers-held-until-a-frame-after-.patch
 	0025-backend-hwcomposer-a-buffer-held-once-the-composer-i.patch
+	0026-backend-hwcomposer-what-a-layer-shows-from-any-Andro.patch
+	0027-backend-hwcomposer-whether-a-buffer-has-alpha-by-its.patch
+	0028-render-android-a-buffer-s-fence-for-everyone-who-sho.patch
+	0029-backend-hwcomposer-a-layer-s-buffer-with-the-fence-o.patch
+	0030-backend-hwcomposer-output-layers-as-layers-the-compo.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -230,5 +241,10 @@ a56a353c521d0f08ce0c447a9388ef139ae9396221cd34d5a3ab4f498c7f617454da07eb232a7e2a
 26050834bc489aa980489c5b2fe71c24a4b1f457c1e19e94228378353de786be8afba36b88d2818f84abb009fba4a34c33e49005f986da8002e7dc6bfdd51872  0023-backend-hwcomposer-a-layer-handed-all-it-is-again-un.patch
 0f179bf591ba6c8d64c6fb91582aa32a9a1ba12434e2081a33ef0a347b1ea1ab614464ec9f53e2fb70f8e143bde401bcb4c4f01402ff969cfa7223cad1538669  0024-backend-hwcomposer-buffers-held-until-a-frame-after-.patch
 08ac780f529fbf388a3d85c5f020e27cf8c345638efdde2846f392c9184ee5a3471de8958308bfa54371dc94ea1caeda00a73a3eb3e65e804129b43893ea3828  0025-backend-hwcomposer-a-buffer-held-once-the-composer-i.patch
+673ddd7d58abeb3bc43399a4ea86a500cfd40322f722e9f0d47c1083ab44cd218edab3f554cc56e4cf5454275a73b0e351843ecae56aec630886067f3aaf5621  0026-backend-hwcomposer-what-a-layer-shows-from-any-Andro.patch
+fe7d4b15ef4dce15123a265a07cd67f47afb3ef6072c66f1ffabda3acff7aacc1351492a4836f0433c8dca961fcfcd7bae13601a6c1747a5f89ea3e3c18b9ec8  0027-backend-hwcomposer-whether-a-buffer-has-alpha-by-its.patch
+dca8f25fba3d2fdf13304dfc2a7278f2243bf2a586c95bc7d0a8f5767b4bc41d28add1e604a683bfd0a2cea0d9d3d6df7ee1177d1c7073d092740b3263fa54a7  0028-render-android-a-buffer-s-fence-for-everyone-who-sho.patch
+da50f37e2d6a909e513e59df418fdd1493ed4cabe02581f2123a9bb0e3fdb036e1af8d15da563bf302a1947edd3d185e07fd908021e9d58a1a0c7304dc1094cc  0029-backend-hwcomposer-a-layer-s-buffer-with-the-fence-o.patch
+01be6f2799dd8e7b0329a15852426166681002bde63e5af57dc1126236b27637fb01143a74fd920b60b05d561b71eea3d3dfb9f6c9188641917147fd47a64eb5  0030-backend-hwcomposer-output-layers-as-layers-the-compo.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

@@ -1,0 +1,894 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 15:22:49 +0200
+Subject: [PATCH] backend/hwcomposer: output layers, as layers the composer
+ shows itself
+
+The composer places a stack of layers of device composition on the
+display controller's windows, its image engine and its GPU by itself,
+and never hands one back for the client to draw. So output layers go to
+it as such layers, over the primary buffer, and wlroots draws none of
+them.
+
+A layer is shown when the composer can read its buffer and show it as
+it is: an Android buffer of 32 bits a pixel, a part of it of whole
+pixels shown pixel for pixel, wholly on the display. One not shown is
+drawn into the primary buffer, under every layer, so a layer under it
+that it meets is not shown either.
+
+Under output layers the primary buffer goes as a layer of device
+composition too, at the bottom, with the fence of its drawing: the
+client target is for what the client draws over layers of device
+composition, and there is none. With no output layer shown, it goes as
+the client target as before.
+
+Every layer of a frame is made before anything is handed to one: the
+composer's other commands wait in its queue for the validate, and those
+of a frame refused before it would go with the next frame, to layers
+that may be gone by then.
+
+The validate's answer is read for every layer of the frame. A type
+changed, or a request other than to clear the client target under a
+layer, refuses the frame as before; that one is left undone, as the
+composer asks it of the layer at the bottom of every such stack, and
+there is no client target under it.
+
+A layer of the composer is made when an output layer is first shown and
+destroyed whenever a frame shows it not. What each shows is kept, its
+buffer held, and so is the primary buffer last shown: a commit that
+does not name the layers shows them as they were, as the DRM backend's
+planes do, a commit of layers alone shows them over that primary buffer,
+and layers named while the display is off show once it is on again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/layer.c        |   4 +
+ backend/hwcomposer/meson.build    |   1 +
+ backend/hwcomposer/output.c       | 205 ++++++++++++------
+ backend/hwcomposer/output_layer.c | 335 ++++++++++++++++++++++++++++++
+ include/backend/hwcomposer.h      |  67 +++++-
+ 5 files changed, 548 insertions(+), 64 deletions(-)
+ create mode 100644 backend/hwcomposer/output_layer.c
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
+index 40e13f6..158d017 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/layer.c
+@@ -10,8 +10,12 @@ bool hwcomposer_layer_init(struct wlr_hwcomposer_layer *layer,
+ }
+ 
+ void hwcomposer_layer_finish(struct wlr_hwcomposer_layer *layer) {
++	if (layer->hwc == NULL) {
++		return;
++	}
+ 	hwc2_compat_display_destroy_layer(layer->display, layer->hwc);
+ 	hwcomposer_slots_clear(&layer->slots);
++	layer->hwc = NULL;
+ }
+ 
+ // A layer keeps the last buffer it was handed, and the composer draws a layer
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+index ee960db..f585ab8 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -17,6 +17,7 @@ wlr_files += files(
+ 	'backend.c',
+ 	'layer.c',
+ 	'output.c',
++	'output_layer.c',
+ 	'present.c',
+ 	'slots.c',
+ 	'source.c',
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 4da2dc4..21ef788 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -76,9 +76,10 @@ static bool output_test(struct wlr_output *wlr_output,
+ 		return false;
+ 	}
+ 
+-	// One layer takes whole buffers: drawn for it, or a client's own. Only
+-	// this much is asked here; whether the composer takes the frame, a
+-	// validate alone tells, and a validate does the frame's work already.
++	// The layer under all others takes whole buffers: drawn for it, or a
++	// client's own. Only this much is asked here; whether the composer takes
++	// the frame, a validate alone tells, and a validate does the frame's work
++	// already.
+ 	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+ 		struct wlr_hwcomposer_source source;
+ 		if (!hwcomposer_source_from_buffer(state->buffer, &source)) {
+@@ -92,6 +93,19 @@ static bool output_test(struct wlr_output *wlr_output,
+ 		}
+ 	}
+ 
++	// Output layers go over the primary buffer: a commit of them alone, over
++	// the one the frame last presented showed
++	if (state->committed & WLR_OUTPUT_STATE_LAYERS) {
++		if (!(state->committed & WLR_OUTPUT_STATE_BUFFER) &&
++				output_pending_enabled(wlr_output, state) &&
++				output->primary == NULL) {
++			wlr_log(WLR_DEBUG, "No primary buffer to show output layers over");
++			return false;
++		}
++		hwcomposer_output_layers_test(output, state->layers,
++			state->layers_len);
++	}
++
+ 	return true;
+ }
+ 
+@@ -127,14 +141,40 @@ static bool batch_taken(struct wlr_hwcomposer_output *output,
+ 	return taken;
+ }
+ 
++// What the validate listed for a layer, counted. Nothing asked of a layer can
++// be granted - a composer may not take over a layer of client composition,
++// and one of device composition it hands back has nothing drawn for it - but
++// the one request a client may leave undone: to clear the client target
++// under a layer, where a frame with layers of device composition has none.
++// A type or another request asked refuses the frame, and the log says which.
++static bool layer_kept(struct wlr_hwcomposer_output *output,
++		hwc2_compat_changes_t *changes, struct wlr_hwcomposer_layer *layer,
++		uint32_t *listed_types, uint32_t *listed_requests) {
++	int32_t type = hwc2_compat_changes_get_composition_type(changes,
++		layer->hwc);
++	int32_t requests = hwc2_compat_changes_get_layer_requests(changes,
++		layer->hwc);
++	if (type != HWC2_COMPOSITION_INVALID) {
++		(*listed_types)++;
++	}
++	if (requests != 0) {
++		(*listed_requests)++;
++	}
++	if (type != HWC2_COMPOSITION_INVALID ||
++			(requests & ~HWC2_LAYER_REQUEST_CLEAR_CLIENT_TARGET) != 0) {
++		wlr_log(WLR_ERROR, "Output %s: the composer asks the layer at z "
++			"%"PRIu32" to be composed as %"PRId32", with requests 0x%"PRIx32,
++			output->wlr_output.name, layer->state.z, type, (uint32_t)requests);
++		return false;
++	}
++	return true;
++}
++
+ // What the validate asked for, read after every one whatever its counts: the
+ // composer hands both lists back with its answer, and counts changes under
+-// NONE as well as under HAS_CHANGES. Nothing asked of the one layer can be
+-// granted - a composer may not take over a layer of client composition, and
+-// one of device composition it hands back has nothing drawn for it - so a
+-// type or a request asked of it refuses the frame, and the log says which.
+-// The counts must match the lists, which hold no layer but this one.
+-static bool layer_kept(struct wlr_hwcomposer_output *output,
++// NONE as well as under HAS_CHANGES. The counts must match the lists, which
++// hold no layer but those of the frame.
++static bool layers_kept(struct wlr_hwcomposer_output *output,
+ 		uint32_t num_types, uint32_t num_requests) {
+ 	hwc2_compat_changes_t *changes = NULL;
+ 	hwc2_error_t error = hwc2_compat_display_get_changes(output->display,
+@@ -144,16 +184,20 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 			"for failed: %d", output->wlr_output.name, error);
+ 		return false;
+ 	}
+-	int32_t type = hwc2_compat_changes_get_composition_type(changes,
+-		output->layer.hwc);
+-	int32_t layer_requests = hwc2_compat_changes_get_layer_requests(changes,
+-		output->layer.hwc);
++	uint32_t listed_types = 0, listed_requests = 0;
++	bool kept = layer_kept(output, changes, &output->layer,
++		&listed_types, &listed_requests);
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		if (layer->pending.buffer != NULL) {
++			kept = layer_kept(output, changes, &layer->layer,
++				&listed_types, &listed_requests) && kept;
++		}
++	}
+ 	int32_t display_requests =
+ 		hwc2_compat_changes_get_display_requests(changes);
+ 	hwc2_compat_changes_destroy(changes);
+ 
+-	uint32_t listed_types = type != HWC2_COMPOSITION_INVALID ? 1 : 0;
+-	uint32_t listed_requests = layer_requests != 0 ? 1 : 0;
+ 	if (listed_types != num_types || listed_requests != num_requests) {
+ 		wlr_log(WLR_ERROR, "Output %s: the validate counted %"PRIu32
+ 			" type changes and %"PRIu32" layer requests, its lists hold "
+@@ -165,70 +209,88 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 		wlr_log(WLR_DEBUG, "Output %s: display requests 0x%"PRIx32,
+ 			output->wlr_output.name, (uint32_t)display_requests);
+ 	}
+-	if (type != HWC2_COMPOSITION_INVALID || layer_requests != 0) {
+-		wlr_log(WLR_ERROR, "Output %s: the composer asks the layer to be "
+-			"composed as %"PRId32", with requests 0x%"PRIx32,
+-			output->wlr_output.name, type, (uint32_t)layer_requests);
+-		return false;
+-	}
+-	return true;
++	return kept;
+ }
+ 
+-// The layer for the frame, over the whole display: of client composition,
++// A z of its own for every layer, as SurfaceFlinger gives: the composer
++// orders layers by z and keeps one per value. From 1 rather than the 0 a
++// layer has when none is set, for a dump of the composer to show that this
++// one was.
++#define PRIMARY_Z 1
++
++// The layer under all others, over the whole display: of client composition,
+ // for the buffer wlroots drew to go to the composer as the client target
+-// after the validate; or of device composition over a client's buffer, which
+-// the composer reads itself. The client's EGL waited for its drawing before
+-// it handed the buffer over, so it comes with no fence.
++// after the validate; or of device composition over a buffer the composer
++// reads itself - a client's, whose EGL waited for its drawing before it
++// handed it over, or what wlroots drew, with the fence of its drawing.
+ static bool set_layer(struct wlr_hwcomposer_output *output,
+-		const struct wlr_hwcomposer_source *scanout) {
++		const struct wlr_hwcomposer_source *device) {
+ 	struct wlr_hwcomposer_layer *layer = &output->layer;
+ 	struct wlr_hwcomposer_layer_state state = {
+ 		.composition = HWC2_COMPOSITION_CLIENT,
+ 		.blend = HWC2_BLEND_MODE_NONE,
+ 		.crop = { .width = output->mode.width, .height = output->mode.height },
+ 		.frame = { .width = output->mode.width, .height = output->mode.height },
+-		// A z of its own, as SurfaceFlinger gives every layer: the composer
+-		// orders layers by z and keeps one per value. 1 rather than the 0 a
+-		// layer has when none is set, for a dump of the composer to show
+-		// that this one was.
+-		.z = 1,
++		.z = PRIMARY_Z,
+ 	};
+ 
+-	if (scanout == NULL) {
+-		if (!hwcomposer_layer_unbuffer(layer)) {
+-			wlr_log(WLR_ERROR, "Output %s: creating a layer failed",
+-				output->wlr_output.name);
+-			return false;
+-		}
++	if (device == NULL) {
+ 		hwcomposer_layer_set_state(layer, &state);
+ 		return true;
+ 	}
+ 
++	// What wlroots drew is the bottom of the picture, whatever its format,
++	// as the client target is; a client's buffer with alpha is blended over
++	// the black under it
+ 	state.composition = HWC2_COMPOSITION_DEVICE;
+-	if (!scanout->opaque) {
++	if (device->drawn == NULL && !device->opaque) {
+ 		state.blend = HWC2_BLEND_MODE_PREMULTIPLIED;
+ 	}
+ 	hwcomposer_layer_set_state(layer, &state);
+-	if (!hwcomposer_layer_set_buffer(layer, scanout->buffer, scanout->native,
+-			hwcomposer_source_dup_fence(scanout))) {
++	if (!hwcomposer_layer_set_buffer(layer, device->buffer, device->native,
++			hwcomposer_source_dup_fence(device))) {
+ 		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed",
+ 			output->wlr_output.name);
+ 		return false;
+ 	}
+-	hwcomposer_present_hold(&output->present, scanout->buffer);
++	hwcomposer_present_hold(&output->present, device->buffer);
+ 	return true;
+ }
+ 
++static void log_frame(struct wlr_hwcomposer_output *output, bool scanout,
++		size_t stacked) {
++	if (output->scanning_out == scanout && output->stacked == stacked) {
++		return;
++	}
++	wlr_log(WLR_INFO, "Output %s: the composer shows %s, under %zu output "
++		"layers", output->wlr_output.name,
++		scanout ? "a client's buffer itself" : "what wlroots draws", stacked);
++	output->scanning_out = scanout;
++	output->stacked = stacked;
++}
++
++// What wlroots drew goes as the client target, unless output layers go over
++// it; a client's buffer goes itself
+ static bool present_frame(struct wlr_hwcomposer_output *output,
+-		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
++		struct wlr_buffer *primary, const struct wlr_output_state *state,
++		size_t stacked, uint32_t commit_seq) {
+ 	struct wlr_hwcomposer_source source;
+-	if (!hwcomposer_source_from_buffer(wlr_buffer, &source)) {
++	if (!hwcomposer_source_from_buffer(primary, &source)) {
+ 		abort(); // unreachable: the test lets no other buffer through
+ 	}
+-	// What wlroots drew goes as the client target, a client's buffer itself
+ 	bool scanout = source.drawn == NULL;
++	bool client = !scanout && stacked == 0;
+ 
+-	if (!set_layer(output, scanout ? &source : NULL)) {
++	// Every layer of the frame made first, for nothing handed to one to wait
++	// in the composer's queue for a validate that does not come
++	if (client && !hwcomposer_layer_unbuffer(&output->layer)) {
++		wlr_log(WLR_ERROR, "Output %s: creating a layer failed",
++			output->wlr_output.name);
++		return false;
++	}
++	if (!hwcomposer_output_layers_prepare(output, state, PRIMARY_Z + 1) ||
++			!set_layer(output, client ? NULL : &source) ||
++			!hwcomposer_output_layers_hand(output)) {
+ 		return false;
+ 	}
+ 
+@@ -241,7 +303,7 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		return false;
+ 	}
+ 	if (!batch_taken(output, "validate") ||
+-			!layer_kept(output, num_types, num_requests)) {
++			!layers_kept(output, num_types, num_requests)) {
+ 		return false;
+ 	}
+ 	error = hwc2_compat_display_accept_changes(output->display);
+@@ -252,7 +314,7 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 	}
+ 
+ 	// The composer takes the fence, error or not
+-	if (!scanout) {
++	if (client) {
+ 		uint32_t slot;
+ 		bool held = hwcomposer_slots_find(&output->target_slots, source.buffer,
+ 			&slot);
+@@ -281,36 +343,40 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 	}
+ 
+ 	hwcomposer_present_done(&output->present, commit_seq, present_fence);
+-	if (output->scanning_out != scanout) {
+-		wlr_log(WLR_INFO, "Output %s: %s", output->wlr_output.name,
+-			scanout ? "the composer shows a client's buffer itself" :
+-			"the composer shows what wlroots draws");
+-		output->scanning_out = scanout;
++	if (source.buffer != output->primary) {
++		wlr_buffer_lock(source.buffer);
++		wlr_buffer_unlock(output->primary);
++		output->primary = source.buffer;
+ 	}
++	log_frame(output, scanout, stacked);
+ 	return true;
+ }
+ 
+ // A frame refused leaves what the composer holds in doubt: its service takes
+ // commands into its own state before the composer is asked of them, and tells
+-// nothing command by command of a batch refused or lost. So the layer is
++// nothing command by command of a batch refused or lost. So every layer is
+ // handed all it is to be again after one, and every buffer goes with its own.
+ // A frame waits for the one before to show, which the composer takes as the
+ // next to show at most.
+ static bool output_present(struct wlr_hwcomposer_output *output,
+-		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
++		struct wlr_buffer *primary, const struct wlr_output_state *state,
++		uint32_t commit_seq) {
+ 	if (!hwcomposer_present_wait(&output->present)) {
+ 		return false;
+ 	}
+-	// The buffer drawn for the layer, or a client's
+-	if (!hwcomposer_present_begin(&output->present, 1)) {
++	// The primary buffer, and those of the output layers over it
++	size_t stacked = hwcomposer_output_layers_count(output, state);
++	if (!hwcomposer_present_begin(&output->present, 1 + stacked)) {
+ 		hwcomposer_present_refused(&output->present);
+ 		return false;
+ 	}
+-	if (present_frame(output, wlr_buffer, commit_seq)) {
++	if (present_frame(output, primary, state, stacked, commit_seq)) {
+ 		hwcomposer_layer_taken(&output->layer);
++		hwcomposer_output_layers_taken(output);
+ 		return true;
+ 	}
+ 	hwcomposer_layer_forget(&output->layer);
++	hwcomposer_output_layers_forget(output);
+ 	hwcomposer_slots_clear(&output->target_slots);
+ 	hwcomposer_present_refused(&output->present);
+ 	return false;
+@@ -334,7 +400,10 @@ static bool output_set_power(struct wlr_hwcomposer_output *output,
+ 
+ 	if (!enabled) {
+ 		hwcomposer_present_off(&output->present);
++		wlr_buffer_unlock(output->primary);
++		output->primary = NULL;
+ 		output->scanning_out = false;
++		output->stacked = 0;
+ 	}
+ 	return true;
+ }
+@@ -348,18 +417,32 @@ static bool output_commit(struct wlr_output *wlr_output,
+ 		return false;
+ 	}
+ 
++	// Layers named while the display is off show once it is on again: made
++	// ready before it goes off, and kept only once it is
++	bool enabled = output_pending_enabled(wlr_output, state);
++	bool keep = !enabled && (state->committed & WLR_OUTPUT_STATE_LAYERS);
++	if (keep && !hwcomposer_output_layers_pend(output, state)) {
++		return false;
++	}
++
+ 	if ((state->committed & WLR_OUTPUT_STATE_ENABLED) &&
+ 			!output_set_power(output, state->enabled)) {
+ 		return false;
+ 	}
+ 
+-	if (!output_pending_enabled(wlr_output, state)) {
++	if (!enabled) {
++		if (keep) {
++			hwcomposer_output_layers_keep(output);
++		}
+ 		return true;
+ 	}
+ 
+ 	uint32_t commit_seq = wlr_output->commit_seq + 1;
+ 	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+-		return output_present(output, state->buffer, commit_seq);
++		return output_present(output, state->buffer, state, commit_seq);
++	}
++	if (state->committed & WLR_OUTPUT_STATE_LAYERS) {
++		return output_present(output, output->primary, state, commit_seq);
+ 	}
+ 	hwcomposer_present_skip(&output->present, commit_seq);
+ 	return true;
+@@ -392,6 +475,7 @@ static void output_destroy(struct wlr_output *wlr_output) {
+ 	hwc2_compat_device_destroy_display(output->backend->device,
+ 		output->display);
+ 	hwcomposer_present_finish(&output->present);
++	wlr_buffer_unlock(output->primary);
+ 
+ 	free(output);
+ }
+@@ -432,6 +516,7 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	output->backend = backend;
+ 	output->display_id = display_id;
+ 	output->display = display;
++	wl_list_init(&output->layers);
+ 	output->refresh_period = config->vsyncPeriod > 0 ? config->vsyncPeriod :
+ 		1000000000000LL / HWCOMPOSER_DEFAULT_REFRESH;
+ 	output->mode = (struct wlr_output_mode){
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output_layer.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output_layer.c
+new file mode 100644
+index 0000000..2100ca5
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output_layer.c
+@@ -0,0 +1,335 @@
++#include <pixman.h>
++#include <stdlib.h>
++#include <sys/types.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_output_layer.h>
++#include <wlr/util/log.h>
++
++#include <android-config.h>
++#include <system/window.h>
++
++#include "backend/hwcomposer.h"
++
++/*
++ * Output layers go to the composer as layers of device composition over the
++ * primary buffer, which it shows as they are: it reads them itself, and puts
++ * them on the display controller's windows, its image engine or its GPU as
++ * it sees fit. So a layer is shown when the composer can read its buffer and
++ * show it pixel for pixel, and nothing more is asked here; the validate
++ * tells whether the composer took the frame, and does the frame's work
++ * already.
++ */
++
++static void view_set(struct wlr_hwcomposer_output_layer_view *view,
++		const struct wlr_hwcomposer_output_layer_view *to) {
++	if (to->buffer != NULL) {
++		wlr_buffer_lock(to->buffer);
++	}
++	if (view->buffer != NULL) {
++		wlr_buffer_unlock(view->buffer);
++	}
++	*view = *to;
++}
++
++static void output_layer_handle_addon_destroy(struct wlr_addon *addon) {
++	struct wlr_hwcomposer_output_layer *layer =
++		wl_container_of(addon, layer, addon);
++	wlr_addon_finish(&layer->addon);
++	wl_list_remove(&layer->link);
++	hwcomposer_layer_finish(&layer->layer);
++	view_set(&layer->shown, &(struct wlr_hwcomposer_output_layer_view){0});
++	free(layer);
++}
++
++static const struct wlr_addon_interface output_layer_addon_impl = {
++	.name = "wlr_hwcomposer_output_layer",
++	.destroy = output_layer_handle_addon_destroy,
++};
++
++static struct wlr_hwcomposer_output_layer *output_layer_find(
++		struct wlr_hwcomposer_output *output,
++		struct wlr_output_layer *wlr_layer) {
++	struct wlr_addon *addon = wlr_addon_find(&wlr_layer->addons, output,
++		&output_layer_addon_impl);
++	if (addon == NULL) {
++		return NULL;
++	}
++	struct wlr_hwcomposer_output_layer *layer =
++		wl_container_of(addon, layer, addon);
++	return layer;
++}
++
++static struct wlr_hwcomposer_output_layer *output_layer_get(
++		struct wlr_hwcomposer_output *output,
++		struct wlr_output_layer *wlr_layer) {
++	struct wlr_hwcomposer_output_layer *layer =
++		output_layer_find(output, wlr_layer);
++	if (layer != NULL) {
++		return layer;
++	}
++
++	layer = calloc(1, sizeof(*layer));
++	if (layer == NULL) {
++		return NULL;
++	}
++	layer->output = output;
++	wlr_addon_init(&layer->addon, &wlr_layer->addons, output,
++		&output_layer_addon_impl);
++	wl_list_insert(&output->layers, &layer->link);
++	return layer;
++}
++
++// The part of the buffer the layer shows
++static struct wlr_fbox layer_src(const struct wlr_output_layer_state *state) {
++	if (wlr_fbox_empty(&state->src_box)) {
++		return (struct wlr_fbox){
++			.width = state->buffer->width,
++			.height = state->buffer->height,
++		};
++	}
++	return state->src_box;
++}
++
++// Of a value known to fit in an int
++static bool whole(double value) {
++	return value == (double)(int)value;
++}
++
++// A box, as much of it as is on the display, in the region's terms: the
++// arithmetic is done wide, for a box far off the display not to overflow
++static pixman_box32_t box_on_display(struct wlr_hwcomposer_output *output,
++		const struct wlr_box *box) {
++	int64_t x1 = box->x, y1 = box->y;
++	int64_t x2 = x1 + box->width, y2 = y1 + box->height;
++	int64_t width = output->mode.width, height = output->mode.height;
++	return (pixman_box32_t){
++		.x1 = x1 < 0 ? 0 : x1 > width ? width : x1,
++		.y1 = y1 < 0 ? 0 : y1 > height ? height : y1,
++		.x2 = x2 < 0 ? 0 : x2 > width ? width : x2,
++		.y2 = y2 < 0 ? 0 : y2 > height ? height : y2,
++	};
++}
++
++// Whether the composer can show the layer as it is: an Android buffer of 32
++// bits a pixel, a part of it of whole pixels, shown pixel for pixel wholly
++// on the display.
++static bool layer_fits(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_layer_state *state) {
++	struct wlr_hwcomposer_source source;
++	if (!hwcomposer_source_from_buffer(state->buffer, &source)) {
++		return false;
++	}
++	switch (source.native->format) {
++	case HAL_PIXEL_FORMAT_RGBA_8888:
++	case HAL_PIXEL_FORMAT_RGBX_8888:
++	case HAL_PIXEL_FORMAT_BGRA_8888:
++		break;
++	default:
++		return false;
++	}
++
++	struct wlr_fbox src = layer_src(state);
++	const struct wlr_box *dst = &state->dst_box;
++	return src.x >= 0 && src.y >= 0 &&
++		src.x + src.width <= state->buffer->width &&
++		src.y + src.height <= state->buffer->height &&
++		whole(src.x) && whole(src.y) &&
++		whole(src.width) && whole(src.height) &&
++		src.width == dst->width && src.height == dst->height &&
++		!wlr_box_empty(dst) && dst->x >= 0 && dst->y >= 0 &&
++		(int64_t)dst->x + dst->width <= output->mode.width &&
++		(int64_t)dst->y + dst->height <= output->mode.height;
++}
++
++// A layer not shown is drawn into the primary buffer, under every layer, so
++// one under it that is shown would cover it where they meet: such a layer is
++// not shown either. A layer with no buffer is shown, as nothing.
++void hwcomposer_output_layers_test(struct wlr_hwcomposer_output *output,
++		struct wlr_output_layer_state *layers, size_t layers_len) {
++	pixman_region32_t drawn;
++	pixman_region32_init(&drawn);
++	for (ssize_t i = (ssize_t)layers_len - 1; i >= 0; i--) {
++		struct wlr_output_layer_state *state = &layers[i];
++		if (state->buffer == NULL) {
++			state->accepted = true;
++			continue;
++		}
++		pixman_box32_t box = box_on_display(output, &state->dst_box);
++		state->accepted = layer_fits(output, state) &&
++			pixman_region32_contains_rectangle(&drawn, &box) ==
++			PIXMAN_REGION_OUT;
++		if (!state->accepted && box.x1 < box.x2 && box.y1 < box.y2) {
++			pixman_region32_union_rect(&drawn, &drawn, box.x1, box.y1,
++				box.x2 - box.x1, box.y2 - box.y1);
++		}
++	}
++	pixman_region32_fini(&drawn);
++}
++
++static bool layer_shown(const struct wlr_output_layer_state *state) {
++	return state->accepted && state->buffer != NULL;
++}
++
++size_t hwcomposer_output_layers_count(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_state *state) {
++	size_t count = 0;
++	if (state->committed & WLR_OUTPUT_STATE_LAYERS) {
++		for (size_t i = 0; i < state->layers_len; i++) {
++			if (layer_shown(&state->layers[i])) {
++				count++;
++			}
++		}
++		return count;
++	}
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		if (layer->shown.buffer != NULL) {
++			count++;
++		}
++	}
++	return count;
++}
++
++static void layers_unpend(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		layer->pending = (struct wlr_hwcomposer_output_layer_view){0};
++	}
++}
++
++// What the state shows of the layers it names, from z up
++static bool layers_pend_state(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_state *state, uint32_t z) {
++	for (size_t i = 0; i < state->layers_len; i++) {
++		const struct wlr_output_layer_state *layer_state = &state->layers[i];
++		if (!layer_shown(layer_state)) {
++			continue;
++		}
++		struct wlr_hwcomposer_output_layer *layer =
++			output_layer_get(output, layer_state->layer);
++		if (layer == NULL) {
++			wlr_log(WLR_ERROR, "Output %s: failed to allocate an output "
++				"layer", output->wlr_output.name);
++			return false;
++		}
++		struct wlr_hwcomposer_source source;
++		if (!hwcomposer_source_from_buffer(layer_state->buffer, &source)) {
++			abort(); // unreachable: the test shows no other buffer
++		}
++		layer->pending = (struct wlr_hwcomposer_output_layer_view){
++			.buffer = source.buffer,
++			.src = layer_src(layer_state),
++			.dst = layer_state->dst_box,
++		};
++		layer->z = z++;
++	}
++	return true;
++}
++
++// What each layer shows, from z up, in the order wlroots keeps output layers
++// in, which the last commit that named them gave
++static void layers_pend_shown(struct wlr_hwcomposer_output *output,
++		uint32_t z) {
++	struct wlr_output_layer *wlr_layer;
++	wl_list_for_each(wlr_layer, &output->wlr_output.layers, link) {
++		struct wlr_hwcomposer_output_layer *layer =
++			output_layer_find(output, wlr_layer);
++		if (layer != NULL && layer->shown.buffer != NULL) {
++			layer->pending = layer->shown;
++			layer->z = z++;
++		}
++	}
++}
++
++// Making and destroying layers are the composer's only commands that fail
++// before the validate: every other one waits in its queue for the validate,
++// where one a frame refused before then left would go with the next frame.
++// So every layer of the frame is made before anything is handed to one.
++bool hwcomposer_output_layers_prepare(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_state *state, uint32_t first_z) {
++	layers_unpend(output);
++	bool prepared = true;
++	if (state->committed & WLR_OUTPUT_STATE_LAYERS) {
++		prepared = layers_pend_state(output, state, first_z);
++	} else {
++		layers_pend_shown(output, first_z);
++	}
++
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		if (layer->pending.buffer == NULL) {
++			hwcomposer_layer_finish(&layer->layer);
++		} else if (prepared && layer->layer.hwc == NULL &&
++				!hwcomposer_layer_init(&layer->layer, output->display)) {
++			wlr_log(WLR_ERROR, "Output %s: creating a layer failed",
++				output->wlr_output.name);
++			prepared = false;
++		}
++	}
++	return prepared;
++}
++
++bool hwcomposer_output_layers_hand(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		const struct wlr_hwcomposer_output_layer_view *view = &layer->pending;
++		if (view->buffer == NULL) {
++			continue;
++		}
++		struct wlr_hwcomposer_source source;
++		if (!hwcomposer_source_from_buffer(view->buffer, &source)) {
++			abort(); // unreachable: the buffer of a source is its own
++		}
++		struct wlr_hwcomposer_layer_state state = {
++			.composition = HWC2_COMPOSITION_DEVICE,
++			.blend = source.opaque ?
++				HWC2_BLEND_MODE_NONE : HWC2_BLEND_MODE_PREMULTIPLIED,
++			.crop = view->src,
++			.frame = view->dst,
++			.z = layer->z,
++		};
++		hwcomposer_layer_set_state(&layer->layer, &state);
++		if (!hwcomposer_layer_set_buffer(&layer->layer, source.buffer,
++				source.native, hwcomposer_source_dup_fence(&source))) {
++			wlr_log(WLR_ERROR, "Output %s: setting an output layer's "
++				"buffer failed", output->wlr_output.name);
++			return false;
++		}
++		hwcomposer_present_hold(&output->present, source.buffer);
++	}
++	return true;
++}
++
++static void layers_show_pending(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		view_set(&layer->shown, &layer->pending);
++	}
++}
++
++bool hwcomposer_output_layers_pend(struct wlr_hwcomposer_output *output,
++		const struct wlr_output_state *state) {
++	layers_unpend(output);
++	return layers_pend_state(output, state, 0);
++}
++
++void hwcomposer_output_layers_keep(struct wlr_hwcomposer_output *output) {
++	layers_show_pending(output);
++}
++
++void hwcomposer_output_layers_taken(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		if (layer->pending.buffer != NULL) {
++			hwcomposer_layer_taken(&layer->layer);
++		}
++	}
++	layers_show_pending(output);
++}
++
++void hwcomposer_output_layers_forget(struct wlr_hwcomposer_output *output) {
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		hwcomposer_layer_forget(&layer->layer);
++	}
++}
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index e3d6c6d..ff3e230 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -118,6 +118,31 @@ struct wlr_hwcomposer_backend {
+ 	struct wl_list outputs; // wlr_hwcomposer_output.link
+ };
+ 
++// What an output layer shows of a buffer: the buffer of the layer's source
++struct wlr_hwcomposer_output_layer_view {
++	struct wlr_buffer *buffer;
++	struct wlr_fbox src;
++	struct wlr_box dst;
++};
++
++// A wlr_output_layer the composer shows: a layer of the composer's own over
++// the primary buffer, made when the output layer is first shown and gone
++// whenever a frame shows it not
++struct wlr_hwcomposer_output_layer {
++	struct wlr_hwcomposer_layer layer; // hwc NULL while not shown
++	struct wlr_hwcomposer_output *output;
++	struct wlr_addon addon; // wlr_output_layer.addons
++	struct wl_list link; // wlr_hwcomposer_output.layers
++	// What it shows, its buffer held: a commit that names no layers shows
++	// every one as it was, as a display controller's planes go on showing
++	// theirs
++	struct wlr_hwcomposer_output_layer_view shown;
++	// What the frame being handed shows of it, a buffer NULL if nothing, and
++	// where
++	struct wlr_hwcomposer_output_layer_view pending;
++	uint32_t z;
++};
++
+ struct wlr_hwcomposer_output {
+ 	struct wlr_output wlr_output;
+ 	struct wlr_hwcomposer_backend *backend;
+@@ -125,17 +150,25 @@ struct wlr_hwcomposer_output {
+ 
+ 	hwc2_display_t display_id;
+ 	hwc2_compat_display_t *display;
+-	// The one layer: of client composition over what wlroots draws, or of
+-	// device composition over a client's buffer the composer shows itself
++	// The layer under all others, over the whole display: of client
++	// composition over what wlroots draws, given as the client target; or of
++	// device composition over a buffer the composer reads itself - a
++	// client's, or what wlroots drew under output layers
+ 	struct wlr_hwcomposer_layer layer;
+ 	struct wlr_hwcomposer_slots target_slots;
++	struct wl_list layers; // wlr_hwcomposer_output_layer.link
+ 	struct wlr_output_mode mode;
+ 	int64_t refresh_period; // ns
+ 
+ 	struct wlr_hwcomposer_present present;
+-	// Whether the frame last presented shows a client's buffer, not drawn
+-	// again
++	// The buffer of the source of the primary buffer the frame last presented
++	// showed, held, for a commit of output layers alone to show them over;
++	// none while the display is off: the commit that lights it brings one
++	struct wlr_buffer *primary;
++	// What the frame last presented showed: a client's buffer, not drawn
++	// again; and over it, or over what wlroots drew, so many output layers
+ 	bool scanning_out;
++	size_t stacked;
+ };
+ 
+ struct wlr_hwcomposer_backend *hwcomposer_backend_from_backend(
+@@ -164,6 +197,7 @@ void hwcomposer_slots_clear(struct wlr_hwcomposer_slots *slots);
+ 
+ bool hwcomposer_layer_init(struct wlr_hwcomposer_layer *layer,
+ 	hwc2_compat_display_t *display);
++// The composer's layer gone, if there is one
+ void hwcomposer_layer_finish(struct wlr_hwcomposer_layer *layer);
+ // A layer made anew in place of one handed a client's buffer, for client
+ // composition
+@@ -180,6 +214,31 @@ void hwcomposer_layer_taken(struct wlr_hwcomposer_layer *layer);
+ // A frame refused: what the composer holds of the layer is not known
+ void hwcomposer_layer_forget(struct wlr_hwcomposer_layer *layer);
+ 
++// Which output layers the composer can show as they are, for wlroots to draw
++// the rest into the primary buffer
++void hwcomposer_output_layers_test(struct wlr_hwcomposer_output *output,
++	struct wlr_output_layer_state *layers, size_t layers_len);
++// How many layers a frame of the state shows over the primary buffer
++size_t hwcomposer_output_layers_count(struct wlr_hwcomposer_output *output,
++	const struct wlr_output_state *state);
++// The output layers a frame of the state shows, or those shown if it names
++// none, over the primary buffer from z first_z up, each with a layer of the
++// composer; the composer's layers of the others go. It sends the composer
++// nothing to wait for the validate.
++bool hwcomposer_output_layers_prepare(struct wlr_hwcomposer_output *output,
++	const struct wlr_output_state *state, uint32_t first_z);
++// Hands their layers what they are to be, holding their buffers in the frame
++bool hwcomposer_output_layers_hand(struct wlr_hwcomposer_output *output);
++// What the state names to show while the display is off, made ready before
++// the display goes off, for nothing to fail once it is
++bool hwcomposer_output_layers_pend(struct wlr_hwcomposer_output *output,
++	const struct wlr_output_state *state);
++// What was made ready kept, to be shown once the display is on again
++void hwcomposer_output_layers_keep(struct wlr_hwcomposer_output *output);
++// What the frame handed did with the output layers it showed
++void hwcomposer_output_layers_taken(struct wlr_hwcomposer_output *output);
++void hwcomposer_output_layers_forget(struct wlr_hwcomposer_output *output);
++
+ bool hwcomposer_present_init(struct wlr_hwcomposer_present *present,
+ 	struct wlr_output *output, struct wl_event_loop *event_loop,
+ 	int64_t refresh_period);
+-- 
+2.56.1
+

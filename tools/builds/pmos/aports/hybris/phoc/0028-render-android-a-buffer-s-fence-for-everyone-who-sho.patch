@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 15:33:14 +0200
+Subject: [PATCH] render/android: a buffer's fence for everyone who shows it
+
+The sync file that signals when the GPU has finished drawing into a
+buffer went to the first to take it, and whoever showed the buffer after
+got none. A buffer may be shown again before it is drawn anew, and twice
+in one frame: the hwcomposer backend shows the primary buffer of the
+frame before once more when only output layers change, and the composer
+may have left the fence of the first showing unwaited for, as it does
+for a layer it finds covered. The buffer keeps its fence until it is
+drawn into anew, and everyone who shows it gets a copy of their own;
+one who cannot gets the drawing waited for instead.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c |  2 +-
+ include/render/android.h    | 10 +++++++---
+ render/android/buffer.c     | 31 +++++++++++++++++++++++++++----
+ 3 files changed, 35 insertions(+), 8 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index d039a42..96605b0 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -257,7 +257,7 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 			&slot);
+ 		error = hwc2_compat_display_set_client_target(output->display, slot,
+ 			held ? NULL : source.native,
+-			android_buffer_take_acquire_fence(source.drawn),
++			android_buffer_dup_acquire_fence(source.drawn),
+ 			HAL_DATASPACE_UNKNOWN);
+ 		if (error != HWC2_ERROR_NONE) {
+ 			wlr_log(WLR_ERROR, "Output %s: setting the client target "
+diff --git a/subprojects/wlroots-0.20.x/include/render/android.h b/subprojects/wlroots-0.20.x/include/render/android.h
+index 3a5c355..e547608 100644
+--- a/subprojects/wlroots-0.20.x/include/render/android.h
++++ b/subprojects/wlroots-0.20.x/include/render/android.h
+@@ -37,16 +37,20 @@ uint32_t android_buffer_get_format(struct android_buffer *buffer);
+ 
+ /**
+  * Hand the buffer a sync file that signals when the GPU has finished drawing
+- * into it, for whoever shows it next. The buffer owns the fd from then on and
++ * into it, for whoever shows it. The buffer owns the fd from then on and
+  * closes one it still holds when a new one comes.
+  */
+ void android_buffer_set_acquire_fence(struct android_buffer *buffer,
+ 	int fence_fd);
+ 
+ /**
+- * Take the sync file set last, or -1 if there is none. The caller owns it.
++ * A sync file of the caller's own that signals when the drawing set last is
++ * finished, or -1 if there is none: the buffer keeps its own for whoever shows
++ * it after, as long as nothing is drawn into it anew. If no copy can be made,
++ * the drawing is waited for, and -1 returned however the wait ends: the buffer
++ * is shown as it is then.
+  */
+-int android_buffer_take_acquire_fence(struct android_buffer *buffer);
++int android_buffer_dup_acquire_fence(struct android_buffer *buffer);
+ 
+ /**
+  * Allocate a buffer through gralloc for drawing with the GPU and showing
+diff --git a/subprojects/wlroots-0.20.x/render/android/buffer.c b/subprojects/wlroots-0.20.x/render/android/buffer.c
+index a22be09..a93dc92 100644
+--- a/subprojects/wlroots-0.20.x/render/android/buffer.c
++++ b/subprojects/wlroots-0.20.x/render/android/buffer.c
+@@ -1,6 +1,9 @@
+ #include <assert.h>
+ #include <drm_fourcc.h>
++#include <errno.h>
++#include <fcntl.h>
+ #include <inttypes.h>
++#include <poll.h>
+ #include <pthread.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -98,10 +101,30 @@ void android_buffer_set_acquire_fence(struct android_buffer *buffer,
+ 	buffer->acquire_fence = fence_fd;
+ }
+ 
+-int android_buffer_take_acquire_fence(struct android_buffer *buffer) {
+-	int fence_fd = buffer->acquire_fence;
+-	buffer->acquire_fence = -1;
+-	return fence_fd;
++int android_buffer_dup_acquire_fence(struct android_buffer *buffer) {
++	if (buffer->acquire_fence < 0) {
++		return -1;
++	}
++	int fence_fd = fcntl(buffer->acquire_fence, F_DUPFD_CLOEXEC, 0);
++	if (fence_fd >= 0) {
++		return fence_fd;
++	}
++
++	wlr_log_errno(WLR_ERROR, "Failed to copy a buffer's fence, waiting for "
++		"it instead");
++	// As the GLES2 renderer waits for its drawing when it has no fence to
++	// give: the drawing is wlroots' own, and ends
++	struct pollfd pollfd = { .fd = buffer->acquire_fence, .events = POLLIN };
++	int ret;
++	do {
++		ret = poll(&pollfd, 1, -1);
++	} while (ret < 0 && errno == EINTR);
++	if (ret < 0) {
++		wlr_log_errno(WLR_ERROR, "Failed to wait for a buffer's fence");
++	} else if (pollfd.revents & (POLLERR | POLLNVAL)) {
++		wlr_log(WLR_ERROR, "A buffer's drawing failed");
++	}
++	return -1;
+ }
+ 
+ // Called with the lock held; unlocks it.
+-- 
+2.56.1
+

@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 15:12:27 +0200
+Subject: [PATCH] backend/hwcomposer: what a layer shows, from any Android
+ buffer
+
+A layer of the composer shows an Android buffer: one wlroots drew, which
+comes with a fence for its drawing, or a client's on libhybris' EGL,
+held as the client's own buffer rather than the wlr_buffer wlroots made
+of it. What a frame needs of either - the buffer to hold, the
+ANativeWindowBuffer to hand, whether its alpha counts - is found in one
+place now, for the primary buffer and, to come, for output layers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/meson.build |  1 +
+ backend/hwcomposer/output.c    | 63 ++++++++++++----------------------
+ backend/hwcomposer/source.c    | 44 ++++++++++++++++++++++++
+ include/backend/hwcomposer.h   | 20 +++++++++++
+ 4 files changed, 87 insertions(+), 41 deletions(-)
+ create mode 100644 backend/hwcomposer/source.c
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+index f44b7bd..ee960db 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -19,6 +19,7 @@ wlr_files += files(
+ 	'output.c',
+ 	'present.c',
+ 	'slots.c',
++	'source.c',
+ )
+ wlr_deps += libhwc2
+ features += { 'hwcomposer-backend': true }
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index cf695cc..d039a42 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -57,25 +57,6 @@ static bool buffer_fills_output(struct wlr_hwcomposer_output *output,
+ 		dst.width == output->mode.width && dst.height == output->mode.height;
+ }
+ 
+-// The buffer of a client on libhybris' EGL that a commit hands over whole, as
+-// a compositor scanning a fullscreen surface out does - the wlr_buffer
+-// wlroots made of the client's, or the client's itself - if libhybris hands
+-// out the Android buffer behind it; NULL for any other.
+-static struct android_wlegl_buffer *scanout_buffer(struct wlr_buffer *buffer) {
+-	struct wlr_client_buffer *client = wlr_client_buffer_get(buffer);
+-	if (client != NULL) {
+-		buffer = client->source;
+-	}
+-	if (buffer == NULL) {
+-		return NULL;
+-	}
+-	struct android_wlegl_buffer *wlegl = android_wlegl_buffer_from_buffer(buffer);
+-	if (wlegl == NULL || android_wlegl_buffer_get_native(wlegl) == NULL) {
+-		return NULL;
+-	}
+-	return wlegl;
+-}
+-
+ static bool output_test(struct wlr_output *wlr_output,
+ 		const struct wlr_output_state *state) {
+ 	struct wlr_hwcomposer_output *output =
+@@ -99,8 +80,8 @@ static bool output_test(struct wlr_output *wlr_output,
+ 	// this much is asked here; whether the composer takes the frame, a
+ 	// validate alone tells, and a validate does the frame's work already.
+ 	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+-		if (android_buffer_from_buffer(state->buffer) == NULL &&
+-				scanout_buffer(state->buffer) == NULL) {
++		struct wlr_hwcomposer_source source;
++		if (!hwcomposer_source_from_buffer(state->buffer, &source)) {
+ 			wlr_log(WLR_DEBUG, "Only Android's buffers can be shown, and of "
+ 				"clients' only those libhybris allocated");
+ 			return false;
+@@ -199,7 +180,7 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ // the composer reads itself. The client's EGL waited for its drawing before
+ // it handed the buffer over, so it comes with no fence.
+ static bool set_layer(struct wlr_hwcomposer_output *output,
+-		struct android_wlegl_buffer *scanout) {
++		const struct wlr_hwcomposer_source *scanout) {
+ 	struct wlr_hwcomposer_layer *layer = &output->layer;
+ 	struct wlr_hwcomposer_layer_state state = {
+ 		.composition = HWC2_COMPOSITION_CLIENT,
+@@ -224,30 +205,29 @@ static bool set_layer(struct wlr_hwcomposer_output *output,
+ 	}
+ 
+ 	state.composition = HWC2_COMPOSITION_DEVICE;
+-	if (android_wlegl_buffer_get_format(scanout) != DRM_FORMAT_XBGR8888) {
++	if (!scanout->opaque) {
+ 		state.blend = HWC2_BLEND_MODE_PREMULTIPLIED;
+ 	}
+ 	hwcomposer_layer_set_state(layer, &state);
+-	if (!hwcomposer_layer_set_buffer(layer,
+-			android_wlegl_buffer_get_base(scanout),
+-			android_wlegl_buffer_get_native(scanout))) {
++	if (!hwcomposer_layer_set_buffer(layer, scanout->buffer, scanout->native)) {
+ 		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed",
+ 			output->wlr_output.name);
+ 		return false;
+ 	}
+-	hwcomposer_present_hold(&output->present,
+-		android_wlegl_buffer_get_base(scanout));
++	hwcomposer_present_hold(&output->present, scanout->buffer);
+ 	return true;
+ }
+ 
+ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
+-	struct android_buffer *target = android_buffer_from_buffer(wlr_buffer);
+-	struct android_wlegl_buffer *scanout =
+-		target == NULL ? scanout_buffer(wlr_buffer) : NULL;
+-	assert(target != NULL || scanout != NULL);
++	struct wlr_hwcomposer_source source;
++	if (!hwcomposer_source_from_buffer(wlr_buffer, &source)) {
++		abort(); // unreachable: the test lets no other buffer through
++	}
++	// What wlroots drew goes as the client target, a client's buffer itself
++	bool scanout = source.drawn == NULL;
+ 
+-	if (!set_layer(output, scanout)) {
++	if (!set_layer(output, scanout ? &source : NULL)) {
+ 		return false;
+ 	}
+ 
+@@ -271,19 +251,20 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 	}
+ 
+ 	// The composer takes the fence, error or not
+-	if (target != NULL) {
++	if (!scanout) {
+ 		uint32_t slot;
+-		bool held = hwcomposer_slots_find(&output->target_slots, wlr_buffer,
++		bool held = hwcomposer_slots_find(&output->target_slots, source.buffer,
+ 			&slot);
+ 		error = hwc2_compat_display_set_client_target(output->display, slot,
+-			held ? NULL : android_buffer_get_native(target),
+-			android_buffer_take_acquire_fence(target), HAL_DATASPACE_UNKNOWN);
++			held ? NULL : source.native,
++			android_buffer_take_acquire_fence(source.drawn),
++			HAL_DATASPACE_UNKNOWN);
+ 		if (error != HWC2_ERROR_NONE) {
+ 			wlr_log(WLR_ERROR, "Output %s: setting the client target "
+ 				"failed: %d", output->wlr_output.name, error);
+ 			return false;
+ 		}
+-		hwcomposer_present_hold(&output->present, wlr_buffer);
++		hwcomposer_present_hold(&output->present, source.buffer);
+ 	}
+ 
+ 	int present_fence = -1;
+@@ -300,11 +281,11 @@ static bool present_frame(struct wlr_hwcomposer_output *output,
+ 	}
+ 
+ 	hwcomposer_present_done(&output->present, commit_seq, present_fence);
+-	if (output->scanning_out != (scanout != NULL)) {
++	if (output->scanning_out != scanout) {
+ 		wlr_log(WLR_INFO, "Output %s: %s", output->wlr_output.name,
+-			scanout != NULL ? "the composer shows a client's buffer itself" :
++			scanout ? "the composer shows a client's buffer itself" :
+ 			"the composer shows what wlroots draws");
+-		output->scanning_out = scanout != NULL;
++		output->scanning_out = scanout;
+ 	}
+ 	return true;
+ }
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
+new file mode 100644
+index 0000000..c9c0d74
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/source.c
+@@ -0,0 +1,44 @@
++#include <drm_fourcc.h>
++#include <wlr/types/wlr_buffer.h>
++#include "backend/hwcomposer.h"
++#include "render/android.h"
++
++bool hwcomposer_source_from_buffer(struct wlr_buffer *buffer,
++		struct wlr_hwcomposer_source *source) {
++	struct android_buffer *drawn = android_buffer_from_buffer(buffer);
++	if (drawn != NULL) {
++		uint32_t format = android_buffer_get_format(drawn);
++		*source = (struct wlr_hwcomposer_source){
++			.buffer = buffer,
++			.native = android_buffer_get_native(drawn),
++			.drawn = drawn,
++			.opaque = format == DRM_FORMAT_XBGR8888 ||
++				format == DRM_FORMAT_XRGB8888,
++		};
++		return true;
++	}
++
++	// A client's on libhybris' EGL: the wlr_buffer wlroots made of it, or
++	// the client's itself
++	struct wlr_client_buffer *client = wlr_client_buffer_get(buffer);
++	if (client != NULL) {
++		buffer = client->source;
++	}
++	if (buffer == NULL) {
++		return false;
++	}
++	struct android_wlegl_buffer *wlegl = android_wlegl_buffer_from_buffer(buffer);
++	if (wlegl == NULL) {
++		return false;
++	}
++	struct ANativeWindowBuffer *native = android_wlegl_buffer_get_native(wlegl);
++	if (native == NULL) {
++		return false;
++	}
++	*source = (struct wlr_hwcomposer_source){
++		.buffer = android_wlegl_buffer_get_base(wlegl),
++		.native = native,
++		.opaque = android_wlegl_buffer_get_format(wlegl) == DRM_FORMAT_XBGR8888,
++	};
++	return true;
++}
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index 7cfd7b3..b2889f5 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -17,6 +17,7 @@
+ 
+ struct hwcomposer_events;
+ struct ANativeWindowBuffer;
++struct android_buffer;
+ 
+ // How many of the composer's slots a layer or the client target is given:
+ // enough for a client's few buffers, or wlroots' swapchain. The composer holds
+@@ -39,6 +40,20 @@ struct wlr_hwcomposer_slots {
+ 	uint64_t uses;
+ };
+ 
++// An Android buffer, for a layer of the composer to show as it is: one
++// wlroots drew, or a client on libhybris' EGL
++struct wlr_hwcomposer_source {
++	// What a frame holds while the composer may read it: a client's own
++	// buffer, not the wlr_buffer wlroots made of it, which goes once the
++	// client's surface takes another
++	struct wlr_buffer *buffer;
++	struct ANativeWindowBuffer *native;
++	// wlroots' own, which comes with a fence for its drawing; NULL for a
++	// client's, whose EGL waited for its drawing before it handed it over
++	struct android_buffer *drawn;
++	bool opaque; // its alpha is not to be read
++};
++
+ // What a layer is to be, in the composer's terms
+ struct wlr_hwcomposer_layer_state {
+ 	int32_t composition; // hwc2_composition_t
+@@ -130,6 +145,11 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	struct wlr_hwcomposer_backend *backend, hwc2_display_t display_id);
+ void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output);
+ 
++// The Android buffer a wlr_buffer is, or is made of: false if the composer
++// cannot be handed it
++bool hwcomposer_source_from_buffer(struct wlr_buffer *buffer,
++	struct wlr_hwcomposer_source *source);
++
+ // The slot for the buffer, and whether the composer holds it there already, so
+ // that it goes by the slot alone; if not, it goes with its buffer into a free
+ // slot, or the one least recently used.
+-- 
+2.56.1
+
