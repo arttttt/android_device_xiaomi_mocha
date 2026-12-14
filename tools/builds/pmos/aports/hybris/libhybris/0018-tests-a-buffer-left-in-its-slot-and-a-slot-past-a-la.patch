@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 12:32:25 +0200
+Subject: [PATCH] tests: a buffer left in its slot, and a slot past a layer's
+
+test_hwc2_errors hands its buffers into slots of their own now, and
+after into the same slots by the slot alone: frames that go through
+with no command refused. A slot past the 64 a layer has is refused, by
+the composer's service, with BAD_PARAMETER for SET_LAYER_BUFFER: the slot
+asked for is the slot used, where before every buffer went to slot 0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/test_hwc2_errors.c | 52 +++++++++++++++++++++++++++------
+ 1 file changed, 43 insertions(+), 9 deletions(-)
+
+diff --git a/hybris/tests/test_hwc2_errors.c b/hybris/tests/test_hwc2_errors.c
+index 67b301e..3725f91 100644
+--- a/hybris/tests/test_hwc2_errors.c
++++ b/hybris/tests/test_hwc2_errors.c
+@@ -105,18 +105,20 @@ struct frame {
+ 	size_t present_failed;
+ };
+ 
+-/* One frame of the layer over the buffer, onto the client target. */
++/* One frame of the layer over the buffer, onto the client target, each
++ * handed into the slot given, or, NULL, left there from a frame before. */
+ static void compose(hwc2_compat_display_t *display, hwc2_compat_layer_t *layer,
+-                    struct ANativeWindowBuffer *buffer,
+-                    struct ANativeWindowBuffer *target, struct frame *frame)
++                    uint32_t slot, struct ANativeWindowBuffer *buffer,
++                    uint32_t target_slot, struct ANativeWindowBuffer *target,
++                    struct frame *frame)
+ {
+ 	uint32_t types = 0, requests = 0;
+ 	int32_t present_fence = -1;
+ 
+ 	memset(frame, 0, sizeof(*frame));
+ 
+-	hwc2_compat_layer_set_buffer(layer, 0, buffer, -1);
+-	hwc2_compat_display_set_client_target(display, 0, target, -1,
++	hwc2_compat_layer_set_buffer(layer, slot, buffer, -1);
++	hwc2_compat_display_set_client_target(display, target_slot, target, -1,
+ 	                                      HAL_DATASPACE_UNKNOWN);
+ 
+ 	frame->validate = hwc2_compat_display_validate(display, &types,
+@@ -136,7 +138,7 @@ static void compose(hwc2_compat_display_t *display, hwc2_compat_layer_t *layer,
+ int main(int argc, char **argv)
+ {
+ 	hwc2_compat_display_t *display = NULL;
+-	struct ANativeWindowBuffer target, pixels, blob;
++	struct ANativeWindowBuffer target, pixels, shade, blob;
+ 	struct frame frame;
+ 	char what[160];
+ 
+@@ -166,6 +168,7 @@ int main(int argc, char **argv)
+ 		GRALLOC_USAGE_HW_COMPOSER;
+ 	if (!allocate(&target, width, height, HAL_PIXEL_FORMAT_RGBA_8888, scanout) ||
+ 	    !allocate(&pixels, width, height, HAL_PIXEL_FORMAT_RGBA_8888, scanout) ||
++	    !allocate(&shade, width, height, HAL_PIXEL_FORMAT_RGBA_8888, scanout) ||
+ 	    !allocate(&blob, 4096, 1, HAL_PIXEL_FORMAT_BLOB,
+ 	              GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN))
+ 		return 1;
+@@ -178,7 +181,7 @@ int main(int argc, char **argv)
+ 	hwc2_compat_layer_set_visible_region(layer, 0, 0, width, height);
+ 	const hwc2_layer_t layer_id = hwc2_compat_layer_get_id(layer);
+ 
+-	compose(display, layer, &pixels, &target, &frame);
++	compose(display, layer, 0, &pixels, 0, &target, &frame);
+ 	check(frame.validate == HWC2_ERROR_NONE, "a good buffer: the validate succeeds");
+ 	check(frame.validate_failed == 0, "a good buffer: no command of the validate failed");
+ 	check(frame.present == HWC2_ERROR_NONE, "a good buffer: the present succeeds");
+@@ -202,7 +205,7 @@ int main(int argc, char **argv)
+ 		check(false, "the release fences of the frame");
+ 	}
+ 
+-	compose(display, layer, &blob, &target, &frame);
++	compose(display, layer, 0, &blob, 0, &target, &frame);
+ 	check(frame.validate == HWC2_ERROR_NONE, "a BLOB: the validate itself succeeds");
+ 	check(frame.validate_failed == 1, "a BLOB: one command of the validate failed");
+ 	if (frame.validate_failed > 0) {
+@@ -218,12 +221,43 @@ int main(int argc, char **argv)
+ 	}
+ 	check(frame.present_failed == 0, "a BLOB: no command of the present failed");
+ 
+-	compose(display, layer, &pixels, &target, &frame);
++	compose(display, layer, 0, &pixels, 0, &target, &frame);
+ 	check(frame.validate_failed == 0 && frame.present_failed == 0,
+ 	      "a good buffer again: the BLOB's refusal is not told twice");
+ 
++	/* A buffer handed into a slot of its own goes by the slot alone after,
++	 * and the composer shows what it took then. A layer has 64 slots, and
++	 * the composer's service refuses one past them before the composer
++	 * hears of it: the slot asked for is the slot used. */
++	compose(display, layer, 1, &pixels, 1, &target, &frame);
++	check(frame.validate_failed == 0 && frame.present_failed == 0,
++	      "slot 1: a buffer and a target handed into it");
++	compose(display, layer, 2, &shade, 2, &target, &frame);
++	check(frame.validate_failed == 0 && frame.present_failed == 0,
++	      "slot 2: another buffer, the target again");
++	compose(display, layer, 1, NULL, 1, NULL, &frame);
++	check(frame.validate == HWC2_ERROR_NONE && frame.validate_failed == 0 &&
++	      frame.present == HWC2_ERROR_NONE && frame.present_failed == 0,
++	      "slot 1 again, by the slot alone: nothing refused");
++	compose(display, layer, 64, NULL, 1, NULL, &frame);
++	check(frame.validate_failed == 1, "slot 64, past a layer's 64: one command failed");
++	if (frame.validate_failed > 0) {
++		snprintf(what, sizeof(what),
++		         "slot 64: it is command 0x%08" PRIx32 " for layer %" PRIu64
++		         " (made %" PRIu64 "), error %d",
++		         (uint32_t)frame.first.command, frame.first.layer, layer_id,
++		         frame.first.error);
++		check(frame.first.command == COMMAND_SET_LAYER_BUFFER &&
++		      frame.first.layer == layer_id &&
++		      frame.first.error == HWC2_ERROR_BAD_PARAMETER, what);
++	}
++	compose(display, layer, 2, NULL, 2, NULL, &frame);
++	check(frame.validate_failed == 0 && frame.present_failed == 0,
++	      "slot 2 again, by the slot alone, after the refusal: nothing refused");
++
+ 	hwc2_compat_display_destroy_layer(display, layer);
+ 	hybris_gralloc_release(blob.handle, 1);
++	hybris_gralloc_release(shade.handle, 1);
+ 	hybris_gralloc_release(pixels.handle, 1);
+ 	hybris_gralloc_release(target.handle, 1);
+ 
+-- 
+2.56.1
+
