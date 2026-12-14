@@ -31,6 +31,8 @@
 #   drawing in phoc.
 # - 0019: phoc scans a fullscreen view out whose buffer lies on the output's
 #   pixels one to one, a fractionally scaling client's through its viewport too.
+# - 0020: the backend's layer of client composition holds no client's buffer,
+#   which the composer would draw in place of the client target.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -50,7 +52,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=13
+pkgrel=14
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -121,6 +123,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0017-render-android-the-Android-buffer-behind-a-client-s-a.patch
 	0018-backend-hwcomposer-a-client-s-buffer-shown-by-the-com.patch
 	0019-output-scan-a-fullscreen-view-out-whose-buffer-lies-o.patch
+	0020-backend-hwcomposer-a-layer-of-client-composition-hol.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -201,5 +204,6 @@ aebb9faeed52734f25d0c5d03283a330dbd9aae1186eff5968fc5493aa54a29ed306bd087da8b0b5
 bae357bc470e196158dcb8385443bc16a0fda1498e46eec9ee775c3e2ff0df9aecdcb68e5f7efae10d8879378290b4042c214b630068ea3dfbba0caa86e45208  0017-render-android-the-Android-buffer-behind-a-client-s-a.patch
 2217ac0491df790241b463486575f038b5320eabd5f4fa9414f4006649fb7446aecabc0c96427270beeadcafd1ad709786a849a3bac9db169c9b357805c8d37b  0018-backend-hwcomposer-a-client-s-buffer-shown-by-the-com.patch
 ed9a44918a574621101c83e6ca493b9bd87501fc3d4f1fa4da618f4fcd11a7982e2000401a13838c0345a3f2f1abffe3b78c41e862e50973c7f180838bec179d  0019-output-scan-a-fullscreen-view-out-whose-buffer-lies-o.patch
+d46ec2ce36d2b1b8e309d15b4e465317339a5cde62e6da6e0249743c3de90493fb1999fb8efe7ef3731f11d392175a3f77d9a374c88069b1875ca58b56b07f26  0020-backend-hwcomposer-a-layer-of-client-composition-hol.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

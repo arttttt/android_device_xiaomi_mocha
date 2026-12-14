@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 12:12:31 +0200
+Subject: [PATCH] backend/hwcomposer: a layer of client composition holds no
+ client's buffer
+
+A layer keeps the last buffer it was handed, and the composer draws a
+layer of client composition itself when it can read its buffer, as it
+would a client's, and asks for it to be of device composition. After a
+client's buffer was shown, the layer turned back to client composition
+still held it, so every frame wlroots drew was refused, the composer
+asking for the layer as device's: the picture of a frame gone was to stay
+on screen in place of the client target.
+
+A layer handed a client's buffer now gives way, for the next frame of
+client composition, to one made anew, which holds none.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c  | 27 ++++++++++++++++++++++++---
+ include/backend/hwcomposer.h |  2 ++
+ 2 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 83e9cd0..5529642 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -281,22 +281,43 @@ static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 	return true;
+ }
+ 
++static hwc2_compat_layer_t *create_client_layer(hwc2_compat_display_t *display,
++	int width, int height);
++
+ // The layer for the frame: of client composition, for the buffer wlroots
+ // drew to go to the composer as the client target after the validate; or of
+ // device composition over a client's buffer, which the composer reads
+ // itself. The client's EGL waited for its drawing before it handed the
+ // buffer over, so it comes with no fence.
++//
++// A layer keeps the last buffer it was handed, and the composer draws a layer
++// of client composition itself when it can read its buffer, as it would a
++// client's: the picture of a frame gone, where the client target was to show.
++// So a layer handed a client's buffer gives way to one made anew.
+ static bool set_layer(struct wlr_hwcomposer_output *output,
+ 		struct android_wlegl_buffer *scanout) {
+-	hwc2_compat_layer_t *layer = output->layer;
+ 	if (scanout == NULL) {
+-		hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_CLIENT);
+-		hwc2_compat_layer_set_blend_mode(layer, HWC2_BLEND_MODE_NONE);
++		if (!output->layer_buffered) {
++			return true;
++		}
++		hwc2_compat_layer_t *fresh = create_client_layer(output->display,
++			output->mode.width, output->mode.height);
++		if (fresh == NULL) {
++			wlr_log(WLR_ERROR, "Output %s: creating a layer failed",
++				output->wlr_output.name);
++			return false;
++		}
++		hwc2_compat_display_destroy_layer(output->display, output->layer);
++		output->layer = fresh;
++		output->layer_buffered = false;
+ 		return true;
+ 	}
+ 
++	hwc2_compat_layer_t *layer = output->layer;
+ 	bool opaque = android_wlegl_buffer_get_format(scanout) ==
+ 		DRM_FORMAT_XBGR8888;
++	// Whether the composer takes the buffer or refuses it, it may hold it
++	output->layer_buffered = true;
+ 	hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_DEVICE);
+ 	hwc2_compat_layer_set_blend_mode(layer, opaque ?
+ 		HWC2_BLEND_MODE_NONE : HWC2_BLEND_MODE_PREMULTIPLIED);
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index e853fb2..9da0ac9 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -38,6 +38,8 @@ struct wlr_hwcomposer_output {
+ 	// The one layer: of client composition over what wlroots draws, or of
+ 	// device composition over a client's buffer the composer shows itself
+ 	hwc2_compat_layer_t *layer;
++	// Whether the layer was handed a client's buffer, which it keeps
++	bool layer_buffered;
+ 	struct wlr_output_mode mode;
+ 	int64_t refresh_period; // ns
+ 
+-- 
+2.56.1
+
