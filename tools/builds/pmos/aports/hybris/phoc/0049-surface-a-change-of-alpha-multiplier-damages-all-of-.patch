@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:46:08 +0200
+Subject: [PATCH 49/51] surface: a change of alpha multiplier damages all of
+ the surface
+
+A client changing only its surface's alpha multiplier commits with no
+damage: phoc drew nothing anew, and a view scanned out went on being
+shown at the multiplier it had.
+
+The surface is damaged whole when its multiplier changes, set or unset.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/surface.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/src/surface.c b/src/surface.c
+index eb1010f..a27b5bb 100644
+--- a/src/surface.c
++++ b/src/surface.c
+@@ -12,6 +12,8 @@
+ 
+ #include "surface.h"
+ 
++#include <wlr/types/wlr_alpha_modifier_v1.h>
++
+ /**
+  * PhocSurface:
+  *
+@@ -30,6 +32,8 @@ struct _PhocSurface {
+ 
+   struct wlr_surface *wlr_surface;
+   pixman_region32_t   damage;
++  /* The alpha multiplier the surface was drawn with last */
++  double              alpha_multiplier;
+ 
+   struct wl_listener  commit;
+   struct wl_listener  destroy;
+@@ -42,6 +46,18 @@ handle_commit (struct wl_listener *listener, void *data)
+ {
+   PhocSurface *self = wl_container_of (listener, self, commit);
+   struct wlr_surface *wlr_surface = self->wlr_surface;
++  const struct wlr_alpha_modifier_surface_v1_state *modifier;
++  double alpha_multiplier;
++
++  /* A change of the alpha multiplier changes all of the surface, while the
++   * client damages none of it */
++  modifier = wlr_alpha_modifier_v1_get_surface_state (wlr_surface);
++  alpha_multiplier = modifier ? modifier->multiplier : 1.0;
++  if (alpha_multiplier != self->alpha_multiplier) {
++    self->alpha_multiplier = alpha_multiplier;
++    pixman_region32_union_rect (&self->damage, &self->damage, 0, 0,
++                                wlr_surface->current.width, wlr_surface->current.height);
++  }
+ 
+   if (wlr_surface->WLR_PRIVATE.previous.width == wlr_surface->current.width &&
+       wlr_surface->WLR_PRIVATE.previous.height == wlr_surface->current.height &&
+@@ -161,6 +177,7 @@ static void
+ phoc_surface_init (PhocSurface *self)
+ {
+   pixman_region32_init (&self->damage);
++  self->alpha_multiplier = 1.0;
+ }
+ 
+ 
+-- 
+2.56.1
+

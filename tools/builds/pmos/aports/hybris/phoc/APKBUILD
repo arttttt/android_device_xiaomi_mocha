@@ -87,6 +87,16 @@
 #   included, nor under the cutouts, touch points or damage highlights phoc
 #   is asked to draw; only at full alpha; and only with its root alone,
 #   drawn over all of the output, wherever the view put it.
+# - 0048: the backend shows the last frame again a refresh after a frame
+#   the composer refused, unless one is on its way, for the fence that lets
+#   the buffers of frames refused go: a few refusals held all of wlroots'
+#   swapchain, and the output froze.
+# - 0049-0051, to phoc itself: a change of a surface's alpha multiplier
+#   damages all of it, for a view scanned out to be drawn at the new one;
+#   the shield covers all of the output's pixels at its scale now, and an
+#   output gone while it faded no longer aborts phoc.
+# 0043 calls a function of libhybris' hwc2 C API from libhybris 0021 on,
+# hence the least libhybris it runs with.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -106,7 +116,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=28
+pkgrel=29
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -116,6 +126,7 @@ depends="
 	dbus
 	gsettings-desktop-schemas
 	libhybris-egl
+	libhybris>=0.0.5_git20260624-r10
 	libhybris-gles
 	mutter-schemas
 	"
@@ -125,7 +136,7 @@ _wlrootsmakedepends="
 	hwdata-dev
 	libcap-dev
 	libdisplay-info-dev
-	libhybris-dev
+	libhybris-dev>=0.0.5_git20260624-r10
 	libseat-dev
 	libxcb-dev
 	xcb-util-image-dev
@@ -206,6 +217,10 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0045-output-no-client-s-buffer-shown-itself-under-what-ph.patch
 	0046-output-scan-a-fullscreen-view-out-only-when-drawn-at.patch
 	0047-output-scan-a-fullscreen-view-out-only-when-its-root.patch
+	0048-backend-hwcomposer-the-last-frame-shown-again-for-fr.patch
+	0049-surface-a-change-of-alpha-multiplier-damages-all-of-.patch
+	0050-output-shield-a-shield-going-away-is-not-lowered-by-.patch
+	0051-output-shield-the-shield-covers-all-of-the-output-at.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -322,5 +337,9 @@ efc8a4a9daf92bdf679b434ab33989a935db329d616c8e6ec784d3104c422b4bfd0eec5e0d15f807
 18b44f6370e217857e2a7d65e609d6025eae542ad1e59d6b7be0ce6523ce89ef29e20b50ae5a45f0321f4af9ffefd9eeeeb488d4333d644467cb6961b04defde  0045-output-no-client-s-buffer-shown-itself-under-what-ph.patch
 c32833cf40f608b50e86acdcf5694e38d0e6ce7f0100320aea9f094f57409c9670a93adebb4c8a01eedd25ce1d9c69377df6fe4f0a80bc60e590ca61fed8f732  0046-output-scan-a-fullscreen-view-out-only-when-drawn-at.patch
 c1045cd949cb94dd282fefdd91ec3ded46aa5beb691a20e3ac3659faa5f2d72bfa080727678cac7918b1e40c12fc2fb6cb68a814b3ec5f083f40fc3c61a64f83  0047-output-scan-a-fullscreen-view-out-only-when-its-root.patch
+6d44b775abaf6c3a4168abcecf764346ecd567348273daeaf3d7bc12e0001a93676410e8b2f71d4c3af10f5f3a93f5bcec9e138d7fc5147eaa6a2159509482a1  0048-backend-hwcomposer-the-last-frame-shown-again-for-fr.patch
+9a00c209a8bad5768241d1e1a927a7fb6ee402b24fa00f3802dfbd5cd815874d424fa474102c29942b3cfe860d6ae338eb2d8f86ee5c47771cd511f4b41d670b  0049-surface-a-change-of-alpha-multiplier-damages-all-of-.patch
+8129950b9fcc93f58a7df8d351c4c1e0a2ba35cdcbb1e85b0029aae12bebe88c87f0f0b7db1757eed2be63554dffd4d36728944e382b47ea1c01bae6030cd7d8  0050-output-shield-a-shield-going-away-is-not-lowered-by-.patch
+afc95aa2281ac295cf44e41c43a03fbdae88023b73a12a4f56bb7966ac6fda92b5e8307c862581e5fbe0de5fa8d16ac4ede12c973445d3e08ecee1a29889bae5  0051-output-shield-the-shield-covers-all-of-the-output-at.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:49:10 +0200
+Subject: [PATCH 51/51] output-shield: the shield covers all of the output at
+ its scale now
+
+The shield drew a rectangle of the output's layout box, taken when it
+was raised: raised again at another scale it kept the old box, a
+quarter of the output from scale 2 to 1, and at a fractional scale the
+box rounded a pixel short of the edge.
+
+The shield draws over all of the output's pixels, and damages all of the
+output as it goes up, fades and goes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output-shield.c | 39 ++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 34 insertions(+), 5 deletions(-)
+
+diff --git a/src/output-shield.c b/src/output-shield.c
+index d8c62de..24e3b1d 100644
+--- a/src/output-shield.c
++++ b/src/output-shield.c
+@@ -133,12 +133,20 @@ phoc_output_shield_get_property (GObject    *object,
+ }
+ 
+ 
++static void
++damage_output (PhocOutputShield *self)
++{
++  phoc_output_damage_whole (self->output);
++}
++
++
+ static void
+ stop_render (PhocOutputShield *self)
+ {
+   PhocRenderer *renderer = phoc_server_get_renderer (phoc_server_get_default ());
+ 
+-  phoc_bling_unmap (PHOC_BLING (self->color_rect));
++  if (self->render_end_id)
++    damage_output (self);
+   if (self->spinner)
+     phoc_bling_unmap (PHOC_BLING (self->spinner));
+ 
+@@ -155,10 +163,27 @@ stop_render (PhocOutputShield *self)
+ static void
+ on_render (PhocOutputShield *self, PhocRenderContext *ctx)
+ {
++  struct wlr_output *wlr_output;
++  PhocColor color;
++
+   if (self->output == NULL || self->output != ctx->output)
+     return;
+ 
+-  phoc_bling_render (PHOC_BLING (self->color_rect), ctx);
++  /* All of the output's pixels: a box in layout coordinates is the
++   * output's at the scale it was taken at, and at a fractional one falls
++   * short of the edge */
++  wlr_output = ctx->output->wlr_output;
++  color = phoc_color_rect_get_color (self->color_rect);
++  wlr_render_pass_add_rect (ctx->render_pass, &(struct wlr_render_rect_options){
++      .box = { .width = wlr_output->width, .height = wlr_output->height },
++      .color = {
++        .r = color.red * color.alpha,
++        .g = color.green * color.alpha,
++        .b = color.blue * color.alpha,
++        .a = color.alpha,
++      },
++      .clip = ctx->damage,
++    });
+   if (self->spinner)
+     phoc_bling_render (PHOC_BLING (self->spinner), ctx);
+ }
+@@ -178,9 +203,6 @@ start_render (PhocOutputShield *self, gboolean show_spinner)
+ 
+   wlr_output_layout_get_box (desktop->layout, output, &output_box);
+ 
+-  phoc_color_rect_set_box (self->color_rect, &output_box);
+-  phoc_bling_map (PHOC_BLING (self->color_rect));
+-
+   if (show_spinner && !self->spinner) {
+     int lx, ly;
+ 
+@@ -200,6 +222,7 @@ start_render (PhocOutputShield *self, gboolean show_spinner)
+   /* Drawn over every frame until it is down, fading included */
+   wlr_output_lock_attach_render (output, true);
+   self->scanout_locked = TRUE;
++  damage_output (self);
+ }
+ 
+ 
+@@ -274,7 +297,13 @@ phoc_output_shield_init (PhocOutputShield *self)
+ {
+   g_autoptr (PhocTimedAnimation) fade_anim = NULL;
+ 
++  /* Never mapped: it holds the shield's color as the fade eases it, and the
++   * shield draws it over the whole output */
+   self->color_rect = phoc_color_rect_new (&(PhocBox){}, &(PhocColor){0.0f, 0.0f, 0.0f, 1.0f});
++  g_signal_connect_object (self->color_rect, "notify::alpha",
++                           G_CALLBACK (damage_output),
++                           self,
++                           G_CONNECT_SWAPPED);
+ 
+   self->easer = g_object_new (PHOC_TYPE_PROPERTY_EASER,
+                               "target", self->color_rect,
+-- 
+2.56.1
+

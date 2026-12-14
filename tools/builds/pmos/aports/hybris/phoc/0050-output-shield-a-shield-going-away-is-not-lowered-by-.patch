@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:48:35 +0200
+Subject: [PATCH 50/51] output-shield: a shield going away is not lowered by
+ its fade
+
+An output gone while its shield faded finalized the shield, whose fade,
+cut short as the animation went, ended by lowering the shield: with the
+rectangle already cleared, phoc aborted.
+
+The fade's end is connected for as long as the shield is there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output-shield.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/output-shield.c b/src/output-shield.c
+index b811429..d8c62de 100644
+--- a/src/output-shield.c
++++ b/src/output-shield.c
+@@ -291,9 +291,12 @@ phoc_output_shield_init (PhocOutputShield *self)
+                             NULL);
+   g_set_object (&self->animation, fade_anim);
+ 
+-  g_signal_connect_swapped (self->animation, "done",
+-                            G_CALLBACK (on_animation_done),
+-                            self);
++  /* Not once the shield goes: a fade cut short then ends with what the
++   * shield had cleared */
++  g_signal_connect_object (self->animation, "done",
++                           G_CALLBACK (on_animation_done),
++                           self,
++                           G_CONNECT_SWAPPED);
+ }
+ 
+ 
+-- 
+2.56.1
+
