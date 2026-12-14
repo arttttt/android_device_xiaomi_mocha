@@ -54,12 +54,14 @@
 # - 0026, ours: test_hwc2_slices -m takes the slices from a memfd as a
 #   client shares one, each pinned by nvmap (NVMAP_IOC_FROM_VA) and
 #   written back from the caches once painted.
+# - 0027, ours: test_hwc2_slices -m checks that nvmap lets go of what it
+#   pinned for an fd it could not hand back.
 # The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
 # the way of Mesa's and the Vulkan loader's.
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=13
+pkgrel=14
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -108,6 +110,7 @@ source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive
 	0024-tests-a-stack-of-layers-shown-apart-from-the-test-th.patch
 	0025-tests-slices-of-a-pool-of-memory-each-shown-as-a-buf.patch
 	0026-tests-slices-of-a-client-s-memfd-each-pinned-by-nvma.patch
+	0027-tests-slices-nvmap-lets-go-of-what-it-pinned-for-an-.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite; the test_* programs need the device
@@ -231,4 +234,5 @@ f5ade26839fbdcbd691227dce597e049a7e370dc8a36c17a1c619a00c8a55c9c050f39cc018888cb
 cdb76bc91f79f0ea9ea24ca5b1f63e68bf3ac10542a45349a14a855ee2def690e3bde36e10f3fdee0bd104f33a04c3ac637e8a1e673066b9575fc80a8093eafe  0024-tests-a-stack-of-layers-shown-apart-from-the-test-th.patch
 aca3d6c83deeb8d22f493cec8f4d54229f53ddbce2dbf3860b3b8c265b0b75e8a29f38200389d69556369db8c9e6384866499119f8d7e5fa0b8ce7b0af3d13e3  0025-tests-slices-of-a-pool-of-memory-each-shown-as-a-buf.patch
 28e2051cdd49bf0b6d6f92d6966fcf98739c8519af00c792371c53ce53aef58a96d8d97f5b15bc4e014baddc897460aece92d42fbb92aec03d7fd66ee3c0e889  0026-tests-slices-of-a-client-s-memfd-each-pinned-by-nvma.patch
+7b26f82dc57325f1236f2de3985fed6cb456c34667163b3d88bf752be9aed05a2223353226ab5f0991bd79b43cef46f932d96b6e203c37a3ff82f9a4f0a1581d  0027-tests-slices-nvmap-lets-go-of-what-it-pinned-for-an-.patch
 "

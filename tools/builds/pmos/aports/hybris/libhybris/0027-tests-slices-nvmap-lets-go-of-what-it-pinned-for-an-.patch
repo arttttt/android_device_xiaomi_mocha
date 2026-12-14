@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 01:00:28 +0200
+Subject: [PATCH] tests: slices: nvmap lets go of what it pinned for an fd it
+ cannot hand back
+
+NVMAP_IOC_FROM_VA reads its request, pins the pages, and writes the new
+fd back into the request. With the request in memory the process may
+only read, the write fails and the ioctl says EFAULT; whatever it pinned
+for that fd must go with it. test_hwc2_slices -m now asks that before
+the stack. The handle it would leave behind carries the test's tag, so
+nvmap's debug files tell whether it stayed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/test_hwc2_slices.c | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/hybris/tests/test_hwc2_slices.c b/hybris/tests/test_hwc2_slices.c
+index 5295c23..5cbc3a7 100644
+--- a/hybris/tests/test_hwc2_slices.c
++++ b/hybris/tests/test_hwc2_slices.c
+@@ -40,7 +40,8 @@
+  * processor writes sits in its caches until written back, and the display
+  * reads memory: each slice is written back (NVMAP_IOC_CACHE_LIST) once
+  * painted, and -w leaves that out, to show what is seen without it. Before
+- * the stack, the kernel is asked for what it must refuse.
++ * the stack, the kernel is asked for what it must refuse, and for an fd it
++ * cannot hand back: what it pinned for it must not stay behind.
+  *
+  * The stack (see hwc2_stack.h) is a picture over the whole display and a
+  * diagonal of tiles over it, as test_hwc2_layers has, every other tile half
+@@ -489,6 +490,28 @@ static void kernel_refuses(void)
+ 	if (reader >= 0)
+ 		close(reader);
+ 
++	/* An answer nvmap cannot hand back: the request itself in memory the
++	 * process may only read. nvmap reads it, pins the pages and cannot
++	 * write the fd back; what it pinned must go with the fd it never
++	 * gave. A handle left behind carries this test's tag, which nvmap's
++	 * debug files show. */
++	struct nvmap_create_handle_from_va *ask =
++		mmap(NULL, page, PROT_READ | PROT_WRITE,
++		     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	if (ask != MAP_FAILED) {
++		memset(ask, 0, sizeof(*ask));
++		ask->va = (uintptr_t)pool.map;
++		ask->size = page;
++		ask->flags = NVMAP_HANDLE_CACHEABLE | NVMAP_TAG << 16;
++		const bool sealed = mprotect(ask, page, PROT_READ) == 0;
++		const int r = sealed ? ioctl(nvmap, NVMAP_IOC_FROM_VA, ask) : 0;
++		snprintf(what, sizeof(what),
++		         "nvmap says when it cannot write its answer back (%s)",
++		         r == 0 ? "answered" : strerror(errno));
++		stack_check(sealed && r != 0 && errno == EFAULT, what);
++		munmap(ask, page);
++	}
++
+ 	const int fd = pin(pool.map, pool.size);
+ 	const bool cut = fd >= 0 && ftruncate(pool.memfd, 0) == 0;
+ 	snprintf(what, sizeof(what),
+-- 
+2.56.1
+
