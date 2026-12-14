@@ -105,6 +105,8 @@
 #   last frame is shown again comes with its frame event, its commit not
 #   waiting for that one to show. 0058: a time to show it again that could
 #   not be set is set at the next refusal.
+# - 0059: the backend hands frames to the composer from submit.c, apart from
+#   the output's power and life in output.c; nothing else changes.
 # 0043 calls a function of libhybris' hwc2 C API from libhybris 0021 on,
 # hence the least libhybris it runs with.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
@@ -126,7 +128,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=32
+pkgrel=33
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -238,6 +240,7 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0056-backend-hwcomposer-a-display-that-would-not-go-off-a.patch
 	0057-backend-hwcomposer-a-frame-asked-for-waits-for-the-l.patch
 	0058-backend-hwcomposer-a-time-to-show-again-that-could-n.patch
+	0059-backend-hwcomposer-a-frame-handed-to-the-composer-ap.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -365,5 +368,6 @@ b7c87c4d08b8ad3ae40599985d81316924d77d9d3eb534ea66b9232835e048feb93907955afe6d01
 32e9662c797219ccb8c1eadcb67786b6ad0a08b6733d8680fb3324a147e66581f8c2dfd6b346d9e925c8c21ba6dcaa158deb1b9db37f8668107fdf02fce6d1b2  0056-backend-hwcomposer-a-display-that-would-not-go-off-a.patch
 3597f5ec009a041babc16e5ec2fa3d65c6f8523aad2057c2dd6988abbf2003aad98877a39520723966c3cd108335e388bb10b09d1380670ff76f87c98d55f43a  0057-backend-hwcomposer-a-frame-asked-for-waits-for-the-l.patch
 4ef9fa258ef1f26966cbd2e77a0c5c97ee758cf8480ad962ce1598506630a16364c3713398eedcc095484661be7f9dda966009d47f9c3a981a58e0369bf9771f  0058-backend-hwcomposer-a-time-to-show-again-that-could-n.patch
+9b86ba4fed7ad880194a3c2fcb1ccaea6b3e6539a05257df5909e2d92fd28310a7492363b6be027e01572597136c81e3be997d561d986d1da8534cb7fbcf2c20  0059-backend-hwcomposer-a-frame-handed-to-the-composer-ap.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

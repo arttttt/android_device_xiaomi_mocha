@@ -1,0 +1,735 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 21:53:37 +0200
+Subject: [PATCH] backend/hwcomposer: a frame handed to the composer, apart
+ from the output
+
+output.c both handed frames to the composer - setting their layers,
+reading what each validate asked for and each batch refused, presenting
+- and kept the output: its test, its power, its commits and its life.
+A change to what goes to the composer touched the file that turns the
+display on and off.
+
+Handing a frame moves to submit.c, unchanged, which the output reaches
+through hwcomposer_submit, and tells the display went off through
+hwcomposer_submit_off, for the next frame shown to be logged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/meson.build |   1 +
+ backend/hwcomposer/output.c    | 309 +------------------------------
+ backend/hwcomposer/submit.c    | 319 +++++++++++++++++++++++++++++++++
+ include/backend/hwcomposer.h   |  10 ++
+ 4 files changed, 335 insertions(+), 304 deletions(-)
+ create mode 100644 backend/hwcomposer/submit.c
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+index f06b4c7..bec111c 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -22,6 +22,7 @@ wlr_files += files(
+ 	'present.c',
+ 	'slots.c',
+ 	'source.c',
++	'submit.c',
+ )
+ wlr_deps += libhwc2
+ features += { 'hwcomposer-backend': true }
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 6d4f314..ff14177 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -3,7 +3,6 @@
+ #include <inttypes.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+-#include <unistd.h>
+ #include <wlr/interfaces/wlr_output.h>
+ #include <wlr/types/wlr_buffer.h>
+ #include <wlr/util/log.h>
+@@ -109,304 +108,6 @@ static bool output_test(struct wlr_output *wlr_output,
+ 	return true;
+ }
+ 
+-#define MAX_COMMAND_ERRORS 8
+-
+-// Whether the composer took every command of the batch the last validate or
+-// present ran, which reports only its own error. A command it refused for
+-// this display means what it shows is not what was asked - a refused client
+-// target leaves the buffer before on screen, which must not be handed back
+-// to be drawn into - so the frame is refused as well, and the log names each
+-// command.
+-static bool batch_taken(struct wlr_hwcomposer_output *output,
+-		const char *call) {
+-	HWC2CommandError errors[MAX_COMMAND_ERRORS];
+-	size_t count = hwc2_compat_device_get_command_errors(
+-		output->backend->device, errors, MAX_COMMAND_ERRORS);
+-	bool taken = true;
+-	for (size_t i = 0; i < count && i < MAX_COMMAND_ERRORS; i++) {
+-		if (errors[i].display != output->display_id) {
+-			continue;
+-		}
+-		wlr_log(WLR_ERROR, "Output %s: the composer refused command 0x%08"
+-			PRIx32" of the %s, for layer %"PRIu64": %d",
+-			output->wlr_output.name, (uint32_t)errors[i].command, call,
+-			(uint64_t)errors[i].layer, errors[i].error);
+-		taken = false;
+-	}
+-	if (count > MAX_COMMAND_ERRORS) {
+-		wlr_log(WLR_ERROR, "Output %s: and %zu commands more refused",
+-			output->wlr_output.name, count - MAX_COMMAND_ERRORS);
+-		taken = false;
+-	}
+-	return taken;
+-}
+-
+-// What the validate listed for a layer, counted. Nothing asked of a layer can
+-// be granted - a composer may not take over a layer of client composition,
+-// and one of device composition it hands back has nothing drawn for it - but
+-// the one request a client may leave undone: to clear the client target
+-// under a layer, where a frame with layers of device composition has none;
+-// and for a layer that may be shown as another, the type it may be: the
+-// pointer's, which a composer that puts it on no cursor shows as a layer of
+-// device composition. A type or another request asked refuses the frame, and
+-// the log says which; the pointer's layer asked to be another type is drawn
+-// by wlroots after, whichever.
+-static bool layer_kept(struct wlr_hwcomposer_output *output,
+-		hwc2_compat_changes_t *changes, struct wlr_hwcomposer_layer *layer,
+-		int32_t fallback, uint32_t *listed_types, uint32_t *listed_requests) {
+-	int32_t type = hwc2_compat_changes_get_composition_type(changes,
+-		layer->hwc);
+-	int32_t requests = hwc2_compat_changes_get_layer_requests(changes,
+-		layer->hwc);
+-	if (type != HWC2_COMPOSITION_INVALID) {
+-		(*listed_types)++;
+-	}
+-	if (requests != 0) {
+-		(*listed_requests)++;
+-	}
+-	if ((type != HWC2_COMPOSITION_INVALID && type != fallback) ||
+-			(requests & ~HWC2_LAYER_REQUEST_CLEAR_CLIENT_TARGET) != 0) {
+-		wlr_log(WLR_ERROR, "Output %s: the composer asks the layer at z "
+-			"%"PRIu32" to be composed as %"PRId32", with requests 0x%"PRIx32,
+-			output->wlr_output.name, layer->state.z, type, (uint32_t)requests);
+-		return false;
+-	}
+-	return true;
+-}
+-
+-// What the validate asked for, read after every one whatever its counts: the
+-// composer hands both lists back with its answer, and counts changes under
+-// NONE as well as under HAS_CHANGES. The counts must match the lists, which
+-// hold no layer but those of the frame. Whether the composer put the pointer
+-// on no cursor goes to cursor_refused.
+-static bool layers_kept(struct wlr_hwcomposer_output *output,
+-		uint32_t num_types, uint32_t num_requests, bool *cursor_refused) {
+-	hwc2_compat_changes_t *changes = NULL;
+-	hwc2_error_t error = hwc2_compat_display_get_changes(output->display,
+-		&changes);
+-	if (error != HWC2_ERROR_NONE) {
+-		wlr_log(WLR_ERROR, "Output %s: reading what the validate asked "
+-			"for failed: %d", output->wlr_output.name, error);
+-		return false;
+-	}
+-	uint32_t listed_types = 0, listed_requests = 0;
+-	bool kept = layer_kept(output, changes, &output->layer,
+-		HWC2_COMPOSITION_INVALID, &listed_types, &listed_requests);
+-	struct wlr_hwcomposer_output_layer *layer;
+-	wl_list_for_each(layer, &output->layers, link) {
+-		if (layer->pending.buffer != NULL) {
+-			kept = layer_kept(output, changes, &layer->layer,
+-				HWC2_COMPOSITION_INVALID, &listed_types,
+-				&listed_requests) && kept;
+-		}
+-	}
+-	struct wlr_hwcomposer_layer *cursor = hwcomposer_cursor_layer(output);
+-	if (cursor != NULL) {
+-		kept = layer_kept(output, changes, cursor, HWC2_COMPOSITION_DEVICE,
+-			&listed_types, &listed_requests) && kept;
+-		*cursor_refused = hwc2_compat_changes_get_composition_type(changes,
+-			cursor->hwc) != HWC2_COMPOSITION_INVALID;
+-	}
+-	int32_t display_requests =
+-		hwc2_compat_changes_get_display_requests(changes);
+-	hwc2_compat_changes_destroy(changes);
+-
+-	if (listed_types != num_types || listed_requests != num_requests) {
+-		wlr_log(WLR_ERROR, "Output %s: the validate counted %"PRIu32
+-			" type changes and %"PRIu32" layer requests, its lists hold "
+-			"%"PRIu32" and %"PRIu32, output->wlr_output.name,
+-			num_types, num_requests, listed_types, listed_requests);
+-		return false;
+-	}
+-	if (display_requests != 0) {
+-		wlr_log(WLR_DEBUG, "Output %s: display requests 0x%"PRIx32,
+-			output->wlr_output.name, (uint32_t)display_requests);
+-	}
+-	return kept;
+-}
+-
+-// A z of its own for every layer, as SurfaceFlinger gives: the composer
+-// orders layers by z and keeps one per value. From 1 rather than the 0 a
+-// layer has when none is set, for a dump of the composer to show that this
+-// one was.
+-#define PRIMARY_Z 1
+-
+-// The layer under all others, over the whole display: of client composition,
+-// for the buffer wlroots drew to go to the composer as the client target
+-// after the validate; or of device composition over a buffer the composer
+-// reads itself - a client's, whose EGL waited for its drawing before it
+-// handed it over, or what wlroots drew, with the fence of its drawing.
+-static bool set_layer(struct wlr_hwcomposer_output *output,
+-		const struct wlr_hwcomposer_source *device) {
+-	struct wlr_hwcomposer_layer *layer = &output->layer;
+-	struct wlr_hwcomposer_layer_state state = {
+-		.composition = HWC2_COMPOSITION_CLIENT,
+-		.blend = HWC2_BLEND_MODE_NONE,
+-		.crop = { .width = output->mode.width, .height = output->mode.height },
+-		.frame = { .width = output->mode.width, .height = output->mode.height },
+-		.z = PRIMARY_Z,
+-	};
+-
+-	if (device == NULL) {
+-		hwcomposer_layer_set_state(layer, &state);
+-		return true;
+-	}
+-
+-	// What wlroots drew is the bottom of the picture, whatever its format,
+-	// as the client target is; a client's buffer with alpha is blended over
+-	// the black under it
+-	state.composition = HWC2_COMPOSITION_DEVICE;
+-	if (device->drawn == NULL && !device->opaque) {
+-		state.blend = HWC2_BLEND_MODE_PREMULTIPLIED;
+-	}
+-	hwcomposer_layer_set_state(layer, &state);
+-	if (!hwcomposer_layer_set_buffer(layer, device->buffer, device->native,
+-			hwcomposer_source_dup_fence(device))) {
+-		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed",
+-			output->wlr_output.name);
+-		return false;
+-	}
+-	hwcomposer_present_hold(&output->present, device->buffer);
+-	return true;
+-}
+-
+-static void log_frame(struct wlr_hwcomposer_output *output, bool scanout,
+-		size_t stacked) {
+-	if (output->scanning_out == scanout && output->stacked == stacked) {
+-		return;
+-	}
+-	wlr_log(WLR_INFO, "Output %s: the composer shows %s, under %zu output "
+-		"layers", output->wlr_output.name,
+-		scanout ? "a client's buffer itself" : "what wlroots draws", stacked);
+-	output->scanning_out = scanout;
+-	output->stacked = stacked;
+-}
+-
+-// What wlroots drew goes as the client target, unless output layers go over
+-// it; a client's buffer goes itself. The pointer goes over all of them.
+-static bool present_frame(struct wlr_hwcomposer_output *output,
+-		struct wlr_buffer *primary, const struct wlr_output_state *state,
+-		size_t stacked, const uint32_t *commit_seq, bool *cursor_refused) {
+-	struct wlr_hwcomposer_source source;
+-	if (!hwcomposer_source_from_buffer(primary, &source)) {
+-		abort(); // unreachable: the test lets no other buffer through
+-	}
+-	bool scanout = source.drawn == NULL;
+-	bool client = !scanout && stacked == 0;
+-
+-	// Every layer of the frame made first, for nothing handed to one to wait
+-	// in the composer's queue for a validate that does not come
+-	if (client && !hwcomposer_layer_unbuffer(&output->layer)) {
+-		wlr_log(WLR_ERROR, "Output %s: creating a layer failed",
+-			output->wlr_output.name);
+-		return false;
+-	}
+-	if (!hwcomposer_output_layers_prepare(output, state, PRIMARY_Z + 1) ||
+-			!hwcomposer_cursor_prepare(output) ||
+-			!set_layer(output, client ? NULL : &source) ||
+-			!hwcomposer_output_layers_hand(output) ||
+-			!hwcomposer_cursor_hand(output, PRIMARY_Z + 1 + stacked)) {
+-		return false;
+-	}
+-
+-	uint32_t num_types = 0, num_requests = 0;
+-	hwc2_error_t error = hwc2_compat_display_validate(output->display,
+-		&num_types, &num_requests);
+-	if (error != HWC2_ERROR_NONE && error != HWC2_ERROR_HAS_CHANGES) {
+-		wlr_log(WLR_ERROR, "Output %s: validate failed: %d",
+-			output->wlr_output.name, error);
+-		return false;
+-	}
+-	if (!batch_taken(output, "validate") ||
+-			!layers_kept(output, num_types, num_requests, cursor_refused)) {
+-		return false;
+-	}
+-	error = hwc2_compat_display_accept_changes(output->display);
+-	if (error != HWC2_ERROR_NONE) {
+-		wlr_log(WLR_ERROR, "Output %s: accepting changes failed: %d",
+-			output->wlr_output.name, error);
+-		return false;
+-	}
+-
+-	// The composer takes the fence, error or not
+-	if (client) {
+-		uint32_t slot;
+-		bool held = hwcomposer_slots_find(&output->target_slots, source.buffer,
+-			&slot);
+-		error = hwc2_compat_display_set_client_target(output->display, slot,
+-			held ? NULL : source.native, hwcomposer_source_dup_fence(&source),
+-			HAL_DATASPACE_UNKNOWN);
+-		if (error != HWC2_ERROR_NONE) {
+-			wlr_log(WLR_ERROR, "Output %s: setting the client target "
+-				"failed: %d", output->wlr_output.name, error);
+-			return false;
+-		}
+-		hwcomposer_present_hold(&output->present, source.buffer);
+-	}
+-
+-	int present_fence = -1;
+-	error = hwc2_compat_display_present(output->display, &present_fence);
+-	if (error != HWC2_ERROR_NONE) {
+-		wlr_log(WLR_ERROR, "Output %s: present failed: %d",
+-			output->wlr_output.name, error);
+-	}
+-	if (error != HWC2_ERROR_NONE || !batch_taken(output, "present")) {
+-		if (present_fence >= 0) {
+-			close(present_fence);
+-		}
+-		return false;
+-	}
+-
+-	hwcomposer_present_done(&output->present, commit_seq, present_fence);
+-	if (source.buffer != output->primary) {
+-		wlr_buffer_lock(source.buffer);
+-		wlr_buffer_unlock(output->primary);
+-		output->primary = source.buffer;
+-	}
+-	log_frame(output, scanout, stacked);
+-	return true;
+-}
+-
+-// A frame refused leaves what the composer holds in doubt: its service takes
+-// commands into its own state before the composer is asked of them, and tells
+-// nothing command by command of a batch refused or lost. So every layer is
+-// handed all it is to be again after one, and every buffer goes with its own.
+-// A frame waits for the one before to show, which the composer takes as the
+-// next to show at most. A frame of no commit, commit_seq NULL, is the one
+-// presented last shown again.
+-static bool output_present(struct wlr_hwcomposer_output *output,
+-		struct wlr_buffer *primary, const struct wlr_output_state *state,
+-		const uint32_t *commit_seq) {
+-	if (!hwcomposer_present_wait(&output->present)) {
+-		return false;
+-	}
+-	// The primary buffer, those of the output layers over it, and the
+-	// pointer's
+-	size_t stacked = hwcomposer_output_layers_count(output, state);
+-	size_t pointer = hwcomposer_cursor_shows(output) ? 1 : 0;
+-	if (!hwcomposer_present_begin(&output->present, 1 + stacked + pointer)) {
+-		hwcomposer_present_refused(&output->present);
+-		return false;
+-	}
+-	bool cursor_refused = false;
+-	if (present_frame(output, primary, state, stacked, commit_seq,
+-			&cursor_refused)) {
+-		hwcomposer_layer_taken(&output->layer);
+-		hwcomposer_output_layers_taken(output);
+-		hwcomposer_cursor_taken(output, cursor_refused);
+-		return true;
+-	}
+-	// What the frame set and no validate or present sent is dropped, not left
+-	// to go with the next batch: for layers that may be gone by then, and
+-	// buffers the queue names only by address
+-	hwc2_compat_display_discard_commands(output->display);
+-	hwcomposer_layer_forget(&output->layer);
+-	hwcomposer_output_layers_forget(output);
+-	hwcomposer_cursor_forget(output, cursor_refused);
+-	hwcomposer_slots_clear(&output->target_slots);
+-	hwcomposer_present_refused(&output->present);
+-	return false;
+-}
+ 
+ // The frame presented last, shown again for the buffers of frames refused:
+ // what the display showed last, the layers as they were, which it has none of
+@@ -419,7 +120,7 @@ static void show_again(void *data) {
+ 	}
+ 	wlr_log(WLR_DEBUG, "Output %s: showing the last frame again, for the "
+ 		"buffers of frames refused", output->wlr_output.name);
+-	output_present(output, output->primary, &unchanged, NULL);
++	hwcomposer_submit(output, output->primary, &unchanged, NULL);
+ }
+ 
+ static bool output_set_power(struct wlr_hwcomposer_output *output,
+@@ -443,8 +144,7 @@ static bool output_set_power(struct wlr_hwcomposer_output *output,
+ 		hwcomposer_cursor_off(output);
+ 		wlr_buffer_unlock(output->primary);
+ 		output->primary = NULL;
+-		output->scanning_out = false;
+-		output->stacked = 0;
++		hwcomposer_submit_off(output);
+ 	} else {
+ 		hwcomposer_present_lit(&output->present);
+ 		hwcomposer_cursor_lit(output);
+@@ -495,9 +195,10 @@ static bool output_commit(struct wlr_output *wlr_output,
+ 	uint32_t commit_seq = wlr_output->commit_seq + 1;
+ 	bool presented;
+ 	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+-		presented = output_present(output, state->buffer, state, &commit_seq);
++		presented = hwcomposer_submit(output, state->buffer, state, &commit_seq);
+ 	} else if (state->committed & WLR_OUTPUT_STATE_LAYERS) {
+-		presented = output_present(output, output->primary, state, &commit_seq);
++		presented = hwcomposer_submit(output, output->primary, state,
++			&commit_seq);
+ 	} else {
+ 		hwcomposer_present_skip(&output->present, commit_seq);
+ 		return true;
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/submit.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/submit.c
+new file mode 100644
+index 0000000..32d8190
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/submit.c
+@@ -0,0 +1,319 @@
++#include <inttypes.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <wlr/interfaces/wlr_output.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/util/log.h>
++#include "backend/hwcomposer.h"
++
++/*
++ * A frame handed to the composer: its layers set, validated, what the
++ * validate asked for read, and presented; or, refused anywhere on the way,
++ * what it set dropped. How the display goes on and off, and when a frame is
++ * handed, is the output's.
++ */
++
++#define MAX_COMMAND_ERRORS 8
++
++// Whether the composer took every command of the batch the last validate or
++// present ran, which reports only its own error. A command it refused for
++// this display means what it shows is not what was asked - a refused client
++// target leaves the buffer before on screen, which must not be handed back
++// to be drawn into - so the frame is refused as well, and the log names each
++// command.
++static bool batch_taken(struct wlr_hwcomposer_output *output,
++		const char *call) {
++	HWC2CommandError errors[MAX_COMMAND_ERRORS];
++	size_t count = hwc2_compat_device_get_command_errors(
++		output->backend->device, errors, MAX_COMMAND_ERRORS);
++	bool taken = true;
++	for (size_t i = 0; i < count && i < MAX_COMMAND_ERRORS; i++) {
++		if (errors[i].display != output->display_id) {
++			continue;
++		}
++		wlr_log(WLR_ERROR, "Output %s: the composer refused command 0x%08"
++			PRIx32" of the %s, for layer %"PRIu64": %d",
++			output->wlr_output.name, (uint32_t)errors[i].command, call,
++			(uint64_t)errors[i].layer, errors[i].error);
++		taken = false;
++	}
++	if (count > MAX_COMMAND_ERRORS) {
++		wlr_log(WLR_ERROR, "Output %s: and %zu commands more refused",
++			output->wlr_output.name, count - MAX_COMMAND_ERRORS);
++		taken = false;
++	}
++	return taken;
++}
++
++// What the validate listed for a layer, counted. Nothing asked of a layer can
++// be granted - a composer may not take over a layer of client composition,
++// and one of device composition it hands back has nothing drawn for it - but
++// the one request a client may leave undone: to clear the client target
++// under a layer, where a frame with layers of device composition has none;
++// and for a layer that may be shown as another, the type it may be: the
++// pointer's, which a composer that puts it on no cursor shows as a layer of
++// device composition. A type or another request asked refuses the frame, and
++// the log says which; the pointer's layer asked to be another type is drawn
++// by wlroots after, whichever.
++static bool layer_kept(struct wlr_hwcomposer_output *output,
++		hwc2_compat_changes_t *changes, struct wlr_hwcomposer_layer *layer,
++		int32_t fallback, uint32_t *listed_types, uint32_t *listed_requests) {
++	int32_t type = hwc2_compat_changes_get_composition_type(changes,
++		layer->hwc);
++	int32_t requests = hwc2_compat_changes_get_layer_requests(changes,
++		layer->hwc);
++	if (type != HWC2_COMPOSITION_INVALID) {
++		(*listed_types)++;
++	}
++	if (requests != 0) {
++		(*listed_requests)++;
++	}
++	if ((type != HWC2_COMPOSITION_INVALID && type != fallback) ||
++			(requests & ~HWC2_LAYER_REQUEST_CLEAR_CLIENT_TARGET) != 0) {
++		wlr_log(WLR_ERROR, "Output %s: the composer asks the layer at z "
++			"%"PRIu32" to be composed as %"PRId32", with requests 0x%"PRIx32,
++			output->wlr_output.name, layer->state.z, type, (uint32_t)requests);
++		return false;
++	}
++	return true;
++}
++
++// What the validate asked for, read after every one whatever its counts: the
++// composer hands both lists back with its answer, and counts changes under
++// NONE as well as under HAS_CHANGES. The counts must match the lists, which
++// hold no layer but those of the frame. Whether the composer put the pointer
++// on no cursor goes to cursor_refused.
++static bool layers_kept(struct wlr_hwcomposer_output *output,
++		uint32_t num_types, uint32_t num_requests, bool *cursor_refused) {
++	hwc2_compat_changes_t *changes = NULL;
++	hwc2_error_t error = hwc2_compat_display_get_changes(output->display,
++		&changes);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: reading what the validate asked "
++			"for failed: %d", output->wlr_output.name, error);
++		return false;
++	}
++	uint32_t listed_types = 0, listed_requests = 0;
++	bool kept = layer_kept(output, changes, &output->layer,
++		HWC2_COMPOSITION_INVALID, &listed_types, &listed_requests);
++	struct wlr_hwcomposer_output_layer *layer;
++	wl_list_for_each(layer, &output->layers, link) {
++		if (layer->pending.buffer != NULL) {
++			kept = layer_kept(output, changes, &layer->layer,
++				HWC2_COMPOSITION_INVALID, &listed_types,
++				&listed_requests) && kept;
++		}
++	}
++	struct wlr_hwcomposer_layer *cursor = hwcomposer_cursor_layer(output);
++	if (cursor != NULL) {
++		kept = layer_kept(output, changes, cursor, HWC2_COMPOSITION_DEVICE,
++			&listed_types, &listed_requests) && kept;
++		*cursor_refused = hwc2_compat_changes_get_composition_type(changes,
++			cursor->hwc) != HWC2_COMPOSITION_INVALID;
++	}
++	int32_t display_requests =
++		hwc2_compat_changes_get_display_requests(changes);
++	hwc2_compat_changes_destroy(changes);
++
++	if (listed_types != num_types || listed_requests != num_requests) {
++		wlr_log(WLR_ERROR, "Output %s: the validate counted %"PRIu32
++			" type changes and %"PRIu32" layer requests, its lists hold "
++			"%"PRIu32" and %"PRIu32, output->wlr_output.name,
++			num_types, num_requests, listed_types, listed_requests);
++		return false;
++	}
++	if (display_requests != 0) {
++		wlr_log(WLR_DEBUG, "Output %s: display requests 0x%"PRIx32,
++			output->wlr_output.name, (uint32_t)display_requests);
++	}
++	return kept;
++}
++
++// A z of its own for every layer, as SurfaceFlinger gives: the composer
++// orders layers by z and keeps one per value. From 1 rather than the 0 a
++// layer has when none is set, for a dump of the composer to show that this
++// one was.
++#define PRIMARY_Z 1
++
++// The layer under all others, over the whole display: of client composition,
++// for the buffer wlroots drew to go to the composer as the client target
++// after the validate; or of device composition over a buffer the composer
++// reads itself - a client's, whose EGL waited for its drawing before it
++// handed it over, or what wlroots drew, with the fence of its drawing.
++static bool set_layer(struct wlr_hwcomposer_output *output,
++		const struct wlr_hwcomposer_source *device) {
++	struct wlr_hwcomposer_layer *layer = &output->layer;
++	struct wlr_hwcomposer_layer_state state = {
++		.composition = HWC2_COMPOSITION_CLIENT,
++		.blend = HWC2_BLEND_MODE_NONE,
++		.crop = { .width = output->mode.width, .height = output->mode.height },
++		.frame = { .width = output->mode.width, .height = output->mode.height },
++		.z = PRIMARY_Z,
++	};
++
++	if (device == NULL) {
++		hwcomposer_layer_set_state(layer, &state);
++		return true;
++	}
++
++	// What wlroots drew is the bottom of the picture, whatever its format,
++	// as the client target is; a client's buffer with alpha is blended over
++	// the black under it
++	state.composition = HWC2_COMPOSITION_DEVICE;
++	if (device->drawn == NULL && !device->opaque) {
++		state.blend = HWC2_BLEND_MODE_PREMULTIPLIED;
++	}
++	hwcomposer_layer_set_state(layer, &state);
++	if (!hwcomposer_layer_set_buffer(layer, device->buffer, device->native,
++			hwcomposer_source_dup_fence(device))) {
++		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed",
++			output->wlr_output.name);
++		return false;
++	}
++	hwcomposer_present_hold(&output->present, device->buffer);
++	return true;
++}
++
++static void log_frame(struct wlr_hwcomposer_output *output, bool scanout,
++		size_t stacked) {
++	if (output->scanning_out == scanout && output->stacked == stacked) {
++		return;
++	}
++	wlr_log(WLR_INFO, "Output %s: the composer shows %s, under %zu output "
++		"layers", output->wlr_output.name,
++		scanout ? "a client's buffer itself" : "what wlroots draws", stacked);
++	output->scanning_out = scanout;
++	output->stacked = stacked;
++}
++
++// What wlroots drew goes as the client target, unless output layers go over
++// it; a client's buffer goes itself. The pointer goes over all of them.
++static bool present_frame(struct wlr_hwcomposer_output *output,
++		struct wlr_buffer *primary, const struct wlr_output_state *state,
++		size_t stacked, const uint32_t *commit_seq, bool *cursor_refused) {
++	struct wlr_hwcomposer_source source;
++	if (!hwcomposer_source_from_buffer(primary, &source)) {
++		abort(); // unreachable: the test lets no other buffer through
++	}
++	bool scanout = source.drawn == NULL;
++	bool client = !scanout && stacked == 0;
++
++	// Every layer of the frame made first, for nothing handed to one to wait
++	// in the composer's queue for a validate that does not come
++	if (client && !hwcomposer_layer_unbuffer(&output->layer)) {
++		wlr_log(WLR_ERROR, "Output %s: creating a layer failed",
++			output->wlr_output.name);
++		return false;
++	}
++	if (!hwcomposer_output_layers_prepare(output, state, PRIMARY_Z + 1) ||
++			!hwcomposer_cursor_prepare(output) ||
++			!set_layer(output, client ? NULL : &source) ||
++			!hwcomposer_output_layers_hand(output) ||
++			!hwcomposer_cursor_hand(output, PRIMARY_Z + 1 + stacked)) {
++		return false;
++	}
++
++	uint32_t num_types = 0, num_requests = 0;
++	hwc2_error_t error = hwc2_compat_display_validate(output->display,
++		&num_types, &num_requests);
++	if (error != HWC2_ERROR_NONE && error != HWC2_ERROR_HAS_CHANGES) {
++		wlr_log(WLR_ERROR, "Output %s: validate failed: %d",
++			output->wlr_output.name, error);
++		return false;
++	}
++	if (!batch_taken(output, "validate") ||
++			!layers_kept(output, num_types, num_requests, cursor_refused)) {
++		return false;
++	}
++	error = hwc2_compat_display_accept_changes(output->display);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: accepting changes failed: %d",
++			output->wlr_output.name, error);
++		return false;
++	}
++
++	// The composer takes the fence, error or not
++	if (client) {
++		uint32_t slot;
++		bool held = hwcomposer_slots_find(&output->target_slots, source.buffer,
++			&slot);
++		error = hwc2_compat_display_set_client_target(output->display, slot,
++			held ? NULL : source.native, hwcomposer_source_dup_fence(&source),
++			HAL_DATASPACE_UNKNOWN);
++		if (error != HWC2_ERROR_NONE) {
++			wlr_log(WLR_ERROR, "Output %s: setting the client target "
++				"failed: %d", output->wlr_output.name, error);
++			return false;
++		}
++		hwcomposer_present_hold(&output->present, source.buffer);
++	}
++
++	int present_fence = -1;
++	error = hwc2_compat_display_present(output->display, &present_fence);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: present failed: %d",
++			output->wlr_output.name, error);
++	}
++	if (error != HWC2_ERROR_NONE || !batch_taken(output, "present")) {
++		if (present_fence >= 0) {
++			close(present_fence);
++		}
++		return false;
++	}
++
++	hwcomposer_present_done(&output->present, commit_seq, present_fence);
++	if (source.buffer != output->primary) {
++		wlr_buffer_lock(source.buffer);
++		wlr_buffer_unlock(output->primary);
++		output->primary = source.buffer;
++	}
++	log_frame(output, scanout, stacked);
++	return true;
++}
++
++// A frame refused leaves what the composer holds in doubt: its service takes
++// commands into its own state before the composer is asked of them, and tells
++// nothing command by command of a batch refused or lost. So every layer is
++// handed all it is to be again after one, and every buffer goes with its own.
++// A frame waits for the one before to show, which the composer takes as the
++// next to show at most. A frame of no commit, commit_seq NULL, is the one
++// presented last shown again.
++bool hwcomposer_submit(struct wlr_hwcomposer_output *output,
++		struct wlr_buffer *primary, const struct wlr_output_state *state,
++		const uint32_t *commit_seq) {
++	if (!hwcomposer_present_wait(&output->present)) {
++		return false;
++	}
++	// The primary buffer, those of the output layers over it, and the
++	// pointer's
++	size_t stacked = hwcomposer_output_layers_count(output, state);
++	size_t pointer = hwcomposer_cursor_shows(output) ? 1 : 0;
++	if (!hwcomposer_present_begin(&output->present, 1 + stacked + pointer)) {
++		hwcomposer_present_refused(&output->present);
++		return false;
++	}
++	bool cursor_refused = false;
++	if (present_frame(output, primary, state, stacked, commit_seq,
++			&cursor_refused)) {
++		hwcomposer_layer_taken(&output->layer);
++		hwcomposer_output_layers_taken(output);
++		hwcomposer_cursor_taken(output, cursor_refused);
++		return true;
++	}
++	// What the frame set and no validate or present sent is dropped, not left
++	// to go with the next batch: for layers that may be gone by then, and
++	// buffers the queue names only by address
++	hwc2_compat_display_discard_commands(output->display);
++	hwcomposer_layer_forget(&output->layer);
++	hwcomposer_output_layers_forget(output);
++	hwcomposer_cursor_forget(output, cursor_refused);
++	hwcomposer_slots_clear(&output->target_slots);
++	hwcomposer_present_refused(&output->present);
++	return false;
++}
++
++void hwcomposer_submit_off(struct wlr_hwcomposer_output *output) {
++	// The next frame shown is logged, whatever it is
++	output->scanning_out = false;
++	output->stacked = 0;
++}
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index 0512ce3..fa716c4 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -232,6 +232,16 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	struct wlr_hwcomposer_backend *backend, hwc2_display_t display_id);
+ void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output);
+ 
++// Hands the composer a frame - the primary buffer, the output layers of the
++// state over it, the pointer over all - once the frame before shows: a
++// commit's, of the sequence number given, or, with NULL, the frame presented
++// last shown again. False if the composer refused it.
++bool hwcomposer_submit(struct wlr_hwcomposer_output *output,
++	struct wlr_buffer *primary, const struct wlr_output_state *state,
++	const uint32_t *commit_seq);
++// The display went off
++void hwcomposer_submit_off(struct wlr_hwcomposer_output *output);
++
+ // The Android buffer a wlr_buffer is, or is made of: false if the composer
+ // cannot be handed it
+ bool hwcomposer_source_from_buffer(struct wlr_buffer *buffer,
+-- 
+2.56.1
+
