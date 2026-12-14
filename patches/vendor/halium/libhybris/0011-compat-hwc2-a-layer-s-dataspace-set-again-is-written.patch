@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:45:05 +0200
+Subject: [PATCH] compat: hwc2: a layer's dataspace set again is written again
+
+Layer::setDataspace wrote nothing when the dataspace was the one set
+last, taking it for told to the composer; once the queue is dropped with
+a frame given up, it was not, and the composer kept the one before.
+
+It is written each time, as every other setter's value is, and the copy
+kept for the comparison goes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/HWC2.cpp | 6 ++----
+ compat/hwc2/HWC2.h   | 1 -
+ 2 files changed, 2 insertions(+), 5 deletions(-)
+
+diff --git a/compat/hwc2/HWC2.cpp b/compat/hwc2/HWC2.cpp
+index c28a337..233245a 100644
+--- a/compat/hwc2/HWC2.cpp
++++ b/compat/hwc2/HWC2.cpp
+@@ -816,10 +816,8 @@ Error Layer::setCompositionType(Composition type)
+ 
+ Error Layer::setDataspace(android_dataspace_t dataspace)
+ {
+-    if (dataspace == mDataSpace) {
+-        return Error::None;
+-    }
+-    mDataSpace = dataspace;
++    // Written each time, as every other setter is: a value the composer was
++    // to be told may have been dropped with the frame, by discardCommands
+     auto intDataspace = static_cast<Hwc2::Dataspace>(dataspace);
+     auto intError = mComposer.setLayerDataspace(mDisplayId, mId, intDataspace);
+     return static_cast<Error>(intError);
+diff --git a/compat/hwc2/HWC2.h b/compat/hwc2/HWC2.h
+index 949f0e3..b982b2b 100644
+--- a/compat/hwc2/HWC2.h
++++ b/compat/hwc2/HWC2.h
+@@ -333,7 +333,6 @@ private:
+ 
+     hwc2_display_t mDisplayId;
+     hwc2_layer_t mId;
+-    android_dataspace mDataSpace = HAL_DATASPACE_UNKNOWN;
+     std::function<void(Layer*)> mLayerDestroyedListener;
+ };
+ 
+-- 
+2.56.1
+
