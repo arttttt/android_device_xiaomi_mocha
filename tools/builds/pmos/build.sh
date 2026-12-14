@@ -275,9 +275,9 @@ pack_common() {
 #      pmos/pmaports, which nothing here writes to;
 #   2. patches/pmaports as commits on top;
 #   3. aports/ copied over it, with what they take from common/;
-#   4. the kernel build's output in the kernel package, the modules
-#      directory as modules.tar: abuild unpacks a .tar source by itself.
-#      build and source in it point into the tree, and stay out;
+#   4. the kernel build's output in the kernel package, summed, the
+#      modules directory as modules.tar: abuild unpacks a .tar source by
+#      itself. build and source in it point into the tree, and stay out;
 #   5. Android's headers, extracted from the tree, in android-headers.
 # Its origin is upstream's URL, with origin/main at the pin: pmbootstrap
 # finds its remote by that URL and reads channels.cfg from <remote>/main,
@@ -331,6 +331,12 @@ act_aports() {
             --exclude "$release/build" --exclude "$release/source" \
             -C "$mods" "$release" \
         || return 1
+    # Summed here, where they are packed in, not by pmbootstrap checksum:
+    # that copies back the APKBUILD abuild rewrote in its chroot, and
+    # abuild 3.19 writes it 0600 as the chroot's user, whom the container's
+    # user is not, so the copy fails.
+    put_sum "$pkg/APKBUILD" zImage tegra124-mocha.dtb kernel.release \
+        "config-$PMOS_CODENAME.armv7" modules.tar || return 1
     echo "  $dst, kernel $(cat "$pkg/kernel.release")"
 
     # Android's headers for libhybris, extracted from this tree by its own
@@ -378,7 +384,6 @@ act_image() {
     if [ "$PMOS_DEBUG" = yes ]; then
         add="$add,$PMOS_DEBUG_PKG"
     fi
-    pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
     pmb -y build --force "$PMOS_KERNEL_PKG" || return 1
     pmb -y install --zap --single-partition --no-firewall \
         --password "$PMOS_PASSWORD" --add "$add" || return 1
@@ -427,13 +432,5 @@ act_package() {
         return 1
     fi
     act_aports || return 1
-    # The kernel's sums are those of the build act_aports has just packed
-    # in, as act_image fills them in.
-    local p
-    for p in "$@"; do
-        if [ "$p" = "$PMOS_KERNEL_PKG" ]; then
-            pmb -y checksum "$PMOS_KERNEL_PKG" || return 1
-        fi
-    done
     pmb -y build --arch "$arch" "$@"
 }

@@ -735,7 +735,8 @@ for a in hybris/android-headers main/hello main/hello-inline main/both \
          device/downstream/mocha-charge-led device/downstream/mocha-sensors \
          device/downstream/mocha-power \
          hybris/feedbackd \
-         device/downstream/device-xiaomi-mocha-downstream; do
+         device/downstream/device-xiaomi-mocha-downstream \
+         device/downstream/linux-xiaomi-mocha-downstream; do
     check "aports: $a's sums in the order of its sources" sums_follow_sources "$W/$a/APKBUILD"
 done
 HA="$W/main/hello"
@@ -844,6 +845,10 @@ check "aports: our packages in" [ -f "$W/device/downstream/device-xiaomi-mocha-d
 check "aports: the kernel in its package" [ "$(cat "$KP/zImage")" = zimage ]
 check "aports: the DTB as well" [ "$(cat "$KP/tegra124-mocha.dtb")" = dtb ]
 check "aports: the config, named for the package" [ -f "$KP/config-xiaomi-mocha-downstream.armv7" ]
+check "aports: the kernel's sum of the zImage packed in" \
+    grep -qx "$(sha512 "$KP/zImage")  zImage" "$KP/APKBUILD"
+check "aports: ...and of its modules" \
+    grep -qx "$(sha512 "$KP/modules.tar")  modules.tar" "$KP/APKBUILD"
 tar -tf "$KP/modules.tar" > "$SCRATCH/modules.list"
 in_modules() { grep -qx -- "$1" "$SCRATCH/modules.list"; }
 no_links_in_modules() { ! grep -qE '/(build|source)/?$' "$SCRATCH/modules.list"; }
@@ -950,6 +955,11 @@ check "package: built for the tablet's arch, from its deviceinfo, not the host's
 check "package: the packages named, in order, last" [ "$(args_last 2)" = "lxc foo " ]
 check "package: from working pmaports made anew" \
     [ -f "$WORK/pmaports/device/downstream/device-xiaomi-mocha-downstream/deviceinfo" ]
+# The kernel's sums are aports' own: pmbootstrap checksum copies back an
+# APKBUILD abuild 3.19 leaves unreadable to the container's user.
+rm -f "$SCRATCH/docker.log"
+expect "package, the kernel: runs" 0 "$TOOLS/build_os.sh" pmos package linux-xiaomi-mocha-downstream
+check "package, the kernel: no pmbootstrap checksum" [ -z "$(pmb_run checksum)" ]
 DI="$TOOLS/builds/pmos/aports/device/downstream/device-xiaomi-mocha-downstream/deviceinfo"
 sed -i.orig '/^deviceinfo_arch=/d' "$DI"
 expect "package, no deviceinfo_arch: refused" 1 "$TOOLS/build_os.sh" pmos package lxc
@@ -961,6 +971,7 @@ mv "$DI.orig" "$DI"
 if [ -d /sys/module/loop ]; then
     rm -f "$SCRATCH/docker.log"
     expect "image: runs" 0 "$TOOLS/build_os.sh" pmos image
+    check "image: no pmbootstrap checksum" [ -z "$(pmb_run checksum)" ]
     out="$(pmb_run install)"
     contains "image: installs with the password from build.conf" "147147"
     contains "image: into fresh chroots, nothing left from the last image" "--zap"
