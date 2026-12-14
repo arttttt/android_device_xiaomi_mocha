@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:15:27 +0200
+Subject: [PATCH] backend/hwcomposer: a frame the composer refused a command of
+
+A validate or present reports only its own error; the composer may
+have refused another command of the batch it ran - the layer's crop,
+the client target - and keep showing what it showed before. After a
+refused client target the buffer before stays on screen, yet the
+present fence would hand it back to be drawn into.
+
+After each validate and present the backend reads the commands the
+composer refused for its display, logs each by name, and refuses the
+frame: the commit fails, the present fence is dropped, and the buffer
+on screen stays the front one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c | 37 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 6ea5c5f..074d8a7 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -178,6 +178,38 @@ static void wait_present(struct wlr_hwcomposer_output *output) {
+ 	finish_present(output, false);
+ }
+ 
++#define MAX_COMMAND_ERRORS 8
++
++// Whether the composer took every command of the batch the last validate or
++// present ran, which reports only its own error. A command it refused for
++// this display means what it shows is not what was asked - a refused client
++// target leaves the buffer before on screen, which must not be handed back
++// to be drawn into - so the frame is refused as well, and the log names each
++// command.
++static bool batch_taken(struct wlr_hwcomposer_output *output,
++		const char *call) {
++	HWC2CommandError errors[MAX_COMMAND_ERRORS];
++	size_t count = hwc2_compat_device_get_command_errors(
++		output->backend->device, errors, MAX_COMMAND_ERRORS);
++	bool taken = true;
++	for (size_t i = 0; i < count && i < MAX_COMMAND_ERRORS; i++) {
++		if (errors[i].display != output->display_id) {
++			continue;
++		}
++		wlr_log(WLR_ERROR, "Output %s: the composer refused command 0x%08"
++			PRIx32" of the %s, for layer %"PRIu64": %d",
++			output->wlr_output.name, (uint32_t)errors[i].command, call,
++			(uint64_t)errors[i].layer, errors[i].error);
++		taken = false;
++	}
++	if (count > MAX_COMMAND_ERRORS) {
++		wlr_log(WLR_ERROR, "Output %s: and %zu commands more refused",
++			output->wlr_output.name, count - MAX_COMMAND_ERRORS);
++		taken = false;
++	}
++	return taken;
++}
++
+ // What the validate asked for, read after every one whatever its counts: the
+ // composer hands both lists back with its answer, and counts changes under
+ // NONE as well as under HAS_CHANGES. The one layer is of client
+@@ -239,7 +271,8 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 			output->wlr_output.name, error);
+ 		return false;
+ 	}
+-	if (!client_layer_unchanged(output, num_types, num_requests)) {
++	if (!batch_taken(output, "validate") ||
++			!client_layer_unchanged(output, num_types, num_requests)) {
+ 		return false;
+ 	}
+ 	error = hwc2_compat_display_accept_changes(output->display);
+@@ -264,6 +297,8 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 	if (error != HWC2_ERROR_NONE) {
+ 		wlr_log(WLR_ERROR, "Output %s: present failed: %d",
+ 			output->wlr_output.name, error);
++	}
++	if (error != HWC2_ERROR_NONE || !batch_taken(output, "present")) {
+ 		if (present_fence >= 0) {
+ 			close(present_fence);
+ 		}
+-- 
+2.56.1
+
