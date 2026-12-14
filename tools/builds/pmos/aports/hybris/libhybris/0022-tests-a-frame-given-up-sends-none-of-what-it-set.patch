@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:22:06 +0200
+Subject: [PATCH] tests: a frame given up sends none of what it set
+
+A refused buffer set and left goes with the next frame, which is told
+of it; set and dropped, it goes with none.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/test_hwc2_errors.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/hybris/tests/test_hwc2_errors.c b/hybris/tests/test_hwc2_errors.c
+index 3725f91..e35b23b 100644
+--- a/hybris/tests/test_hwc2_errors.c
++++ b/hybris/tests/test_hwc2_errors.c
+@@ -25,6 +25,10 @@
+  * succeeds. The next frame over a good buffer is told of nothing: what is
+  * reported is the last batch's, not everything since the start.
+  *
++ * What a client sets waits for the next batch to go. Set and left, a
++ * refused buffer goes with the next frame and is told with it; set and
++ * dropped, as a client drops a frame it gives up, it goes with none.
++ *
+  * The composer serves one client at a time, so run this with no compositor
+  * holding it.
+  */
+@@ -225,6 +229,16 @@ int main(int argc, char **argv)
+ 	check(frame.validate_failed == 0 && frame.present_failed == 0,
+ 	      "a good buffer again: the BLOB's refusal is not told twice");
+ 
++	hwc2_compat_layer_set_buffer(layer, 0, &blob, -1);
++	compose(display, layer, 0, &pixels, 0, &target, &frame);
++	check(frame.validate_failed == 1,
++	      "a BLOB set and left: it goes with the next frame");
++	hwc2_compat_layer_set_buffer(layer, 0, &blob, -1);
++	hwc2_compat_display_discard_commands(display);
++	compose(display, layer, 0, &pixels, 0, &target, &frame);
++	check(frame.validate_failed == 0 && frame.present_failed == 0,
++	      "a BLOB set and dropped: it goes with no frame");
++
+ 	/* A buffer handed into a slot of its own goes by the slot alone after,
+ 	 * and the composer shows what it took then. A layer has 64 slots, and
+ 	 * the composer's service refuses one past them before the composer
+-- 
+2.56.1
+

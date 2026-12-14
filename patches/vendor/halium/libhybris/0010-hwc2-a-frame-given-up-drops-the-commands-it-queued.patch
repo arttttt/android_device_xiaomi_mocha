@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:20:42 +0200
+Subject: [PATCH] hwc2: a frame given up drops the commands it queued
+
+What a client set for a frame waited in the queue until the next batch
+went, validate or present: a frame given up before either left its
+commands to go with the next one, for layers that might be destroyed by
+then and buffers that might be freed, whose handles the queue holds
+only by address.
+
+The C API drops the queue, for a client to call on a frame it gives up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ compat/hwc2/hwc2_compatibility_layer.cpp              | 5 +++++
+ hybris/hwc2/hwc2.c                                    | 2 ++
+ hybris/include/hybris/hwc2/hwc2_compatibility_layer.h | 5 +++++
+ 3 files changed, 12 insertions(+)
+
+diff --git a/compat/hwc2/hwc2_compatibility_layer.cpp b/compat/hwc2/hwc2_compatibility_layer.cpp
+index 176a2a6..67649c2 100644
+--- a/compat/hwc2/hwc2_compatibility_layer.cpp
++++ b/compat/hwc2/hwc2_compatibility_layer.cpp
+@@ -209,6 +209,11 @@ hwc2_error_t hwc2_compat_display_accept_changes(hwc2_compat_display_t* display)
+     return static_cast<hwc2_error_t>(error);
+ }
+ 
++void hwc2_compat_display_discard_commands(hwc2_compat_display_t* display)
++{
++    display->self->discardCommands();
++}
++
+ hwc2_compat_layer_t* hwc2_compat_display_create_layer(hwc2_compat_display_t* display)
+ {
+     hwc2_compat_layer_t *layer = (hwc2_compat_layer_t*) malloc(
+diff --git a/hybris/hwc2/hwc2.c b/hybris/hwc2/hwc2.c
+index 7005b16..b3a3682 100644
+--- a/hybris/hwc2/hwc2.c
++++ b/hybris/hwc2/hwc2.c
+@@ -69,6 +69,8 @@ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t,
+ 
+ HYBRIS_IMPLEMENT_FUNCTION2(hwc2, hwc2_error_t, hwc2_compat_display_present,
+                            hwc2_compat_display_t*, int32_t*);
++HYBRIS_IMPLEMENT_VOID_FUNCTION1(hwc2, hwc2_compat_display_discard_commands,
++                                hwc2_compat_display_t*);
+ 
+ HYBRIS_IMPLEMENT_FUNCTION5(hwc2, hwc2_error_t, hwc2_compat_display_set_client_target,
+                            hwc2_compat_display_t*, uint32_t,
+diff --git a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+index ce9e747..9fb592b 100644
+--- a/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
++++ b/hybris/include/hybris/hwc2/hwc2_compatibility_layer.h
+@@ -107,6 +107,11 @@ extern "C" {
+                                 hwc2_compat_display_t* display);
+ 
+     hwc2_error_t hwc2_compat_display_accept_changes(hwc2_compat_display_t* display);
++    // Drops every command set since the last batch sent -- for this display
++    // and any other, as they share one queue: for a frame given up before
++    // its validate or present, whose commands would otherwise go with the
++    // next batch, naming buffers that may be gone by then.
++    void hwc2_compat_display_discard_commands(hwc2_compat_display_t* display);
+     hwc2_compat_layer_t* hwc2_compat_display_create_layer(hwc2_compat_display_t*
+                                                           display);
+     void hwc2_compat_display_destroy_layer(hwc2_compat_display_t* display,
+-- 
+2.56.1
+
