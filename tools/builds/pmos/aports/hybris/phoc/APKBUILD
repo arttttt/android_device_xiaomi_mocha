@@ -107,8 +107,19 @@
 #   not be set is set at the next refusal.
 # - 0059: the backend hands frames to the composer from submit.c, apart from
 #   the output's power and life in output.c; nothing else changes.
+# - 0060-0061: a client's buffer in shared memory (wl_shm), 32 bits a
+#   pixel with its start and rows in 256 bytes, is sampled where it lies
+#   through libhybris' libnvmapshm (libhybris 0028), which nvmap pins for
+#   as long as the buffer lives; written back from the caches at each
+#   commit, held as a DMA-BUF is until nothing shows it, and shown by the
+#   backend as a layer or scanned out, one with alpha. Any other buffer,
+#   and every one with PHOC_DISABLE_SHM_FROM_VA=1, is copied as before.
+# - 0062, to phoc itself: surfaces in shared memory are offered as output
+#   layers too, the backend telling which it shows.
 # 0043 calls a function of libhybris' hwc2 C API from libhybris 0021 on,
-# hence the least libhybris it runs with.
+# and 0060 links libnvmapshm, from libhybris 0028 on, hence the least
+# libhybris it builds and runs with: without libnvmapshm, wlroots would
+# build without the import, and say so only in its summary.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -128,7 +139,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=34
+pkgrel=35
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -138,7 +149,7 @@ depends="
 	dbus
 	gsettings-desktop-schemas
 	libhybris-egl
-	libhybris>=0.0.5_git20260624-r10
+	libhybris>=0.0.5_git20260624-r15
 	libhybris-gles
 	mutter-schemas
 	"
@@ -148,7 +159,7 @@ _wlrootsmakedepends="
 	hwdata-dev
 	libcap-dev
 	libdisplay-info-dev
-	libhybris-dev>=0.0.5_git20260624-r10
+	libhybris-dev>=0.0.5_git20260624-r15
 	libseat-dev
 	libxcb-dev
 	xcb-util-image-dev
@@ -241,6 +252,9 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0057-backend-hwcomposer-a-frame-asked-for-waits-for-the-l.patch
 	0058-backend-hwcomposer-a-time-to-show-again-that-could-n.patch
 	0059-backend-hwcomposer-a-frame-handed-to-the-composer-ap.patch
+	0060-render-android-a-client-s-buffer-in-shared-memory-sa.patch
+	0061-backend-hwcomposer-a-client-s-buffer-in-shared-memor.patch
+	0062-output-layers-offer-surfaces-in-shared-memory-too.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -369,5 +383,8 @@ b7c87c4d08b8ad3ae40599985d81316924d77d9d3eb534ea66b9232835e048feb93907955afe6d01
 3597f5ec009a041babc16e5ec2fa3d65c6f8523aad2057c2dd6988abbf2003aad98877a39520723966c3cd108335e388bb10b09d1380670ff76f87c98d55f43a  0057-backend-hwcomposer-a-frame-asked-for-waits-for-the-l.patch
 4ef9fa258ef1f26966cbd2e77a0c5c97ee758cf8480ad962ce1598506630a16364c3713398eedcc095484661be7f9dda966009d47f9c3a981a58e0369bf9771f  0058-backend-hwcomposer-a-time-to-show-again-that-could-n.patch
 14457ee4c60d81156038c574bf16e161c6d4cd73aec51d3f784a5170e00b23b8affd73e25bf0c03a066c9bbcaeb9348b42f8a22493565e2bbcc2174656b7581c  0059-backend-hwcomposer-a-frame-handed-to-the-composer-ap.patch
+2247f7c251efd71ac4b4fd52236ac79da75b4a8aaacba1d730583c3e277ffb774c00c5eb3dcc95984986bc4118c4d3404536d7d3d80b0008de7345d8eb3ef318  0060-render-android-a-client-s-buffer-in-shared-memory-sa.patch
+4330b0c62ad6402f521bf24a15d1a421133cb0f832a8c144747c7f61b01da51bc226f834d1b09da999982c6d222cbafd9b6f4f32eedf14174dcac580b4f5016e  0061-backend-hwcomposer-a-client-s-buffer-in-shared-memor.patch
+f5746011f6bd6d61ccca9fe59a2873e324c86327aca26314e4959204f75d6365fb9c60db19ef08d4d8a3f212b50a341d16eb6a78d8c021694daa42caeb82db14  0062-output-layers-offer-surfaces-in-shared-memory-too.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "

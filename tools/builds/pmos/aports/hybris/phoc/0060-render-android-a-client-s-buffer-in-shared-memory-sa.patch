@@ -1,0 +1,491 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 01:51:43 +0200
+Subject: [PATCH] render/android: a client's buffer in shared memory sampled
+ where it lies
+
+A client that draws with the processor shares its frames in memory
+(wl_shm), and the GLES2 renderer copied each one it was handed into a
+texture: on the tablet, a fullscreen window of a GTK 3 client redrawn
+every frame takes phoc some 21 ms of processor time a frame, and runs
+at 21 frames a second.
+
+With libhybris' libnvmapshm, a buffer in shared memory whose format is
+32 bits a pixel, and whose start and row length come in 256 bytes, is
+made a buffer of NVIDIA's allocator where it lies, the first time the
+renderer makes a texture of it: nvmap pins the pages phoc has mapped of
+it, for as long as the buffer lives. Its texture is an EGL image of it,
+as a DMA-BUF's is: each commit writes what the client drew back from the
+processor's caches, and makes a texture of the buffer committed, one
+that holds it, so the client gets it back once nothing shows it - as a
+DMA-BUF client does.
+
+A buffer the import refuses, or whose write-back or EGL image fails, is
+copied as before, and so is every one with PHOC_DISABLE_SHM_FROM_VA=1.
+Without libnvmapshm nothing changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/render/android.h   |  45 +++++++
+ meson.build                |   1 +
+ render/android/egl.c       |  12 +-
+ render/android/meson.build |   9 ++
+ render/android/shm.c       | 259 +++++++++++++++++++++++++++++++++++++
+ render/gles2/renderer.c    |   8 ++
+ render/gles2/texture.c     |  22 +++-
+ 7 files changed, 352 insertions(+), 4 deletions(-)
+ create mode 100644 render/android/shm.c
+
+diff --git a/subprojects/wlroots-0.20.x/include/render/android.h b/subprojects/wlroots-0.20.x/include/render/android.h
+index e547608..5921922 100644
+--- a/subprojects/wlroots-0.20.x/include/render/android.h
++++ b/subprojects/wlroots-0.20.x/include/render/android.h
+@@ -78,6 +78,12 @@ struct wlr_egl *android_egl_create(void);
+ EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
+ 	struct android_buffer *buffer);
+ 
++/**
++ * An EGL image of an Android buffer wlroots did not allocate.
++ */
++EGLImageKHR android_egl_create_native_image(struct wlr_egl *egl,
++	struct ANativeWindowBuffer *native);
++
+ /**
+  * A buffer a client on libhybris' EGL drew into, which came through
+  * android_wlegl (see wlr_android_wlegl_init()): libhybris owns the Android
+@@ -117,6 +123,45 @@ uint32_t android_wlegl_buffer_get_format(struct android_wlegl_buffer *buffer);
+ EGLImageKHR android_wlegl_buffer_create_image(struct wlr_egl *egl,
+ 	struct android_wlegl_buffer *buffer, bool *external_only);
+ 
++/**
++ * A client's buffer in shared memory (wl_shm), made a buffer of NVIDIA's
++ * allocator where it lies (see render/android/shm.c), or NULL: shared
++ * memory is copied as before, the buffer is of another kind, or the import
++ * was refused.
++ */
++struct android_shm;
++
++/**
++ * The import of a client's buffer in shared memory, made the first time it
++ * is asked for and kept for as long as the buffer lives; NULL if it can't be
++ * shown from where it lies, which is not asked again.
++ */
++struct android_shm *android_shm_import(struct wlr_buffer *buffer);
++
++/**
++ * The import made of the buffer before, if any and not refused since.
++ */
++struct android_shm *android_shm_get(struct wlr_buffer *buffer);
++
++/**
++ * Copy the buffer from now on: what was made of it can't be shown.
++ */
++void android_shm_refuse(struct android_shm *shm);
++
++/**
++ * Write what the processor's caches hold of the buffer back to memory, for
++ * the GPU and the composer to read what the client committed. False, and
++ * the buffer refused, if that fails.
++ */
++bool android_shm_write_back(struct android_shm *shm);
++
++struct ANativeWindowBuffer *android_shm_get_native(struct android_shm *shm);
++
++/**
++ * The buffer's format, as a DRM fourcc: the client's.
++ */
++uint32_t android_shm_get_format(struct android_shm *shm);
++
+ /**
+  * A GLES2 renderer on Android's EGL, drawing into Android buffers.
+  */
+diff --git a/subprojects/wlroots-0.20.x/meson.build b/subprojects/wlroots-0.20.x/meson.build
+index 4571859..702952f 100644
+--- a/subprojects/wlroots-0.20.x/meson.build
++++ b/subprojects/wlroots-0.20.x/meson.build
+@@ -85,6 +85,7 @@ internal_features = {
+ 	'egl': false,
+ 	'libliftoff': false,
+ 	'android': false,
++	'android-shm': false,
+ }
+ internal_config = configuration_data()
+ 
+diff --git a/subprojects/wlroots-0.20.x/render/android/egl.c b/subprojects/wlroots-0.20.x/render/android/egl.c
+index 86be718..0629f43 100644
+--- a/subprojects/wlroots-0.20.x/render/android/egl.c
++++ b/subprojects/wlroots-0.20.x/render/android/egl.c
+@@ -79,8 +79,8 @@ error_display:
+ 	return NULL;
+ }
+ 
+-EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
+-		struct android_buffer *buffer) {
++EGLImageKHR android_egl_create_native_image(struct wlr_egl *egl,
++		struct ANativeWindowBuffer *native) {
+ 	if (!egl->exts.KHR_image_base || !egl->exts.ANDROID_image_native_buffer) {
+ 		wlr_log(WLR_ERROR, "EGL can't make images of Android buffers");
+ 		return EGL_NO_IMAGE_KHR;
+@@ -92,10 +92,16 @@ EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
+ 	};
+ 	EGLImageKHR image = egl->procs.eglCreateImageKHR(egl->display,
+ 		EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
+-		(EGLClientBuffer)android_buffer_get_native(buffer), attribs);
++		(EGLClientBuffer)native, attribs);
+ 	if (image == EGL_NO_IMAGE_KHR) {
+ 		wlr_log(WLR_ERROR, "Failed to make an EGL image of an Android "
+ 			"buffer: 0x%x", eglGetError());
+ 	}
+ 	return image;
+ }
++
++EGLImageKHR android_egl_create_image(struct wlr_egl *egl,
++		struct android_buffer *buffer) {
++	return android_egl_create_native_image(egl,
++		android_buffer_get_native(buffer));
++}
+diff --git a/subprojects/wlroots-0.20.x/render/android/meson.build b/subprojects/wlroots-0.20.x/render/android/meson.build
+index 2d90d7c..0b5e8d4 100644
+--- a/subprojects/wlroots-0.20.x/render/android/meson.build
++++ b/subprojects/wlroots-0.20.x/render/android/meson.build
+@@ -27,4 +27,13 @@ wlr_files += files(
+ 	'wlegl.c',
+ )
+ internal_features += { 'android': true }
++
++# A client's buffer in shared memory shown where it lies, through libhybris'
++# libnvmapshm (render/android/shm.c); copied as before without it.
++nvmapshm = dependency('libnvmapshm', required: false)
++if nvmapshm.found()
++	wlr_deps += nvmapshm
++	wlr_files += files('shm.c')
++	internal_features += { 'android-shm': true }
++endif
+ features += { 'android-wlegl': true }
+diff --git a/subprojects/wlroots-0.20.x/render/android/shm.c b/subprojects/wlroots-0.20.x/render/android/shm.c
+new file mode 100644
+index 0000000..91372b1
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/render/android/shm.c
+@@ -0,0 +1,259 @@
++#include <drm_fourcc.h>
++#include <pthread.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <wlr/interfaces/wlr_buffer.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/util/addon.h>
++#include <wlr/util/log.h>
++
++#include <android-config.h>
++#include <hybris/nvmapshm/nvmapshm.h>
++#include <system/window.h>
++
++#include "render/android.h"
++
++/*
++ * A client's buffer in shared memory, shown where it lies.
++ *
++ * A client that draws with the processor hands over its pixels in a file it
++ * shares with the compositor (wl_shm), and wlroots would copy each frame
++ * into a texture. Here the pages the compositor has mapped of the file are
++ * pinned and made a buffer of NVIDIA's allocator instead (libnvmapshm, of
++ * libhybris): the GPU samples it through an EGL image and the composer
++ * shows it, both from the client's own memory. Each buffer is imported once,
++ * when wlroots first makes a texture of it, and its pages stay pinned until
++ * the client destroys it; what the processor wrote is written back from its
++ * caches each time the client commits it.
++ *
++ * Such a texture can't be updated from another buffer, as a texture of a
++ * DMA-BUF can't: each commit makes a texture of the buffer committed, and
++ * that texture holds the buffer, so the client gets it back only once
++ * nothing shows it any more -- as with a DMA-BUF.
++ *
++ * PHOC_DISABLE_SHM_FROM_VA=1 turns it off: every buffer in shared memory is
++ * copied, as before.
++ */
++
++// The bytes a picture's start and its row length come in, the coarsest
++// any reader asks for: the image engine's.
++#define GRAIN 256
++
++/*
++ * The import has two owners, as an Android buffer wlroots allocates has:
++ * the wl_shm buffer it is an addon of, and Android's EGL, which takes
++ * references on the ANativeWindowBuffer for as long as an image of it
++ * lives. The pages go back once both have let go.
++ */
++struct android_shm {
++	struct wlr_addon addon;
++	struct ANativeWindowBuffer native;
++	struct hybris_nvmapshm *import; // NULL: the buffer is copied
++	uint32_t drm_format;
++	bool refused;
++
++	pthread_mutex_t lock;
++	int native_refs;
++	bool buffer_gone;
++};
++
++static const struct {
++	uint32_t drm_format;
++	int hal_format;
++} formats[] = {
++	// Bytes B, G, R, A and R, G, B, A: what the allocator lays out. A format
++	// without alpha is the same bytes, whose fourth the renderer ignores.
++	{ DRM_FORMAT_ARGB8888, HAL_PIXEL_FORMAT_BGRA_8888 },
++	{ DRM_FORMAT_XRGB8888, HAL_PIXEL_FORMAT_BGRA_8888 },
++	{ DRM_FORMAT_ABGR8888, HAL_PIXEL_FORMAT_RGBA_8888 },
++	{ DRM_FORMAT_XBGR8888, HAL_PIXEL_FORMAT_RGBA_8888 },
++};
++
++static int hal_format_from_drm(uint32_t drm_format) {
++	for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
++		if (formats[i].drm_format == drm_format) {
++			return formats[i].hal_format;
++		}
++	}
++	return -1;
++}
++
++static bool disabled(void) {
++	static int off = -1;
++	if (off < 0) {
++		const char *env = getenv("PHOC_DISABLE_SHM_FROM_VA");
++		off = env != NULL && env[0] == '1';
++		if (off) {
++			wlr_log(WLR_INFO, "Buffers in shared memory are copied: "
++				"PHOC_DISABLE_SHM_FROM_VA is set");
++		}
++	}
++	return off;
++}
++
++// Called with the lock held; unlocks it.
++static void release_if_unused(struct android_shm *shm) {
++	bool unused = shm->buffer_gone && shm->native_refs == 0;
++	pthread_mutex_unlock(&shm->lock);
++	if (!unused) {
++		return;
++	}
++
++	hybris_nvmapshm_release(shm->import);
++	pthread_mutex_destroy(&shm->lock);
++	free(shm);
++}
++
++static struct android_shm *shm_from_native_base(
++		struct android_native_base_t *base) {
++	struct ANativeWindowBuffer *native =
++		wl_container_of(base, native, common);
++	struct android_shm *shm = wl_container_of(native, shm, native);
++	return shm;
++}
++
++static void native_inc_ref(struct android_native_base_t *base) {
++	struct android_shm *shm = shm_from_native_base(base);
++	pthread_mutex_lock(&shm->lock);
++	shm->native_refs++;
++	pthread_mutex_unlock(&shm->lock);
++}
++
++static void native_dec_ref(struct android_native_base_t *base) {
++	struct android_shm *shm = shm_from_native_base(base);
++	pthread_mutex_lock(&shm->lock);
++	shm->native_refs--;
++	release_if_unused(shm);
++}
++
++static void addon_destroy(struct wlr_addon *addon) {
++	struct android_shm *shm = wl_container_of(addon, shm, addon);
++	wlr_addon_finish(addon);
++
++	pthread_mutex_lock(&shm->lock);
++	shm->buffer_gone = true;
++	release_if_unused(shm);
++}
++
++static const struct wlr_addon_interface addon_impl = {
++	.name = "android_shm",
++	.destroy = addon_destroy,
++};
++
++// The client's own buffer in shared memory, not wlroots' wrapping of it.
++static bool buffer_is_shm(struct wlr_buffer *buffer,
++		struct wlr_shm_attributes *attribs) {
++	return wlr_client_buffer_get(buffer) == NULL &&
++		wlr_buffer_get_shm(buffer, attribs);
++}
++
++static bool import(struct android_shm *shm, struct wlr_buffer *buffer) {
++	struct wlr_shm_attributes attribs;
++	if (!buffer_is_shm(buffer, &attribs)) {
++		return false;
++	}
++	int hal_format = hal_format_from_drm(attribs.format);
++	if (hal_format < 0 || attribs.stride % GRAIN != 0) {
++		return false;
++	}
++
++	void *data;
++	uint32_t format;
++	size_t stride;
++	if (!wlr_buffer_begin_data_ptr_access(buffer,
++			WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride)) {
++		return false;
++	}
++	wlr_buffer_end_data_ptr_access(buffer);
++	if ((uintptr_t)data % GRAIN != 0) {
++		return false;
++	}
++
++	int ret = hybris_nvmapshm_import(data, buffer->width, buffer->height,
++		stride, hal_format, &shm->import);
++	if (ret != 0) {
++		static bool told = false;
++		if (!told) {
++			wlr_log(WLR_INFO, "A buffer in shared memory is copied: nvmap "
++				"or NVIDIA's libraries refused it (%d); so are others "
++				"they refuse", ret);
++			told = true;
++		}
++		return false;
++	}
++
++	shm->drm_format = attribs.format;
++	struct ANativeWindowBuffer *native = &shm->native;
++	native->common.magic = ANDROID_NATIVE_BUFFER_MAGIC;
++	native->common.version = sizeof(*native);
++	native->common.incRef = native_inc_ref;
++	native->common.decRef = native_dec_ref;
++	native->width = buffer->width;
++	native->height = buffer->height;
++	native->stride = hybris_nvmapshm_stride(shm->import);
++	native->format = hal_format;
++	native->usage = native->usage_deprecated =
++		hybris_nvmapshm_usage(shm->import);
++	native->layerCount = 1;
++	native->handle = (buffer_handle_t)hybris_nvmapshm_handle(shm->import);
++	return true;
++}
++
++struct android_shm *android_shm_get(struct wlr_buffer *buffer) {
++	struct wlr_addon *addon =
++		wlr_addon_find(&buffer->addons, NULL, &addon_impl);
++	if (addon == NULL) {
++		return NULL;
++	}
++	struct android_shm *shm = wl_container_of(addon, shm, addon);
++	return shm->refused ? NULL : shm;
++}
++
++struct android_shm *android_shm_import(struct wlr_buffer *buffer) {
++	struct wlr_addon *addon =
++		wlr_addon_find(&buffer->addons, NULL, &addon_impl);
++	if (addon != NULL) {
++		struct android_shm *shm = wl_container_of(addon, shm, addon);
++		return shm->refused ? NULL : shm;
++	}
++
++	struct wlr_shm_attributes attribs;
++	if (disabled() || !buffer_is_shm(buffer, &attribs)) {
++		return NULL;
++	}
++
++	struct android_shm *shm = calloc(1, sizeof(*shm));
++	if (shm == NULL) {
++		wlr_log_errno(WLR_ERROR, "Allocation failed");
++		return NULL;
++	}
++	pthread_mutex_init(&shm->lock, NULL);
++	// Refused for good if refused once: it would be the same each commit.
++	shm->refused = !import(shm, buffer);
++	wlr_addon_init(&shm->addon, &buffer->addons, NULL, &addon_impl);
++	return shm->refused ? NULL : shm;
++}
++
++void android_shm_refuse(struct android_shm *shm) {
++	shm->refused = true;
++}
++
++bool android_shm_write_back(struct android_shm *shm) {
++	int ret = hybris_nvmapshm_write_back(shm->import);
++	if (ret != 0) {
++		wlr_log(WLR_ERROR, "Failed to write a buffer in shared memory back "
++			"from the caches: %d; it is copied from now on", ret);
++		shm->refused = true;
++		return false;
++	}
++	return true;
++}
++
++struct ANativeWindowBuffer *android_shm_get_native(struct android_shm *shm) {
++	return &shm->native;
++}
++
++uint32_t android_shm_get_format(struct android_shm *shm) {
++	return shm->drm_format;
++}
++
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/renderer.c b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+index 9ecc708..1f48010 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/renderer.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
+@@ -145,6 +145,9 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
+ 	struct android_buffer *android = android_buffer_from_buffer(wlr_buffer);
+ 	struct android_wlegl_buffer *wlegl =
+ 		android_wlegl_buffer_from_buffer(wlr_buffer);
++#endif
++#if HAVE_ANDROID_SHM
++	struct android_shm *shm = android_shm_get(wlr_buffer);
+ #endif
+ 	if (wlr_buffer_get_dmabuf(wlr_buffer, &dmabuf)) {
+ 		buffer->image = wlr_egl_create_image_from_dmabuf(renderer->egl,
+@@ -155,6 +158,11 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
+ 	} else if (wlegl != NULL) {
+ 		buffer->image = android_wlegl_buffer_create_image(renderer->egl,
+ 			wlegl, &buffer->external_only);
++#endif
++#if HAVE_ANDROID_SHM
++	} else if (shm != NULL) {
++		buffer->image = android_egl_create_native_image(renderer->egl,
++			android_shm_get_native(shm));
+ #endif
+ 	} else {
+ 		goto error_buffer;
+diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+index ffe08ed..730e0f4 100644
+--- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
++++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
+@@ -464,7 +464,27 @@ struct wlr_texture *gles2_texture_from_buffer(struct wlr_renderer *wlr_renderer,
+ 			buffer->width, buffer->height,
+ 			android_wlegl_buffer_get_format(wlegl));
+ #endif
+-	} else if (wlr_buffer_begin_data_ptr_access(buffer,
++	}
++
++#if HAVE_ANDROID_SHM
++	// A client's buffer in shared memory, sampled where it lies, with what
++	// the client committed written back from the caches first; copied, as
++	// any other, if it can't be.
++	struct android_shm *shm = android_shm_import(buffer);
++	if (shm != NULL && android_shm_write_back(shm)) {
++		struct wlr_texture *tex = gles2_texture_from_image_buffer(renderer,
++			buffer, buffer->width, buffer->height,
++			android_shm_get_format(shm));
++		if (tex != NULL) {
++			return tex;
++		}
++		wlr_log(WLR_ERROR, "No texture of a buffer in shared memory where "
++			"it lies: it is copied from now on");
++		android_shm_refuse(shm);
++	}
++#endif
++
++	if (wlr_buffer_begin_data_ptr_access(buffer,
+ 			WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride)) {
+ 		struct wlr_texture *tex = gles2_texture_from_pixels(wlr_renderer,
+ 			format, stride, buffer->width, buffer->height, data);
+-- 
+2.56.1
+
