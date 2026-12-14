@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 20:00:19 +0200
+Subject: [PATCH] output: a still fullscreen view is committed once, not every
+ frame
+
+A frame that scans a view out leaves the damage ring as it was, for the
+next primary buffer phoc draws, and a ring with damage in it asked for
+a frame: once a view went fullscreen after any damage, phoc committed
+its buffer again every refresh, for as long as it stayed fullscreen,
+whether anything on it changed or not.
+
+The damage a scanned out frame showed still goes to the next primary
+buffer phoc draws, but asks for no frame of its own; any damage added
+after it does, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/output.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/src/output.c b/src/output.c
+index aae190e..f6d46de 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -81,6 +81,9 @@ typedef struct _PhocOutputPrivate {
+   GSList  *debug_damage;    /* (element-type: PhocDebugDamageRegion) */
+ 
+   struct wlr_damage_ring damage_ring;
++  /* The ring holds no damage but what a scanned out frame showed: the next
++   * primary buffer phoc draws needs it, but it asks for no frame */
++  gboolean               damage_scanned_out;
+   PhocOutputLayers      *layers;
+   /* The primary buffer the output shows is one phoc drew */
+   gboolean               primary_drawn;
+@@ -567,8 +570,10 @@ build_debug_damage_tracking (PhocOutput *self)
+     elem = next;
+   }
+ 
+-  if (pixman_region32_not_empty (&highlight_damage))
++  if (pixman_region32_not_empty (&highlight_damage)) {
+     wlr_damage_ring_add (&priv->damage_ring, &highlight_damage);
++    priv->damage_scanned_out = FALSE;
++  }
+ 
+   pixman_region32_fini (&highlight_damage);
+ }
+@@ -709,7 +714,8 @@ phoc_output_draw (PhocOutput *self)
+     return;
+ 
+   needs_frame = wlr_output->needs_frame;
+-  needs_frame |= pixman_region32_not_empty (&priv->damage_ring.current);
++  needs_frame |= pixman_region32_not_empty (&priv->damage_ring.current) &&
++    !priv->damage_scanned_out;
+   needs_frame |= priv->gamma_lut_changed;
+ 
+   if (!needs_frame)
+@@ -724,8 +730,12 @@ phoc_output_draw (PhocOutput *self)
+   if (self->fullscreen_view)
+     scanned_out = scan_out_fullscreen_view (self, self->fullscreen_view, &pending);
+ 
+-  if (scanned_out)
++  if (scanned_out) {
++    /* What a frame shows as it is leaves the ring as it was, or a still
++     * view would be committed again every frame */
++    priv->damage_scanned_out = TRUE;
+     goto out;
++  }
+ 
+   if (show_layers_alone (self, &pending))
+     goto out;
+@@ -783,6 +793,7 @@ phoc_output_draw (PhocOutput *self)
+   /* Rerender in case of failure: what changed on a surface a layer shows
+    * damaged nothing, and is in no damage the next frame would have */
+   wlr_damage_ring_add_whole (&priv->damage_ring);
++  priv->damage_scanned_out = FALSE;
+ 
+  out:
+   wlr_output_state_finish (&pending);
+@@ -2084,6 +2095,7 @@ phoc_output_damage_region (PhocOutput *self, const pixman_region32_t *region)
+   /* Transform to damage ring buffer local coordinates */
+   phoc_output_transform_damage (self, &clipped);
+   wlr_damage_ring_add (&priv->damage_ring, &clipped);
++  priv->damage_scanned_out = FALSE;
+ 
+   pixman_region32_fini (&clipped);
+   wlr_output_schedule_frame (self->wlr_output);
+@@ -2115,6 +2127,7 @@ phoc_output_damage_box (PhocOutput *self, const struct wlr_box *box)
+   /* Transform to damage ring buffer local coordinates */
+   phoc_output_transform_box (self, &clipped);
+   wlr_damage_ring_add_box (&priv->damage_ring, &clipped);
++  priv->damage_scanned_out = FALSE;
+ 
+   wlr_output_schedule_frame (self->wlr_output);
+   return TRUE;
+-- 
+2.56.1
+
