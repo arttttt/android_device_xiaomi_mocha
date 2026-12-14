@@ -1,0 +1,50 @@
+From 73eeebaea72fb0912f4743c862bffcc27e668a71 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 04:24:59 +0200
+Subject: [PATCH] services: one name for every uid asked about
+
+IPackageManagerNative.getNamesForUids() answers a list of uids with a
+list of names, one at each uid's position, an empty one for a uid the
+package manager does not know. The Android 12 stand-in answered any
+list with a single empty name, and its one client reads the answer
+for as many uids as it asked about:
+
+    for (uint32_t i = 0; i < uid_names.size(); i++) {
+        if (!names[i].empty()) {
+            *uid_names[i] = names[i];
+        }
+    }
+
+That is storaged, which asks for every uid in /proc/uid_io/stats when
+it starts. With two of them or more it reads past the end of the
+answer and dies, in operator new or in a memmove depending on what it
+finds there, and init starts it again five seconds later; on a Halium
+12 boot it went eight times before one run happened to get through.
+
+Answer every uid with an empty name, as a package manager with no
+packages would. storaged then keeps the uid's number as its name.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ services/services_12_0_0.h | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/services/services_12_0_0.h b/services/services_12_0_0.h
+index 3316988..5886d1b 100644
+--- a/services/services_12_0_0.h
++++ b/services/services_12_0_0.h
+@@ -832,9 +832,9 @@ public:
+         return "package_native";
+     }
+ 
+-    binder::Status getNamesForUids(const std::vector<int32_t>& /*uids*/,
++    binder::Status getNamesForUids(const std::vector<int32_t>& uids,
+                                    std::vector<std::string>* _aidl_return) override {
+-        _aidl_return->push_back("");
++        _aidl_return->assign(uids.size(), std::string{});
+         return binder::Status::ok();
+     }
+ 
+-- 
+2.56.1
+
