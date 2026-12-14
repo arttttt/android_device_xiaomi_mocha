@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 12:34:12 +0200
+Subject: [PATCH] backend/hwcomposer: buffers left in the composer's slots
+
+Every buffer went to the composer into slot 0 with its handle, frame
+after frame, so the composer's service took it anew each time, and the
+composer with it: a new handle, which the composer's Vulkan import, made
+ahead for every layer with a buffer, does not recognise. A client's
+buffer shown at 60 frames a second was imported into the GPU's address
+space 60 times a second, the composer spending 2.4 ms on a frame of it
+against 1.6 on one of the client target alone.
+
+The layer and the client target now keep slots, four each, as
+SurfaceFlinger's HwcBufferCache does: a buffer handed again goes by its
+slot alone, a new one into a free slot or the one least recently used.
+A buffer holds its slot through an addon, which a buffer gone lets go
+of; a layer made anew, or a frame refused, which leaves what the
+composer's slots hold in doubt, forgets them all.
+
+It needs libhybris' hwc2 C API to hand a buffer into the slot asked for,
+and a NULL one by the slot alone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/meson.build |  1 +
+ backend/hwcomposer/output.c    | 32 ++++++++++++++---
+ backend/hwcomposer/slots.c     | 63 ++++++++++++++++++++++++++++++++++
+ include/backend/hwcomposer.h   | 33 ++++++++++++++++++
+ 4 files changed, 124 insertions(+), 5 deletions(-)
+ create mode 100644 backend/hwcomposer/slots.c
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+index 3c7cf04..8ee9910 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/meson.build
+@@ -16,6 +16,7 @@ endif
+ wlr_files += files(
+ 	'backend.c',
+ 	'output.c',
++	'slots.c',
+ )
+ wlr_deps += libhwc2
+ features += { 'hwcomposer-backend': true }
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 5529642..68516cc 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -308,6 +308,7 @@ static bool set_layer(struct wlr_hwcomposer_output *output,
+ 			return false;
+ 		}
+ 		hwc2_compat_display_destroy_layer(output->display, output->layer);
++		hwcomposer_slots_clear(&output->layer_slots);
+ 		output->layer = fresh;
+ 		output->layer_buffered = false;
+ 		return true;
+@@ -321,8 +322,11 @@ static bool set_layer(struct wlr_hwcomposer_output *output,
+ 	hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_DEVICE);
+ 	hwc2_compat_layer_set_blend_mode(layer, opaque ?
+ 		HWC2_BLEND_MODE_NONE : HWC2_BLEND_MODE_PREMULTIPLIED);
+-	hwc2_error_t error = hwc2_compat_layer_set_buffer(layer, 0,
+-		android_wlegl_buffer_get_native(scanout), -1);
++	uint32_t slot;
++	bool held = hwcomposer_slots_find(&output->layer_slots,
++		android_wlegl_buffer_get_base(scanout), &slot);
++	hwc2_error_t error = hwc2_compat_layer_set_buffer(layer, slot,
++		held ? NULL : android_wlegl_buffer_get_native(scanout), -1);
+ 	if (error != HWC2_ERROR_NONE) {
+ 		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed: %d",
+ 			output->wlr_output.name, error);
+@@ -331,7 +335,7 @@ static bool set_layer(struct wlr_hwcomposer_output *output,
+ 	return true;
+ }
+ 
+-static bool output_present(struct wlr_hwcomposer_output *output,
++static bool present_frame(struct wlr_hwcomposer_output *output,
+ 		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
+ 	struct android_buffer *target = android_buffer_from_buffer(wlr_buffer);
+ 	struct android_wlegl_buffer *scanout =
+@@ -365,8 +369,11 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 
+ 	// The composer takes the fence, error or not
+ 	if (target != NULL) {
+-		error = hwc2_compat_display_set_client_target(output->display, 0,
+-			android_buffer_get_native(target),
++		uint32_t slot;
++		bool held = hwcomposer_slots_find(&output->target_slots, wlr_buffer,
++			&slot);
++		error = hwc2_compat_display_set_client_target(output->display, slot,
++			held ? NULL : android_buffer_get_native(target),
+ 			android_buffer_take_acquire_fence(target), HAL_DATASPACE_UNKNOWN);
+ 		if (error != HWC2_ERROR_NONE) {
+ 			wlr_log(WLR_ERROR, "Output %s: setting the client target "
+@@ -420,6 +427,19 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 	return true;
+ }
+ 
++// A frame refused leaves the composer's slots in doubt: its service takes a
++// buffer into a slot before the composer is asked of it, and tells nothing
++// slot by slot. So every buffer goes with its own again after one.
++static bool output_present(struct wlr_hwcomposer_output *output,
++		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
++	if (present_frame(output, wlr_buffer, commit_seq)) {
++		return true;
++	}
++	hwcomposer_slots_clear(&output->layer_slots);
++	hwcomposer_slots_clear(&output->target_slots);
++	return false;
++}
++
+ static void release_buffers(struct wlr_hwcomposer_output *output) {
+ 	cancel_present(output);
+ 	wlr_buffer_unlock(output->previous);
+@@ -510,6 +530,8 @@ static void output_destroy(struct wlr_output *wlr_output) {
+ 	wl_event_source_remove(output->frame_timer);
+ 	wl_list_remove(&output->link);
+ 
++	hwcomposer_slots_clear(&output->layer_slots);
++	hwcomposer_slots_clear(&output->target_slots);
+ 	hwc2_compat_display_destroy_layer(output->display, output->layer);
+ 	hwc2_compat_device_destroy_display(output->backend->device,
+ 		output->display);
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/slots.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/slots.c
+new file mode 100644
+index 0000000..18bd955
+--- /dev/null
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/slots.c
+@@ -0,0 +1,63 @@
++#include <stddef.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/util/addon.h>
++#include "backend/hwcomposer.h"
++
++// A buffer gone frees its slot here. The composer holds what it took into
++// the slot until another buffer takes its place.
++static void slot_handle_buffer_destroy(struct wlr_addon *addon) {
++	struct wlr_hwcomposer_slot *slot = wl_container_of(addon, slot, addon);
++	wlr_addon_finish(&slot->addon);
++	slot->buffer = NULL;
++}
++
++static const struct wlr_addon_interface slot_addon_impl = {
++	.name = "wlr_hwcomposer_slot",
++	.destroy = slot_handle_buffer_destroy,
++};
++
++static void slot_release(struct wlr_hwcomposer_slot *slot) {
++	if (slot->buffer != NULL) {
++		wlr_addon_finish(&slot->addon);
++		slot->buffer = NULL;
++	}
++}
++
++bool hwcomposer_slots_find(struct wlr_hwcomposer_slots *slots,
++		struct wlr_buffer *buffer, uint32_t *index) {
++	slots->uses++;
++
++	struct wlr_addon *addon =
++		wlr_addon_find(&buffer->addons, slots, &slot_addon_impl);
++	if (addon != NULL) {
++		struct wlr_hwcomposer_slot *slot = wl_container_of(addon, slot, addon);
++		slot->last_use = slots->uses;
++		*index = slot - slots->slots;
++		return true;
++	}
++
++	// A free slot, or else the one least recently used
++	struct wlr_hwcomposer_slot *slot = &slots->slots[0];
++	for (size_t i = 0; i < HWCOMPOSER_SLOT_COUNT; i++) {
++		struct wlr_hwcomposer_slot *candidate = &slots->slots[i];
++		if (candidate->buffer == NULL) {
++			slot = candidate;
++			break;
++		}
++		if (candidate->last_use < slot->last_use) {
++			slot = candidate;
++		}
++	}
++	slot_release(slot);
++	slot->buffer = buffer;
++	slot->last_use = slots->uses;
++	wlr_addon_init(&slot->addon, &buffer->addons, slots, &slot_addon_impl);
++	*index = slot - slots->slots;
++	return false;
++}
++
++void hwcomposer_slots_clear(struct wlr_hwcomposer_slots *slots) {
++	for (size_t i = 0; i < HWCOMPOSER_SLOT_COUNT; i++) {
++		slot_release(&slots->slots[i]);
++	}
++}
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index 9da0ac9..3dbe692 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -6,6 +6,7 @@
+ #include <wlr/backend/hwcomposer.h>
+ #include <wlr/backend/interface.h>
+ #include <wlr/interfaces/wlr_output.h>
++#include <wlr/util/addon.h>
+ 
+ #include <android-config.h>
+ #include <hybris/hwc2/hwc2_compatibility_layer.h>
+@@ -14,6 +15,27 @@
+ 
+ struct hwcomposer_events;
+ 
++// How many of the composer's slots a layer or the client target is given:
++// enough for a client's few buffers, or wlroots' swapchain. The composer holds
++// what it took into a slot until another buffer takes its place, a buffer
++// gone included, so they are few.
++#define HWCOMPOSER_SLOT_COUNT 4
++
++struct wlr_hwcomposer_slot {
++	struct wlr_buffer *buffer; // NULL when free
++	struct wlr_addon addon; // on the buffer, while it holds the slot
++	uint64_t last_use;
++};
++
++// The composer's slots of a layer or of the client target, and the buffer each
++// holds, as SurfaceFlinger keeps them: a buffer handed again goes by its slot
++// alone, and the composer shows what it took then, its import of the buffer
++// and what it made of it kept rather than made anew.
++struct wlr_hwcomposer_slots {
++	struct wlr_hwcomposer_slot slots[HWCOMPOSER_SLOT_COUNT];
++	uint64_t uses;
++};
++
+ struct wlr_hwcomposer_backend {
+ 	struct wlr_backend backend;
+ 	struct wl_event_loop *event_loop;
+@@ -40,6 +62,8 @@ struct wlr_hwcomposer_output {
+ 	hwc2_compat_layer_t *layer;
+ 	// Whether the layer was handed a client's buffer, which it keeps
+ 	bool layer_buffered;
++	struct wlr_hwcomposer_slots layer_slots;
++	struct wlr_hwcomposer_slots target_slots;
+ 	struct wlr_output_mode mode;
+ 	int64_t refresh_period; // ns
+ 
+@@ -69,4 +93,13 @@ struct wlr_hwcomposer_output *hwcomposer_output_create(
+ 	struct wlr_hwcomposer_backend *backend, hwc2_display_t display_id);
+ void hwcomposer_output_refresh(struct wlr_hwcomposer_output *output);
+ 
++// The slot for the buffer, and whether the composer holds it there already, so
++// that it goes by the slot alone; if not, it goes with its buffer into a free
++// slot, or the one least recently used.
++bool hwcomposer_slots_find(struct wlr_hwcomposer_slots *slots,
++	struct wlr_buffer *buffer, uint32_t *slot);
++// Forgets what every slot holds: the composer's slots are gone with their
++// layer, or what they hold is not known.
++void hwcomposer_slots_clear(struct wlr_hwcomposer_slots *slots);
++
+ #endif
+-- 
+2.56.1
+
