@@ -1,0 +1,267 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:45:19 +0200
+Subject: [PATCH] backend/hwcomposer: a client's buffer, shown by the composer
+ itself
+
+A compositor scanning a fullscreen surface out commits the client's
+buffer, which was refused here: only buffers drawn for the client layer
+were taken. A buffer of a client on libhybris' EGL that fills the output
+is now taken too, and the frame turns the one layer to device
+composition over the Android buffer behind it, which the composer reads
+itself, with no client target. The client's EGL waited for its drawing
+before it handed the buffer over, so it goes with no fence.
+
+The client's buffer is held, not the wlr_buffer wlroots made of it, until
+the present fence of the frame after it signals, as a client target is:
+later than the layer's release fence, but never lost with it. A frame
+drawn by wlroots turns the layer back to client composition.
+
+Whether the composer takes the layer only a validate tells, and a
+validate does the frame's work, so the test stays local; a validate that
+asks anything of the layer refuses the frame, and the compositor draws it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ backend/hwcomposer/output.c  | 120 ++++++++++++++++++++++++++++-------
+ include/backend/hwcomposer.h |   9 ++-
+ 2 files changed, 103 insertions(+), 26 deletions(-)
+
+diff --git a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+index 074d8a7..83e9cd0 100644
+--- a/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
++++ b/subprojects/wlroots-0.20.x/backend/hwcomposer/output.c
+@@ -9,6 +9,7 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include <wlr/interfaces/wlr_output.h>
++#include <wlr/types/wlr_buffer.h>
+ #include <wlr/util/log.h>
+ #include "backend/hwcomposer.h"
+ #include "render/android.h"
+@@ -63,6 +64,25 @@ static bool buffer_fills_output(struct wlr_hwcomposer_output *output,
+ 		dst.width == output->mode.width && dst.height == output->mode.height;
+ }
+ 
++// The buffer of a client on libhybris' EGL that a commit hands over whole, as
++// a compositor scanning a fullscreen surface out does - the wlr_buffer
++// wlroots made of the client's, or the client's itself - if libhybris hands
++// out the Android buffer behind it; NULL for any other.
++static struct android_wlegl_buffer *scanout_buffer(struct wlr_buffer *buffer) {
++	struct wlr_client_buffer *client = wlr_client_buffer_get(buffer);
++	if (client != NULL) {
++		buffer = client->source;
++	}
++	if (buffer == NULL) {
++		return NULL;
++	}
++	struct android_wlegl_buffer *wlegl = android_wlegl_buffer_from_buffer(buffer);
++	if (wlegl == NULL || android_wlegl_buffer_get_native(wlegl) == NULL) {
++		return NULL;
++	}
++	return wlegl;
++}
++
+ static bool output_test(struct wlr_output *wlr_output,
+ 		const struct wlr_output_state *state) {
+ 	struct wlr_hwcomposer_output *output =
+@@ -82,10 +102,14 @@ static bool output_test(struct wlr_output *wlr_output,
+ 		return false;
+ 	}
+ 
+-	// One layer, of client composition, takes whole buffers drawn for it
++	// One layer takes whole buffers: drawn for it, or a client's own. Only
++	// this much is asked here; whether the composer takes the frame, a
++	// validate alone tells, and a validate does the frame's work already.
+ 	if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+-		if (android_buffer_from_buffer(state->buffer) == NULL) {
+-			wlr_log(WLR_DEBUG, "Only Android's buffers can be shown");
++		if (android_buffer_from_buffer(state->buffer) == NULL &&
++				scanout_buffer(state->buffer) == NULL) {
++			wlr_log(WLR_DEBUG, "Only Android's buffers can be shown, and of "
++				"clients' only those libhybris allocated");
+ 			return false;
+ 		}
+ 		if (!buffer_fills_output(output, state)) {
+@@ -212,11 +236,12 @@ static bool batch_taken(struct wlr_hwcomposer_output *output,
+ 
+ // What the validate asked for, read after every one whatever its counts: the
+ // composer hands both lists back with its answer, and counts changes under
+-// NONE as well as under HAS_CHANGES. The one layer is of client
+-// composition, which a composer may not take over, so a type or a request
+-// asked of it refuses the frame, and the log says which. The counts must
+-// match the lists, which hold no layer but this one.
+-static bool client_layer_unchanged(struct wlr_hwcomposer_output *output,
++// NONE as well as under HAS_CHANGES. Nothing asked of the one layer can be
++// granted - a composer may not take over a layer of client composition, and
++// one of device composition it hands back has nothing drawn for it - so a
++// type or a request asked of it refuses the frame, and the log says which.
++// The counts must match the lists, which hold no layer but this one.
++static bool layer_kept(struct wlr_hwcomposer_output *output,
+ 		uint32_t num_types, uint32_t num_requests) {
+ 	hwc2_compat_changes_t *changes = NULL;
+ 	hwc2_error_t error = hwc2_compat_display_get_changes(output->display,
+@@ -248,21 +273,56 @@ static bool client_layer_unchanged(struct wlr_hwcomposer_output *output,
+ 			output->wlr_output.name, (uint32_t)display_requests);
+ 	}
+ 	if (type != HWC2_COMPOSITION_INVALID || layer_requests != 0) {
+-		wlr_log(WLR_ERROR, "Output %s: the composer asks the client layer "
+-			"to be composed as %"PRId32", with requests 0x%"PRIx32,
++		wlr_log(WLR_ERROR, "Output %s: the composer asks the layer to be "
++			"composed as %"PRId32", with requests 0x%"PRIx32,
+ 			output->wlr_output.name, type, (uint32_t)layer_requests);
+ 		return false;
+ 	}
+ 	return true;
+ }
+ 
++// The layer for the frame: of client composition, for the buffer wlroots
++// drew to go to the composer as the client target after the validate; or of
++// device composition over a client's buffer, which the composer reads
++// itself. The client's EGL waited for its drawing before it handed the
++// buffer over, so it comes with no fence.
++static bool set_layer(struct wlr_hwcomposer_output *output,
++		struct android_wlegl_buffer *scanout) {
++	hwc2_compat_layer_t *layer = output->layer;
++	if (scanout == NULL) {
++		hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_CLIENT);
++		hwc2_compat_layer_set_blend_mode(layer, HWC2_BLEND_MODE_NONE);
++		return true;
++	}
++
++	bool opaque = android_wlegl_buffer_get_format(scanout) ==
++		DRM_FORMAT_XBGR8888;
++	hwc2_compat_layer_set_composition_type(layer, HWC2_COMPOSITION_DEVICE);
++	hwc2_compat_layer_set_blend_mode(layer, opaque ?
++		HWC2_BLEND_MODE_NONE : HWC2_BLEND_MODE_PREMULTIPLIED);
++	hwc2_error_t error = hwc2_compat_layer_set_buffer(layer, 0,
++		android_wlegl_buffer_get_native(scanout), -1);
++	if (error != HWC2_ERROR_NONE) {
++		wlr_log(WLR_ERROR, "Output %s: setting the layer's buffer failed: %d",
++			output->wlr_output.name, error);
++		return false;
++	}
++	return true;
++}
++
+ static bool output_present(struct wlr_hwcomposer_output *output,
+ 		struct wlr_buffer *wlr_buffer, uint32_t commit_seq) {
+-	struct android_buffer *buffer = android_buffer_from_buffer(wlr_buffer);
+-	assert(buffer != NULL);
++	struct android_buffer *target = android_buffer_from_buffer(wlr_buffer);
++	struct android_wlegl_buffer *scanout =
++		target == NULL ? scanout_buffer(wlr_buffer) : NULL;
++	assert(target != NULL || scanout != NULL);
+ 
+ 	wait_present(output);
+ 
++	if (!set_layer(output, scanout)) {
++		return false;
++	}
++
+ 	uint32_t num_types = 0, num_requests = 0;
+ 	hwc2_error_t error = hwc2_compat_display_validate(output->display,
+ 		&num_types, &num_requests);
+@@ -272,7 +332,7 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 		return false;
+ 	}
+ 	if (!batch_taken(output, "validate") ||
+-			!client_layer_unchanged(output, num_types, num_requests)) {
++			!layer_kept(output, num_types, num_requests)) {
+ 		return false;
+ 	}
+ 	error = hwc2_compat_display_accept_changes(output->display);
+@@ -283,13 +343,15 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 	}
+ 
+ 	// The composer takes the fence, error or not
+-	error = hwc2_compat_display_set_client_target(output->display, 0,
+-		android_buffer_get_native(buffer),
+-		android_buffer_take_acquire_fence(buffer), HAL_DATASPACE_UNKNOWN);
+-	if (error != HWC2_ERROR_NONE) {
+-		wlr_log(WLR_ERROR, "Output %s: setting the client target failed: %d",
+-			output->wlr_output.name, error);
+-		return false;
++	if (target != NULL) {
++		error = hwc2_compat_display_set_client_target(output->display, 0,
++			android_buffer_get_native(target),
++			android_buffer_take_acquire_fence(target), HAL_DATASPACE_UNKNOWN);
++		if (error != HWC2_ERROR_NONE) {
++			wlr_log(WLR_ERROR, "Output %s: setting the client target "
++				"failed: %d", output->wlr_output.name, error);
++			return false;
++		}
+ 	}
+ 
+ 	int present_fence = -1;
+@@ -306,10 +368,18 @@ static bool output_present(struct wlr_hwcomposer_output *output,
+ 	}
+ 
+ 	// The present fence signals when this frame shows, and the composer no
+-	// longer reads the buffer of the frame before.
++	// longer reads the buffer of the frame before: later than the layer's
++	// release fence, for a client's buffer, but never lost along with it.
+ 	assert(output->previous == NULL);
+ 	output->previous = output->front;
+-	output->front = wlr_buffer_lock(wlr_buffer);
++	output->front = wlr_buffer_lock(scanout != NULL ?
++		android_wlegl_buffer_get_base(scanout) : wlr_buffer);
++	if (output->scanning_out != (scanout != NULL)) {
++		wlr_log(WLR_INFO, "Output %s: %s", output->wlr_output.name,
++			scanout != NULL ? "the composer shows a client's buffer itself" :
++			"the composer shows what wlroots draws");
++		output->scanning_out = scanout != NULL;
++	}
+ 
+ 	output->presenting = true;
+ 	output->present_commit_seq = commit_seq;
+@@ -335,6 +405,7 @@ static void release_buffers(struct wlr_hwcomposer_output *output) {
+ 	output->previous = NULL;
+ 	wlr_buffer_unlock(output->front);
+ 	output->front = NULL;
++	output->scanning_out = false;
+ }
+ 
+ static bool output_set_power(struct wlr_hwcomposer_output *output,
+@@ -436,8 +507,9 @@ bool wlr_output_is_hwcomposer(struct wlr_output *wlr_output) {
+ 	return wlr_output->impl == &output_impl;
+ }
+ 
+-// A layer of client composition over the whole display, as SurfaceFlinger
+-// sets up when it composes everything itself.
++// A layer over the whole display, of client composition, as SurfaceFlinger
++// sets up when it composes everything itself; set_layer() turns it to device
++// composition for a frame that shows a client's buffer.
+ static hwc2_compat_layer_t *create_client_layer(hwc2_compat_display_t *display,
+ 		int width, int height) {
+ 	hwc2_compat_layer_t *layer = hwc2_compat_display_create_layer(display);
+diff --git a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+index ba5bf57..e853fb2 100644
+--- a/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
++++ b/subprojects/wlroots-0.20.x/include/backend/hwcomposer.h
+@@ -35,15 +35,20 @@ struct wlr_hwcomposer_output {
+ 
+ 	hwc2_display_t display_id;
+ 	hwc2_compat_display_t *display;
+-	// The one layer, of client composition, that shows what wlroots draws
++	// The one layer: of client composition over what wlroots draws, or of
++	// device composition over a client's buffer the composer shows itself
+ 	hwc2_compat_layer_t *layer;
+ 	struct wlr_output_mode mode;
+ 	int64_t refresh_period; // ns
+ 
+ 	// The buffer on screen, and the one it took the place of, which the
+-	// composer reads until the present fence of the frame after it signals
++	// composer reads until the present fence of the frame after it signals.
++	// A client's buffer is held itself, not the wlr_buffer wlroots made of
++	// it: its client may draw into it again once it is released.
+ 	struct wlr_buffer *front;
+ 	struct wlr_buffer *previous;
++	// Whether the front is a client's, shown without being drawn again
++	bool scanning_out;
+ 
+ 	// The frame last presented, until it shows
+ 	bool presenting;
+-- 
+2.56.1
+

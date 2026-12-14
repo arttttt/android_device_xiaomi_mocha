@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Mon, 14 Dec 2026 06:45:19 +0200
+Subject: [PATCH] render/android: the Android buffer behind a client's
+ android_wlegl buffer
+
+For the composer to show a client's buffer as it is, it needs the
+ANativeWindowBuffer behind the wl_buffer, which libhybris' EGL hands out
+through eglHybrisAcquireNativeBufferWL with a reference taken.
+android_wlegl_buffer_get_native() asks for it once and keeps the
+reference for as long as the wlr_buffer lives, past its client's
+wl_buffer, and android_wlegl_buffer_get_base() gives the wlr_buffer to
+hold it by.
+
+libhybris hands out only the buffers it allocated itself at a client's
+request; a refusal is kept, and the buffer is drawn as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/render/android.h | 13 +++++++++++
+ render/android/wlegl.c   | 49 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 62 insertions(+)
+
+diff --git a/subprojects/wlroots-0.20.x/include/render/android.h b/subprojects/wlroots-0.20.x/include/render/android.h
+index d53683d..3a5c355 100644
+--- a/subprojects/wlroots-0.20.x/include/render/android.h
++++ b/subprojects/wlroots-0.20.x/include/render/android.h
+@@ -87,6 +87,19 @@ struct android_wlegl_buffer;
+ struct android_wlegl_buffer *android_wlegl_buffer_from_buffer(
+ 	struct wlr_buffer *buffer);
+ 
++struct wlr_buffer *android_wlegl_buffer_get_base(
++	struct android_wlegl_buffer *buffer);
++
++/**
++ * The Android buffer behind it, for the composer to show as it is, or NULL:
++ * libhybris hands out only the buffers it allocated itself, at a client's
++ * request, and none of a buffer whose client destroyed it before it was
++ * asked. The buffer holds a reference to it for as long as it lives, past
++ * its client's.
++ */
++struct ANativeWindowBuffer *android_wlegl_buffer_get_native(
++	struct android_wlegl_buffer *buffer);
++
+ /**
+  * The buffer's format, as a DRM fourcc, as far as EGL tells: with alpha or
+  * without.
+diff --git a/subprojects/wlroots-0.20.x/render/android/wlegl.c b/subprojects/wlroots-0.20.x/render/android/wlegl.c
+index ae0ab87..9b1111d 100644
+--- a/subprojects/wlroots-0.20.x/render/android/wlegl.c
++++ b/subprojects/wlroots-0.20.x/render/android/wlegl.c
+@@ -30,12 +30,21 @@ typedef EGLBoolean (EGLAPIENTRYP bind_display_func)(EGLDisplay display,
+ 	struct wl_display *wl_display);
+ typedef EGLBoolean (EGLAPIENTRYP query_buffer_func)(EGLDisplay display,
+ 	struct wl_resource *buffer, EGLint attribute, EGLint *value);
++// EGL_HYBRIS_WL_acquire_native_buffer: the ANativeWindowBuffer behind a
++// wl_buffer, with a reference taken, which eglHybrisReleaseNativeBuffer drops.
++typedef EGLBoolean (EGLAPIENTRYP acquire_native_func)(EGLDisplay display,
++	struct wl_resource *buffer, EGLClientBuffer *native);
++typedef EGLBoolean (EGLAPIENTRYP release_native_func)(EGLClientBuffer native);
+ 
+ struct android_wlegl_buffer {
+ 	struct wlr_buffer base;
+ 	struct wl_resource *resource; // NULL once its client destroys it
+ 	EGLint texture_format;
+ 
++	// The Android buffer, once asked for, and whether libhybris refused it
++	struct ANativeWindowBuffer *native;
++	bool native_refused;
++
+ 	struct wl_listener resource_destroy;
+ 	struct wl_listener release;
+ };
+@@ -44,6 +53,8 @@ struct android_wlegl_buffer {
+ static struct {
+ 	EGLDisplay display;
+ 	query_buffer_func query_buffer;
++	acquire_native_func acquire_native; // NULL in a libhybris without them
++	release_native_func release_native;
+ } bound;
+ 
+ static const struct wlr_buffer_impl buffer_impl;
+@@ -57,6 +68,30 @@ struct android_wlegl_buffer *android_wlegl_buffer_from_buffer(
+ 	return wlegl;
+ }
+ 
++struct wlr_buffer *android_wlegl_buffer_get_base(
++		struct android_wlegl_buffer *buffer) {
++	return &buffer->base;
++}
++
++struct ANativeWindowBuffer *android_wlegl_buffer_get_native(
++		struct android_wlegl_buffer *buffer) {
++	if (buffer->native != NULL || buffer->native_refused ||
++			buffer->resource == NULL || bound.acquire_native == NULL) {
++		return buffer->native;
++	}
++
++	EGLClientBuffer native = NULL;
++	if (bound.acquire_native(bound.display, buffer->resource, &native) &&
++			native != NULL) {
++		buffer->native = (struct ANativeWindowBuffer *)native;
++	} else {
++		// Allocated by the client itself: so it stays for as long as the
++		// buffer does, and is not asked for again.
++		buffer->native_refused = true;
++	}
++	return buffer->native;
++}
++
+ uint32_t android_wlegl_buffer_get_format(struct android_wlegl_buffer *buffer) {
+ 	// EGL tells whether the buffer has alpha, and not much more: that is
+ 	// all the renderer asks of the format of a buffer it only samples.
+@@ -98,6 +133,9 @@ static void buffer_destroy(struct wlr_buffer *wlr_buffer) {
+ 	// Destroys what renderers made of it, its EGL images among them, first.
+ 	wlr_buffer_finish(wlr_buffer);
+ 
++	if (buffer->native != NULL) {
++		bound.release_native((EGLClientBuffer)buffer->native);
++	}
+ 	if (buffer->resource != NULL) {
+ 		wl_list_remove(&buffer->resource_destroy.link);
+ 	}
+@@ -226,6 +264,17 @@ bool wlr_android_wlegl_init(struct wl_display *display,
+ 
+ 	bound.display = egl->display;
+ 	bound.query_buffer = query;
++	acquire_native_func acquire_native = (acquire_native_func)
++		eglGetProcAddress("eglHybrisAcquireNativeBufferWL");
++	release_native_func release_native = (release_native_func)
++		eglGetProcAddress("eglHybrisReleaseNativeBuffer");
++	if (acquire_native != NULL && release_native != NULL) {
++		bound.acquire_native = acquire_native;
++		bound.release_native = release_native;
++	} else {
++		wlr_log(WLR_INFO, "libhybris' EGL hands out no Android buffers of "
++			"clients: none is shown without being drawn again");
++	}
+ 	wlr_buffer_register_resource_interface(&resource_interface);
+ 	wlr_log(WLR_INFO, "Clients on libhybris' EGL share Android buffers "
+ 		"through android_wlegl");
+-- 
+2.56.1
+

@@ -26,6 +26,9 @@
 #   and names it where it refuses a frame.
 # - 0016: the backend refuses a frame the composer refused a command of,
 #   which libhybris 0014 reports after each validate and present.
+# - 0017-0018: a fullscreen client's buffer on libhybris' EGL goes to the
+#   composer as it is, the one layer turned to device composition, with no
+#   drawing in phoc.
 # It runs on libhybris' EGL and GLES, Android's, which the binary finds
 # through its RUNPATH. Its wlroots renders with GLES2 alone, which leaves
 # phoc no need of a libvulkan, whose name libhybris' Vulkan has there too.
@@ -45,7 +48,7 @@ maintainer="team/phosh <newbie13xd@gmail.com>"
 pkgname=phoc
 _pkgver=0.59.0
 pkgver=9999.$_pkgver
-pkgrel=11
+pkgrel=12
 pkgdesc="wlroots based Phone compositor for the Phosh shell"
 arch="armv7"
 url="https://gitlab.gnome.org/World/Phosh/phoc"
@@ -113,6 +116,8 @@ source="https://sources.phosh.mobi/releases/phoc/phoc-$_pkgver.tar.xz
 	0014-backend-hwcomposer-the-layer-s-own-z-order.patch
 	0015-backend-hwcomposer-what-the-validate-asked-for-by-na.patch
 	0016-backend-hwcomposer-a-frame-the-composer-refused-a-co.patch
+	0017-render-android-the-Android-buffer-behind-a-client-s-a.patch
+	0018-backend-hwcomposer-a-client-s-buffer-shown-by-the-com.patch
 	phoc.sh
 	"
 replaces="wlroots-phosh"
@@ -190,5 +195,7 @@ e169dfca1447508fd8d269383f727c80b2d19a006db5fc295a9388b029eea745744303e160349a26
 4c16cd2d2957fb13fc8f8189cafb6fb6bd083bafac891e8021360d896d299c536f09ec91780715f092bebf7ebc81f45a340c1e5d693e4b6fb71cd0f4e30e9f50  0014-backend-hwcomposer-the-layer-s-own-z-order.patch
 aebb9faeed52734f25d0c5d03283a330dbd9aae1186eff5968fc5493aa54a29ed306bd087da8b0b5d76e62afe63eaa28487b7f86e37ff07692313a71460401bb  0015-backend-hwcomposer-what-the-validate-asked-for-by-na.patch
 44bbfed17eb94cf7daac81603ee3d53f9e70a59de971f3ae6497af113a296af2b5efecb54f5883b724145b59153376b317e667f29dc6e825fa5545b1e8a349e3  0016-backend-hwcomposer-a-frame-the-composer-refused-a-co.patch
+bae357bc470e196158dcb8385443bc16a0fda1498e46eec9ee775c3e2ff0df9aecdcb68e5f7efae10d8879378290b4042c214b630068ea3dfbba0caa86e45208  0017-render-android-the-Android-buffer-behind-a-client-s-a.patch
+2217ac0491df790241b463486575f038b5320eabd5f4fa9414f4006649fb7446aecabc0c96427270beeadcafd1ad709786a849a3bac9db169c9b357805c8d37b  0018-backend-hwcomposer-a-client-s-buffer-shown-by-the-com.patch
 97729e69c1ff1fe93601e04967fe9fdba2f2105b41c0fc008cde9479a3180b2396264faa175145f346147bc2bcd0984831d0d52c66087d41e165e77617256589  phoc.sh
 "
