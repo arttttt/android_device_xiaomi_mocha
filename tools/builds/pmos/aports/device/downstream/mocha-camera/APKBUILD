@@ -11,7 +11,7 @@
 # the sound server.
 pkgname=mocha-camera
 pkgver=1
-pkgrel=0
+pkgrel=1
 pkgdesc="Cameras of the Xiaomi Mi Pad for Linux"
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
