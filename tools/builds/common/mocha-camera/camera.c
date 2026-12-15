@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -297,6 +298,10 @@ static void *worker(void *data)
 	unsigned delivered = 0, no_buffer = 0;
 	int64_t stats_since = 0;
 	bool open = false;
+	char name[16];
+
+	snprintf(name, sizeof(name), "cam-%s", c->location);
+	prctl(PR_SET_NAME, name);
 
 	while (!atomic_load(&c->app->quit)) {
 		struct mode mode;

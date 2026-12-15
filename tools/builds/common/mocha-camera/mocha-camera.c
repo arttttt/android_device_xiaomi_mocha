@@ -18,6 +18,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <time.h>
 
 #include "mocha-camera.h"
@@ -95,6 +96,9 @@ int main(int argc, char **argv)
 	node_connect(&app);
 	pw_thread_loop_unlock(app.loop);
 
+	/* libbinder, starting up, names this thread after one of its own:
+	 * its name back, for ps and top. */
+	prctl(PR_SET_NAME, "mocha-camera");
 	sigwait(&signals, &sig);
 
 	atomic_store(&app.quit, true);
