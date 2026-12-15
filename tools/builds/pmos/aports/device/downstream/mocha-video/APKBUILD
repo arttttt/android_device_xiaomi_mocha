@@ -1,0 +1,51 @@
+# The Mi Pad's video decoders, for Linux: NVIDIA's, which Android's
+# media.codec service in the Halium container runs as OMX codecs.
+# mocha-video takes them through Android's MediaCodec NDK, as an app
+# does, and serves them to the session's programs over a socket of the
+# session's own.
+#
+# The program is tools/builds/common/mocha-video, which build_os.sh pmos
+# aports packs as mocha-video.tar and sums here. What is postmarketOS's
+# is here: Phosh's session starts it, and the session's user gets the
+# VIC's node, which the container's gralloc converts its pictures with.
+pkgname=mocha-video
+pkgver=1
+pkgrel=0
+pkgdesc="Video decoders of the Xiaomi Mi Pad for Linux"
+url="https://github.com/arttttt/android_device_xiaomi_mocha"
+license="MIT"
+arch="armv7"
+makedepends="libhybris-dev meson"
+source="
+	mocha-video.tar
+	mocha-video-session
+	mocha-video-session.desktop
+	mocha-video.rules
+	"
+builddir="$srcdir/mocha-video"
+
+build() {
+	abuild-meson . output
+	meson compile -C output
+}
+
+check() {
+	meson test --no-rebuild --print-errorlogs -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+	install -Dm755 "$srcdir"/mocha-video-session \
+		"$pkgdir"/usr/libexec/mocha-video-session
+	install -Dm644 "$srcdir"/mocha-video-session.desktop \
+		"$pkgdir"/etc/xdg/autostart/mocha-video-session.desktop
+	# Before 73-seat-late.rules, which hands out uaccess.
+	install -Dm644 "$srcdir"/mocha-video.rules \
+		"$pkgdir"/usr/lib/udev/rules.d/71-mocha-video.rules
+}
+
+sha512sums="
+805533376d29d4ec33393b72e89234272f033c7dadade7f221ee2244e282fd7d7680e7a04e8e6b5eb56e15bf0f934d500bdab8c0857cade741fab569838e15f5  mocha-video-session
+38167d2a06b97a5b85e0b4fae433166bca6485d7f5ed99c5d60822aecb047ab000da59c1233279d8352b250ef390becda67905548fec78a728346de62e4563d8  mocha-video-session.desktop
+5857bf628fefd497424415f7bba89152b143a50f9b5be144f7b56e57990d38e34c185e7099214c9ab11e0c6cb1e177604b271e191ba3b1c54c005bba9f897c98  mocha-video.rules
+"

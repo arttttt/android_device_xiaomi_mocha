@@ -1,0 +1,33 @@
+#!/bin/sh
+# mocha-video's part in Phosh's session: the service that gives the
+# session's programs the tablet's video decoders, NVIDIA's, from
+# Android's media.codec service in the container.
+#
+# gnome-session starts this from its autostart. It restarts only programs
+# that register with it, and it does not tell the rest when the session
+# ends: this starts mocha-video again, a little later, when it ends, and
+# ends it once gnome-session, its parent, is gone.
+
+parent=$PPID
+video=
+
+alive() {
+	[ -n "$1" ] && kill -0 "$1" 2>/dev/null
+}
+
+stop() {
+	trap - TERM INT HUP
+	kill $video 2>/dev/null
+	wait
+	exit 0
+}
+trap stop TERM INT HUP
+
+while kill -0 "$parent" 2>/dev/null; do
+	alive "$video" || { mocha-video & video=$!; }
+	# Waited for in the background, so that a signal is taken at once;
+	# the wait also reaps mocha-video when it ended.
+	sleep 2 &
+	wait $!
+done
+stop

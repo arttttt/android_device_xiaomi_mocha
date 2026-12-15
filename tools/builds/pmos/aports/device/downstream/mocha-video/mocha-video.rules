@@ -1,0 +1,6 @@
+# The VIC's node, NVIDIA's video image compositor: when mocha-video maps
+# a picture the codec rendered, the container's gralloc has the VIC
+# convert it into memory the processor reads cached. mocha-video runs as
+# whoever has the active session on the seat; like the GPU's nodes, the
+# node goes to them.
+KERNEL=="nvhost-vic", TAG+="uaccess"

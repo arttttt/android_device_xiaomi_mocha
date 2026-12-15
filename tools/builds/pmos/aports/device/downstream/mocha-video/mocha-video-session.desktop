@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Video decoders
+Comment=Gives the session's programs the tablet's video decoders
+Exec=/usr/libexec/mocha-video-session
+NoDisplay=true
+OnlyShowIn=Phosh;

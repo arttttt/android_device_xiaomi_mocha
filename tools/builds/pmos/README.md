@@ -167,6 +167,13 @@ never with abuild in `aports/`.
   and ends them with the session. PipeWire serves video alone: PulseAudio
   stays the sound server, and pulseaudio-wireplumber's fragment keeps
   WirePlumber off the sound cards. The Halium subpackage depends on it.
+- `device/downstream/mocha-video` packages `../common/mocha-video`, the
+  video decoders served over a socket of the session's, with what starts
+  it in Phosh's session: `mocha-video-session`, from the autostart, runs
+  the program, starts it again when it ends, and ends it with the
+  session. Its udev rule gives the session's user the VIC's node: the
+  container's gralloc has the VIC convert each picture the codec renders
+  into memory the program reads.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's
