@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=27
+pkgrel=28
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -37,6 +37,7 @@ source="
 	halium-gpu.rules
 	halium-audio.rules
 	halium-audio.pa
+	halium-firefox.js
 	"
 
 build() {
@@ -108,6 +109,8 @@ debug() {
 # its own and the session user's. The container runs no audio service, so
 # PulseAudio is the HAL's only owner; and its modules are PulseAudio's
 # only, so PulseAudio is the audio backend.
+# Firefox draws on the GPU as well, through libhybris' EGL: its prefs
+# (halium-firefox.js) let it past its blocklist, onto GLES.
 # The FM radio plays the same way, its tuner patched to the speaker or
 # headphones by module-droid-fm: mocha-fm, the app, comes with it.
 halium() {
@@ -141,6 +144,8 @@ halium() {
 	# does not stop the daemon: with the container down, it plays nowhere.
 	install -Dm644 "$srcdir"/halium-audio.pa \
 		"$subpkgdir"/etc/pulse/default.pa.d/mocha-halium.pa
+	install -Dm644 "$srcdir"/halium-firefox.js \
+		"$subpkgdir"/usr/lib/firefox-esr/defaults/pref/mocha-halium.js
 	ln -s android/data "$subpkgdir"/data
 }
 
@@ -159,4 +164,5 @@ e751c9fc9df320f6b4e92724dfe689cb94dc33bccdf574e26dd42b5fcddba8989f1fe2fafea16576
 c6cdc09e962184c26083843a64b67026d86ced641a732501324e209dfb88c93e92225d6850a8a19e15bee4e1e2ba1c2a6625e5209344c3c3d977e047470eee1e  halium-gpu.rules
 80edf4dc307cbaa0f7a77ee6f4ed01965e8db3bcb663611d430a242132b090fc3a74d5e6c8879a7d46d046c72377c4c7a1ee93f01a5e5ff39728c071972c1ef1  halium-audio.rules
 80370c7807ab4f8a8154f0d6025a5ce0135ce94f62d1554829d194ccdd8339016ef7a6136b8870c8cf63629eecd4c074243bb03187a139e45beac603cb7766b1  halium-audio.pa
+9eee5c790d3e9f5e8c6f5f5248909b60a3e1510f6129b40bb20e16e244f2d761977446f8dad7b5128595e2c6c2037dd57beac4489337e404d4788e142457f9f1  halium-firefox.js
 "

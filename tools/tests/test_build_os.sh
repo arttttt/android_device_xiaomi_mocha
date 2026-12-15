@@ -807,14 +807,15 @@ check "aports: ...its link made by its APKBUILD" \
 
 # The Halium container as its package installs it: the config and the
 # pre-start hook from common/, in the tarball aports made and abuild
-# unpacks, and the OpenRC service and the GPU's udev rule from aports/.
+# unpacks, and the OpenRC service, the GPU's udev rule and Firefox's prefs
+# from aports/.
 DPW="$W/device/downstream/device-xiaomi-mocha-downstream"
 DSRC="$SCRATCH/dsrc"
 HAL="$SCRATCH/halium"
 LXC="$HAL/var/lib/lxc/android"
 mkdir -p "$DSRC"
 tar -xf "$DPW/halium-lxc.tar" -C "$DSRC"
-cp "$DPW/halium-lxc.initd" "$DPW/halium-gpu.rules" "$DSRC/"
+cp "$DPW/halium-lxc.initd" "$DPW/halium-gpu.rules" "$DPW/halium-firefox.js" "$DSRC/"
 halium_pkg() {
     srcdir="$DSRC" subpkgdir="$HAL" subpkgname=device-xiaomi-mocha-downstream-halium \
         apkbuild_run "$DPW" halium
@@ -838,6 +839,12 @@ gpu_nodes_uaccess() {
 }
 check "halium package: ...the four nodes NVIDIA's GLES opens, to the seat's session" \
     gpu_nodes_uaccess
+FF_PREFS="$HAL/usr/lib/firefox-esr/defaults/pref/mocha-halium.js"
+check "halium package: Firefox's prefs where it reads its defaults" [ -f "$FF_PREFS" ]
+check "halium package: ...WebRender past the blocklist" \
+    grep -qx 'pref("gfx.webrender.all", true);' "$FF_PREFS"
+check "halium package: ...on GLES, not desktop OpenGL" \
+    grep -qx 'pref("gfx.egl.prefer-gles.enabled", true);' "$FF_PREFS"
 KP="$W/device/downstream/linux-xiaomi-mocha-downstream"
 check "aports: starts at the pin" [ "$(git -C "$W" rev-parse HEAD~1)" = "$pin" ]
 check "aports: our patch as a commit" [ "$(git -C "$W" log -1 --format=%s)" = "main/foo: a change of ours" ]
