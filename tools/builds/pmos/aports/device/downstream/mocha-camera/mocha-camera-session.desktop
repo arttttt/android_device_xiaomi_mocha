@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Cameras
+Comment=Gives the session's PipeWire the tablet's cameras
+Exec=/usr/libexec/mocha-camera-session
+NoDisplay=true
+OnlyShowIn=Phosh;

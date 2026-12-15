@@ -1,0 +1,48 @@
+# The Mi Pad's cameras, for Linux, in the session's PipeWire. The camera
+# HAL in the Android container is their driver: it does the ISP's work in
+# software, the 3A and the sensors' modes, for Camera2. mocha-camera takes
+# them through Android's Camera2 NDK, as an app does, and gives each to
+# PipeWire as a camera's node, which the camera portal hands to apps.
+#
+# The program is tools/builds/common/mocha-camera, which build_os.sh pmos
+# aports packs as mocha-camera.tar and sums here. What is postmarketOS's
+# is here: Phosh's session starts it, with the PipeWire and WirePlumber
+# it gives the cameras to, which nothing else starts while PulseAudio is
+# the sound server.
+pkgname=mocha-camera
+pkgver=1
+pkgrel=0
+pkgdesc="Cameras of the Xiaomi Mi Pad for Linux"
+url="https://github.com/arttttt/android_device_xiaomi_mocha"
+license="MIT"
+arch="armv7"
+depends="pipewire wireplumber"
+makedepends="libhybris-dev meson pipewire-dev"
+source="
+	mocha-camera.tar
+	mocha-camera-session
+	mocha-camera-session.desktop
+	"
+builddir="$srcdir/mocha-camera"
+
+build() {
+	abuild-meson . output
+	meson compile -C output
+}
+
+check() {
+	meson test --no-rebuild --print-errorlogs -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+	install -Dm755 "$srcdir"/mocha-camera-session \
+		"$pkgdir"/usr/libexec/mocha-camera-session
+	install -Dm644 "$srcdir"/mocha-camera-session.desktop \
+		"$pkgdir"/etc/xdg/autostart/mocha-camera-session.desktop
+}
+
+sha512sums="
+4112fb398d642380a6f7abeb6d1c44b4db9b351984c8d184303b7c2ddb77a7e4273261a732f1aa612ef02e5030671034da7e4bb83467c109ca871a3b2e8b2f5c  mocha-camera-session
+2cc53c4f4b5054e839ff1b00b8dc223bf42488f6747575a858b39c36c0e5c6137372dbbe9f63204246ebf69c92bf0c804edabd649094e4b6a4c60992a31db5b4  mocha-camera-session.desktop
+"

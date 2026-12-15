@@ -160,6 +160,13 @@ never with abuild in `aports/`.
 - `device/downstream/mocha-fm` packages `../common/mocha-fm`, the FM
   radio app. Its crates come from crates.io as `prepare()` runs, by the
   versions `Cargo.lock` pins.
+- `device/downstream/mocha-camera` packages `../common/mocha-camera`,
+  the cameras as PipeWire nodes from the camera HAL, with what starts it
+  in Phosh's session: `mocha-camera-session`, from the autostart, runs
+  PipeWire, WirePlumber and the program, starts each again when it ends,
+  and ends them with the session. PipeWire serves video alone: PulseAudio
+  stays the sound server, and pulseaudio-wireplumber's fragment keeps
+  WirePlumber off the sound cards. The Halium subpackage depends on it.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's

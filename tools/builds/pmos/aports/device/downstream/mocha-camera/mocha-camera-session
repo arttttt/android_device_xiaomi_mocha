@@ -1,0 +1,38 @@
+#!/bin/sh
+# The cameras' part in Phosh's session: the session's PipeWire, its
+# WirePlumber, and mocha-camera, which gives PipeWire the tablet's cameras
+# from Android's camera HAL. PulseAudio is the sound server here, so
+# nothing else starts PipeWire, and it serves video alone.
+#
+# gnome-session starts this from its autostart. It restarts only programs
+# that register with it, and it does not tell the rest when the session
+# ends: this starts each of the three again, a little later, when it ends,
+# and ends them all once gnome-session, its parent, is gone.
+
+parent=$PPID
+pipewire=
+wireplumber=
+camera=
+
+alive() {
+	[ -n "$1" ] && kill -0 "$1" 2>/dev/null
+}
+
+stop() {
+	trap - TERM INT HUP
+	kill $camera $wireplumber $pipewire 2>/dev/null
+	wait
+	exit 0
+}
+trap stop TERM INT HUP
+
+while kill -0 "$parent" 2>/dev/null; do
+	alive "$pipewire" || { pipewire & pipewire=$!; }
+	alive "$wireplumber" || { wireplumber & wireplumber=$!; }
+	alive "$camera" || { mocha-camera & camera=$!; }
+	# Waited for in the background, so that a signal is taken at once;
+	# the wait also reaps whichever of the three ended.
+	sleep 2 &
+	wait $!
+done
+stop
