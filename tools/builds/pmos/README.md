@@ -173,7 +173,11 @@ never with abuild in `aports/`.
   the program, starts it again when it ends, and ends it with the
   session. Its udev rule gives the session's user the VIC's node: the
   container's gralloc has the VIC convert each picture the codec renders
-  into memory the program reads.
+  into memory the program reads. Firefox takes its media plugin before
+  its own decoders, outside of its sandbox for media plugins:
+  `/etc/profile.d/mocha-video-firefox.sh` sets the session's
+  `MOZ_GMP_PATH` and `MOZ_DISABLE_GMP_SANDBOX`, and Firefox's
+  `mocha-video.js` sets `media.gmp.decoder.preferred`.
 - The patch to `postmarketos-initramfs` adds `pmos.usb-network=` to the
   kernel cmdline. It takes `ncm` (the default, the one macOS drives) or
   `rndis` (for Linux hosts that expect it). The patch raises the package's

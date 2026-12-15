@@ -6,8 +6,9 @@
 #
 # The program is tools/builds/common/mocha-video, which build_os.sh pmos
 # aports packs as mocha-video.tar and sums here. What is postmarketOS's
-# is here: Phosh's session starts it, and the session's user gets the
-# VIC's node, which the container's gralloc converts its pictures with.
+# is here: Phosh's session starts it, the session's user gets the VIC's
+# node, which the container's gralloc converts its pictures with, and
+# Firefox takes its media plugin before its own decoders.
 pkgname=mocha-video
 pkgver=1
 pkgrel=0
@@ -21,6 +22,8 @@ source="
 	mocha-video-session
 	mocha-video-session.desktop
 	mocha-video.rules
+	mocha-video-firefox.sh
+	mocha-video-firefox.js
 	"
 builddir="$srcdir/mocha-video"
 
@@ -42,10 +45,17 @@ package() {
 	# Before 73-seat-late.rules, which hands out uaccess.
 	install -Dm644 "$srcdir"/mocha-video.rules \
 		"$pkgdir"/usr/lib/udev/rules.d/71-mocha-video.rules
+	# Read as the session starts; every program in it inherits it.
+	install -Dm644 "$srcdir"/mocha-video-firefox.sh \
+		"$pkgdir"/etc/profile.d/mocha-video-firefox.sh
+	install -Dm644 "$srcdir"/mocha-video-firefox.js \
+		"$pkgdir"/usr/lib/firefox-esr/defaults/pref/mocha-video.js
 }
 
 sha512sums="
 805533376d29d4ec33393b72e89234272f033c7dadade7f221ee2244e282fd7d7680e7a04e8e6b5eb56e15bf0f934d500bdab8c0857cade741fab569838e15f5  mocha-video-session
 38167d2a06b97a5b85e0b4fae433166bca6485d7f5ed99c5d60822aecb047ab000da59c1233279d8352b250ef390becda67905548fec78a728346de62e4563d8  mocha-video-session.desktop
 5857bf628fefd497424415f7bba89152b143a50f9b5be144f7b56e57990d38e34c185e7099214c9ab11e0c6cb1e177604b271e191ba3b1c54c005bba9f897c98  mocha-video.rules
+5fbee61d57618f6511ad540db5876bcdbce2453c39de5d901b7d7c98ec575ad2b5b795c7864ece9c74933219e71522b25a452f01d75bcaf479d060530066cf30  mocha-video-firefox.sh
+8963d16fb682883d3414e345fe0d3fb67d26442bcb82863fa55cd7e0e6d853ad3cf704feba340842d84d0e804a9f83ecf5c2584ab27dc9f94685d55e7fc0bb9e  mocha-video-firefox.js
 "
