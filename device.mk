@@ -324,6 +324,13 @@ PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := true
 # (shieldtablet aadb8faa17).
 PRODUCT_PACKAGES += $(PRODUCT_PACKAGES_SHIPPING_API_LEVEL_29)
 
+# The OMX service, which hosts NVIDIA's video decoders and encoders through
+# libstagefrighthw: base_vendor.mk installs it for every device, and this
+# product does not inherit base_vendor.mk. The manifest declares it, so
+# without it a client asking for the codecs waits for it for ever, and
+# there is no hardware video at all.
+PRODUCT_PACKAGES += android.hardware.media.omx@1.0-service
+
 # The age of the stack this board runs, not the date the tablet went on sale.
 #
 # AOSP defines this as the API level the device shipped with, and by that
