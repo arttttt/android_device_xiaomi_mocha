@@ -1,43 +1,54 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: arttttt <artem-bambalov@yandex.ru>
 Date: Tue, 15 Dec 2026 01:51:43 +0200
-Subject: [PATCH] render/android: a client's buffer in shared memory sampled
- where it lies
+Subject: [PATCH] render/gles2: a client's buffer in shared memory copied by
+ the GPU
 
 A client that draws with the processor shares its frames in memory
-(wl_shm), and the GLES2 renderer copied each one it was handed into a
-texture: on the tablet, a fullscreen window of a GTK 3 client redrawn
-every frame takes phoc some 21 ms of processor time a frame, and runs
-at 21 frames a second.
+(wl_shm), and the GLES2 renderer copies what changed of each into a
+texture with the processor too: glTexSubImage2D from the client's pages,
+some 15 ms of phoc's time a frame on the tablet for a window of
+1536x2000.
 
-With libhybris' libnvmapshm, a buffer in shared memory whose format is
-32 bits a pixel, and whose start and row length come in 256 bytes, is
-made a buffer of NVIDIA's allocator where it lies, the first time the
-renderer makes a texture of it: nvmap pins the pages phoc has mapped of
-it, for as long as the buffer lives. Its texture is an EGL image of it,
-as a DMA-BUF's is: each commit writes what the client drew back from the
-processor's caches, and makes a texture of the buffer committed, one
-that holds it, so the client gets it back once nothing shows it - as a
-DMA-BUF client does.
+With libhybris' libnvmapshm, a buffer in shared memory of 32 bits a
+pixel, with its start in 256 bytes and its row length in 32, is made a
+buffer of NVIDIA's allocator where it lies, the first time it is
+committed; nvmap pins the pages phoc has mapped of it for as long as the
+buffer lives. At each commit the rows the damage covers are written back
+from the processor's caches, and the GPU copies the damage from the
+buffer's EGL image, bound to a texture, into the texture
+(GL_EXT_copy_image). A blit from a renderbuffer of the image gives
+garbage on the tablet, where the image sampled as a texture gives the
+picture.
 
-A buffer the import refuses, or whose write-back or EGL image fails, is
-copied as before, and so is every one with PHOC_DISABLE_SHM_FROM_VA=1.
+The texture stays the renderer's own, updated in place, and the copy is
+waited for, so that the client gets its buffer back when the commit
+ends, as from the processor's copy: a client that draws each frame into
+the buffer it got back, as GTK 3 does, keeps doing so. Holding the
+buffer until the next commit, as for a DMA-BUF, had GTK 3 take a new
+buffer of 12 MB for each frame, and so did holding it until a fence of
+the copy signalled: the frame callback that has GTK 3 draw again reached
+it before the buffer did.
+
+A buffer the import refuses, or the GPU can't copy, is copied by the
+processor as before, and so is every one with PHOC_DISABLE_SHM_FROM_VA=1.
 Without libnvmapshm nothing changes.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- include/render/android.h   |  45 +++++++
+ include/render/android.h   |  47 +++++++
+ include/render/gles2.h     |   1 +
  meson.build                |   1 +
  render/android/egl.c       |  12 +-
- render/android/meson.build |   9 ++
- render/android/shm.c       | 259 +++++++++++++++++++++++++++++++++++++
- render/gles2/renderer.c    |   8 ++
- render/gles2/texture.c     |  22 +++-
- 7 files changed, 352 insertions(+), 4 deletions(-)
+ render/android/meson.build |  10 ++
+ render/android/shm.c       | 266 +++++++++++++++++++++++++++++++++++++
+ render/gles2/renderer.c    |  12 ++
+ render/gles2/texture.c     | 132 +++++++++++++++++-
+ 8 files changed, 477 insertions(+), 4 deletions(-)
  create mode 100644 render/android/shm.c
 
 diff --git a/subprojects/wlroots-0.20.x/include/render/android.h b/subprojects/wlroots-0.20.x/include/render/android.h
-index e547608..5921922 100644
+index e547608..97e1564 100644
 --- a/subprojects/wlroots-0.20.x/include/render/android.h
 +++ b/subprojects/wlroots-0.20.x/include/render/android.h
 @@ -78,6 +78,12 @@ struct wlr_egl *android_egl_create(void);
@@ -53,22 +64,21 @@ index e547608..5921922 100644
  /**
   * A buffer a client on libhybris' EGL drew into, which came through
   * android_wlegl (see wlr_android_wlegl_init()): libhybris owns the Android
-@@ -117,6 +123,45 @@ uint32_t android_wlegl_buffer_get_format(struct android_wlegl_buffer *buffer);
+@@ -117,6 +123,47 @@ uint32_t android_wlegl_buffer_get_format(struct android_wlegl_buffer *buffer);
  EGLImageKHR android_wlegl_buffer_create_image(struct wlr_egl *egl,
  	struct android_wlegl_buffer *buffer, bool *external_only);
  
 +/**
 + * A client's buffer in shared memory (wl_shm), made a buffer of NVIDIA's
-+ * allocator where it lies (see render/android/shm.c), or NULL: shared
-+ * memory is copied as before, the buffer is of another kind, or the import
-+ * was refused.
++ * allocator where it lies, for the GPU to copy from (see
++ * render/android/shm.c).
 + */
 +struct android_shm;
 +
 +/**
 + * The import of a client's buffer in shared memory, made the first time it
-+ * is asked for and kept for as long as the buffer lives; NULL if it can't be
-+ * shown from where it lies, which is not asked again.
++ * is asked for and kept for as long as the buffer lives; NULL if the GPU
++ * can't copy it from where it lies, which is not asked again.
 + */
 +struct android_shm *android_shm_import(struct wlr_buffer *buffer);
 +
@@ -78,16 +88,19 @@ index e547608..5921922 100644
 +struct android_shm *android_shm_get(struct wlr_buffer *buffer);
 +
 +/**
-+ * Copy the buffer from now on: what was made of it can't be shown.
++ * Have the processor copy the buffer from now on: the GPU can't copy what
++ * was made of it.
 + */
 +void android_shm_refuse(struct android_shm *shm);
 +
 +/**
-+ * Write what the processor's caches hold of the buffer back to memory, for
-+ * the GPU and the composer to read what the client committed. False, and
-+ * the buffer refused, if that fails.
++ * Write what the processor's caches hold of `rows` rows of the buffer, from
++ * row `row` on, back to memory, for the GPU to read what the client
++ * committed: the rows its damage covers are enough. False, and the buffer
++ * refused, if that fails.
 + */
-+bool android_shm_write_back(struct android_shm *shm);
++bool android_shm_write_back(struct android_shm *shm, uint32_t row,
++	uint32_t rows);
 +
 +struct ANativeWindowBuffer *android_shm_get_native(struct android_shm *shm);
 +
@@ -99,6 +112,18 @@ index e547608..5921922 100644
  /**
   * A GLES2 renderer on Android's EGL, drawing into Android buffers.
   */
+diff --git a/subprojects/wlroots-0.20.x/include/render/gles2.h b/subprojects/wlroots-0.20.x/include/render/gles2.h
+index e3c17a1..d627724 100644
+--- a/subprojects/wlroots-0.20.x/include/render/gles2.h
++++ b/subprojects/wlroots-0.20.x/include/render/gles2.h
+@@ -70,6 +70,7 @@ struct wlr_gles2_renderer {
+ 		PFNGLGETQUERYOBJECTIVEXTPROC glGetQueryObjectivEXT;
+ 		PFNGLGETQUERYOBJECTUI64VEXTPROC glGetQueryObjectui64vEXT;
+ 		PFNGLGETINTEGER64VEXTPROC glGetInteger64vEXT;
++		PFNGLCOPYIMAGESUBDATAEXTPROC glCopyImageSubDataEXT;
+ 	} procs;
+ 
+ 	struct {
 diff --git a/subprojects/wlroots-0.20.x/meson.build b/subprojects/wlroots-0.20.x/meson.build
 index 4571859..702952f 100644
 --- a/subprojects/wlroots-0.20.x/meson.build
@@ -145,16 +170,17 @@ index 86be718..0629f43 100644
 +		android_buffer_get_native(buffer));
 +}
 diff --git a/subprojects/wlroots-0.20.x/render/android/meson.build b/subprojects/wlroots-0.20.x/render/android/meson.build
-index 2d90d7c..0b5e8d4 100644
+index 2d90d7c..abd919a 100644
 --- a/subprojects/wlroots-0.20.x/render/android/meson.build
 +++ b/subprojects/wlroots-0.20.x/render/android/meson.build
-@@ -27,4 +27,13 @@ wlr_files += files(
+@@ -27,4 +27,14 @@ wlr_files += files(
  	'wlegl.c',
  )
  internal_features += { 'android': true }
 +
-+# A client's buffer in shared memory shown where it lies, through libhybris'
-+# libnvmapshm (render/android/shm.c); copied as before without it.
++# A client's buffer in shared memory copied by the GPU from where it lies,
++# through libhybris' libnvmapshm (render/android/shm.c); by the processor
++# without it.
 +nvmapshm = dependency('libnvmapshm', required: false)
 +if nvmapshm.found()
 +	wlr_deps += nvmapshm
@@ -164,10 +190,10 @@ index 2d90d7c..0b5e8d4 100644
  features += { 'android-wlegl': true }
 diff --git a/subprojects/wlroots-0.20.x/render/android/shm.c b/subprojects/wlroots-0.20.x/render/android/shm.c
 new file mode 100644
-index 0000000..91372b1
+index 0000000..78594b1
 --- /dev/null
 +++ b/subprojects/wlroots-0.20.x/render/android/shm.c
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,266 @@
 +#include <drm_fourcc.h>
 +#include <pthread.h>
 +#include <stdbool.h>
@@ -184,30 +210,36 @@ index 0000000..91372b1
 +#include "render/android.h"
 +
 +/*
-+ * A client's buffer in shared memory, shown where it lies.
++ * A client's buffer in shared memory, copied by the GPU.
 + *
 + * A client that draws with the processor hands over its pixels in a file it
-+ * shares with the compositor (wl_shm), and wlroots would copy each frame
-+ * into a texture. Here the pages the compositor has mapped of the file are
-+ * pinned and made a buffer of NVIDIA's allocator instead (libnvmapshm, of
-+ * libhybris): the GPU samples it through an EGL image and the composer
-+ * shows it, both from the client's own memory. Each buffer is imported once,
-+ * when wlroots first makes a texture of it, and its pages stay pinned until
-+ * the client destroys it; what the processor wrote is written back from its
-+ * caches each time the client commits it.
++ * shares with the compositor (wl_shm), and wlroots copies what changed of
++ * each frame into a texture with the processor. Here the pages the
++ * compositor has mapped of the file are pinned and made a buffer of
++ * NVIDIA's allocator instead (libnvmapshm, of libhybris), and the GPU
++ * copies from it, through an EGL image (render/gles2/texture.c). Each
++ * buffer is imported once, the first time it is committed, and its pages
++ * stay pinned until the client destroys it; what the processor wrote is
++ * written back from its caches each time the client commits it.
 + *
-+ * Such a texture can't be updated from another buffer, as a texture of a
-+ * DMA-BUF can't: each commit makes a texture of the buffer committed, and
-+ * that texture holds the buffer, so the client gets it back only once
-+ * nothing shows it any more -- as with a DMA-BUF.
++ * The texture stays the renderer's own, and the client gets its buffer back
++ * when the commit ends, the copy done, as from a copy by the processor:
++ * clients that draw each frame into the buffer they got back, as GTK 3
++ * does, keep doing so; one the compositor held would have them take a new
++ * one.
 + *
 + * PHOC_DISABLE_SHM_FROM_VA=1 turns it off: every buffer in shared memory is
-+ * copied, as before.
++ * copied by the processor, as before.
 + */
 +
-+// The bytes a picture's start and its row length come in, the coarsest
-+// any reader asks for: the image engine's.
-+#define GRAIN 256
++// The bytes a picture's start comes in: 256, what the image engine, the
++// coarsest reader of Android's buffers, asks for. What less the GPU would
++// take is untried.
++#define START_GRAIN 256
++// The bytes its row length comes in: 32. A window GTK 3 draws over the
++// whole display, at a scale of 2 for the tablet's 1.87, has rows of 6560
++// bytes, and the GPU copies it right.
++#define ROW_GRAIN 32
 +
 +/*
 + * The import has two owners, as an Android buffer wlroots allocates has:
@@ -323,7 +355,7 @@ index 0000000..91372b1
 +		return false;
 +	}
 +	int hal_format = hal_format_from_drm(attribs.format);
-+	if (hal_format < 0 || attribs.stride % GRAIN != 0) {
++	if (hal_format < 0 || attribs.stride % ROW_GRAIN != 0) {
 +		return false;
 +	}
 +
@@ -335,7 +367,7 @@ index 0000000..91372b1
 +		return false;
 +	}
 +	wlr_buffer_end_data_ptr_access(buffer);
-+	if ((uintptr_t)data % GRAIN != 0) {
++	if ((uintptr_t)data % START_GRAIN != 0) {
 +		return false;
 +	}
 +
@@ -408,8 +440,9 @@ index 0000000..91372b1
 +	shm->refused = true;
 +}
 +
-+bool android_shm_write_back(struct android_shm *shm) {
-+	int ret = hybris_nvmapshm_write_back(shm->import);
++bool android_shm_write_back(struct android_shm *shm, uint32_t row,
++		uint32_t rows) {
++	int ret = hybris_nvmapshm_write_back(shm->import, row, rows);
 +	if (ret != 0) {
 +		wlr_log(WLR_ERROR, "Failed to write a buffer in shared memory back "
 +			"from the caches: %d; it is copied from now on", ret);
@@ -428,7 +461,7 @@ index 0000000..91372b1
 +}
 +
 diff --git a/subprojects/wlroots-0.20.x/render/gles2/renderer.c b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
-index 9ecc708..1f48010 100644
+index 9ecc708..8258c00 100644
 --- a/subprojects/wlroots-0.20.x/render/gles2/renderer.c
 +++ b/subprojects/wlroots-0.20.x/render/gles2/renderer.c
 @@ -145,6 +145,9 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
@@ -453,11 +486,139 @@ index 9ecc708..1f48010 100644
  #endif
  	} else {
  		goto error_buffer;
+@@ -646,6 +654,10 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 			"glEGLImageTargetRenderbufferStorageOES");
+ 	}
+ 
++	if (check_gl_ext(exts_str, "GL_EXT_copy_image")) {
++		load_gl_proc(&renderer->procs.glCopyImageSubDataEXT, "glCopyImageSubDataEXT");
++	}
++
+ 	if (check_gl_ext(exts_str, "GL_KHR_robustness")) {
+ 		GLint notif_strategy = 0;
+ 		glGetIntegerv(GL_RESET_NOTIFICATION_STRATEGY_KHR, &notif_strategy);
 diff --git a/subprojects/wlroots-0.20.x/render/gles2/texture.c b/subprojects/wlroots-0.20.x/render/gles2/texture.c
-index ffe08ed..730e0f4 100644
+index ffe08ed..0f19116 100644
 --- a/subprojects/wlroots-0.20.x/render/gles2/texture.c
 +++ b/subprojects/wlroots-0.20.x/render/gles2/texture.c
-@@ -464,7 +464,27 @@ struct wlr_texture *gles2_texture_from_buffer(struct wlr_renderer *wlr_renderer,
+@@ -29,6 +29,100 @@ struct wlr_gles2_texture *gles2_get_texture(
+ 	return texture;
+ }
+ 
++#if HAVE_ANDROID_SHM
++// Whether the GPU can copy a client's buffer in shared memory at all; where
++// it can't, no buffer is imported for it.
++static bool gles2_copies_from_shm(struct wlr_gles2_renderer *renderer) {
++	return renderer->procs.glCopyImageSubDataEXT != NULL &&
++		renderer->procs.glEGLImageTargetTexture2DOES != NULL;
++}
++
++// What the damage covers of a client's buffer in shared memory, copied into
++// the texture by the GPU from where the buffer lies: the rows it covers
++// written back from the processor's caches, then copied from the buffer's
++// EGL image bound to a texture. Not blitted from a renderbuffer of the
++// image: on the tablet that gives garbage, where the image sampled as a
++// texture gives the picture. The copy is done before this returns, for the
++// client to have its buffer back when the commit ends, as from a copy by
++// the processor. False, for the processor to copy it: this once for a
++// texture of another format, from then on where the GPU fails.
++static bool gles2_texture_copy_from_shm(struct wlr_gles2_texture *texture,
++		struct wlr_buffer *buffer, struct android_shm *shm,
++		const pixman_region32_t *damage) {
++	struct wlr_gles2_renderer *renderer = texture->renderer;
++	if (android_shm_get_format(shm) != texture->drm_format) {
++		return false;
++	}
++
++	const pixman_box32_t *extents = pixman_region32_extents(damage);
++	if (extents->y2 <= extents->y1 || extents->x2 <= extents->x1) {
++		return true;
++	}
++	if (!android_shm_write_back(shm, extents->y1, extents->y2 - extents->y1)) {
++		return false;
++	}
++
++	struct wlr_egl_context prev_ctx;
++	wlr_egl_make_current(renderer->egl, &prev_ctx);
++	push_gles2_debug(renderer);
++
++	// What went wrong before is no failure of the copy
++	while (glGetError() != GL_NO_ERROR) {
++	}
++
++	bool copied = false;
++	struct wlr_gles2_buffer *source = gles2_buffer_get_or_create(renderer, buffer);
++	if (source != NULL && !source->external_only) {
++		// Bound anew each time, as wlroots does for an image not external,
++		// for what the client drew to be what the GPU reads. A copy reads
++		// only a complete texture: one level, sampled without mipmaps.
++		if (!source->tex) {
++			glGenTextures(1, &source->tex);
++		}
++		glBindTexture(GL_TEXTURE_2D, source->tex);
++		renderer->procs.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, source->image);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++		glBindTexture(GL_TEXTURE_2D, texture->tex);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++		glBindTexture(GL_TEXTURE_2D, 0);
++
++		int rects_len = 0;
++		const pixman_box32_t *rects = pixman_region32_rectangles(damage, &rects_len);
++		for (int i = 0; i < rects_len; i++) {
++			const pixman_box32_t *r = &rects[i];
++			renderer->procs.glCopyImageSubDataEXT(
++				source->tex, GL_TEXTURE_2D, 0, r->x1, r->y1, 0,
++				texture->tex, GL_TEXTURE_2D, 0, r->x1, r->y1, 0,
++				r->x2 - r->x1, r->y2 - r->y1, 1);
++		}
++
++		// Waited for: the client may draw into its buffer as soon as it has it
++		// back, and GTK 3 asks for it back with the frame callback that
++		// follows. Released on a fence of the copy instead, the buffer came
++		// back after that callback, and GTK 3 took a new one each frame.
++		glFinish();
++		GLenum error = glGetError();
++		copied = error == GL_NO_ERROR;
++		if (!copied) {
++			wlr_log(WLR_ERROR, "GL error 0x%04x copying a buffer in shared "
++				"memory", error);
++		}
++	}
++
++	pop_gles2_debug(renderer);
++	wlr_egl_restore_context(&prev_ctx);
++
++	if (!copied) {
++		wlr_log(WLR_ERROR, "The GPU can't copy a buffer in shared memory: "
++			"the processor copies it from now on");
++		android_shm_refuse(shm);
++	}
++	return copied;
++}
++#endif
++
+ static bool gles2_texture_update_from_buffer(struct wlr_texture *wlr_texture,
+ 		struct wlr_buffer *buffer, const pixman_region32_t *damage) {
+ 	struct wlr_gles2_texture *texture = gles2_get_texture(wlr_texture);
+@@ -37,6 +131,15 @@ static bool gles2_texture_update_from_buffer(struct wlr_texture *wlr_texture,
+ 		return false;
+ 	}
+ 
++#if HAVE_ANDROID_SHM
++	struct android_shm *shm = gles2_copies_from_shm(texture->renderer) ?
++		android_shm_import(buffer) : NULL;
++	if (shm != NULL &&
++			gles2_texture_copy_from_shm(texture, buffer, shm, damage)) {
++		return true;
++	}
++#endif
++
+ 	void *data;
+ 	uint32_t format;
+ 	size_t stride;
+@@ -464,7 +567,34 @@ struct wlr_texture *gles2_texture_from_buffer(struct wlr_renderer *wlr_renderer,
  			buffer->width, buffer->height,
  			android_wlegl_buffer_get_format(wlegl));
  #endif
@@ -465,20 +626,27 @@ index ffe08ed..730e0f4 100644
 +	}
 +
 +#if HAVE_ANDROID_SHM
-+	// A client's buffer in shared memory, sampled where it lies, with what
-+	// the client committed written back from the caches first; copied, as
-+	// any other, if it can't be.
-+	struct android_shm *shm = android_shm_import(buffer);
-+	if (shm != NULL && android_shm_write_back(shm)) {
-+		struct wlr_texture *tex = gles2_texture_from_image_buffer(renderer,
-+			buffer, buffer->width, buffer->height,
-+			android_shm_get_format(shm));
++	// A client's buffer in shared memory, copied whole into a texture of the
++	// renderer's own by the GPU rather than by the processor
++	struct android_shm *shm = gles2_copies_from_shm(renderer) ?
++		android_shm_import(buffer) : NULL;
++	struct wlr_shm_attributes shm_attribs;
++	if (shm != NULL && wlr_buffer_get_shm(buffer, &shm_attribs)) {
++		struct wlr_texture *tex = gles2_texture_from_pixels(wlr_renderer,
++			shm_attribs.format, shm_attribs.stride, buffer->width,
++			buffer->height, NULL);
 +		if (tex != NULL) {
-+			return tex;
++			pixman_region32_t whole;
++			pixman_region32_init_rect(&whole, 0, 0,
++				buffer->width, buffer->height);
++			bool copied = gles2_texture_copy_from_shm(gles2_get_texture(tex),
++				buffer, shm, &whole);
++			pixman_region32_fini(&whole);
++			if (copied) {
++				return tex;
++			}
++			wlr_texture_destroy(tex);
 +		}
-+		wlr_log(WLR_ERROR, "No texture of a buffer in shared memory where "
-+			"it lies: it is copied from now on");
-+		android_shm_refuse(shm);
 +	}
 +#endif
 +
