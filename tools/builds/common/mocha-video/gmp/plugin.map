@@ -1,0 +1,10 @@
+/* What Firefox looks for in a media plugin, and nothing else: the C++
+ * runtime's pieces the plugin has of its own stay its own. */
+{
+	global:
+		GMPInit;
+		GMPGetAPI;
+		GMPShutdown;
+	local:
+		*;
+};

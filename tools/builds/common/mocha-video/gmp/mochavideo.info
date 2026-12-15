@@ -1,0 +1,4 @@
+Name: mochavideo
+Description: NVIDIA's video decoders of the Xiaomi Mi Pad, by mocha-video
+Version: 1
+APIs: decode-video[h264:vp8]

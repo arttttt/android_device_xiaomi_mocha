@@ -1,4 +1,4 @@
-project('mocha-video', 'c',
+project('mocha-video', 'c', 'cpp',
   version: '1',
   license: 'MIT',
   meson_version: '>= 0.60.0',
@@ -33,7 +33,27 @@ executable('mocha-video',
 )
 
 # The protocol's client side, for what takes the decoders.
-client = static_library('mocha-video-client', 'client.c', pic: true)
+client = static_library('mocha-video-client', 'client.c', pic: true,
+  gnu_symbol_visibility: 'hidden')
+
+# Firefox's: a media plugin, in a directory of its own as Firefox has
+# them, which MOZ_GMP_PATH names. It loads no library but libc: it is C++
+# without the C++ runtime, linked as C.
+gmp_dir = get_option('libdir') / 'mocha-video' / 'gmp-mochavideo' / '1'
+shared_module('mochavideo',
+  'gmp/plugin.cpp',
+  link_with: client,
+  link_language: 'c',
+  cpp_args: ['-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics'],
+  link_args: ['-Wl,--no-undefined',
+    '-Wl,--version-script=' + meson.current_source_dir() / 'gmp' / 'plugin.map'],
+  link_depends: 'gmp/plugin.map',
+  gnu_symbol_visibility: 'hidden',
+  name_prefix: 'lib',
+  install: true,
+  install_dir: gmp_dir,
+)
+install_data('gmp/mochavideo.info', install_dir: gmp_dir)
 
 # The picture's copy, cropped, from NV12, NV21 and I420, every sample
 # where it belongs, none past the slot and none from past a plane; the
