@@ -4,9 +4,10 @@
  * video as a camera is, which the camera portal hands to apps and Firefox
  * and GNOME's apps list. A node offers its camera's modes as I420, each a
  * fixed format (Firefox takes no choices), and drives its graph with the
- * HAL's frames as they come. It is streaming while an app takes it, and
- * WirePlumber pauses it once none does: the camera's worker opens the
- * HAL's camera and closes it by that. PipeWire may go and come back: the
+ * HAL's frames as they come, each saying how it is to be turned upright,
+ * which the app does as it shows it. It is streaming while an app takes
+ * it, and WirePlumber pauses it once none does: the camera's worker opens
+ * the HAL's camera and closes it by that. PipeWire may go and come back: the
  * nodes go with it, and are made again once it is back.
  */
 #include <errno.h>
@@ -54,7 +55,7 @@ static void set_buffers(struct camera *c, const struct mode *mode)
 {
 	uint8_t buffer[512];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-	const struct spa_pod *params[2];
+	const struct spa_pod *params[3];
 
 	params[0] = spa_pod_builder_add_object(&b,
 		SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
@@ -71,7 +72,12 @@ static void set_buffers(struct camera *c, const struct mode *mode)
 		SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Header),
 		SPA_PARAM_META_size,
 			SPA_POD_Int((int)sizeof(struct spa_meta_header)));
-	pw_stream_update_params(c->stream, params, 2);
+	params[2] = spa_pod_builder_add_object(&b,
+		SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+		SPA_PARAM_META_type, SPA_POD_Id(SPA_META_VideoTransform),
+		SPA_PARAM_META_size,
+			SPA_POD_Int((int)sizeof(struct spa_meta_videotransform)));
+	pw_stream_update_params(c->stream, params, 3);
 }
 
 static void on_param_changed(void *data, uint32_t id,
@@ -251,6 +257,7 @@ enum delivery node_deliver(struct camera *c, unsigned generation,
 	struct pw_buffer *b;
 	struct spa_data *d;
 	struct spa_meta_header *h;
+	struct spa_meta_videotransform *t;
 
 	pw_thread_loop_lock(c->app->loop);
 	if (!c->stream || !c->streaming || !c->format ||
@@ -282,6 +289,10 @@ enum delivery node_deliver(struct camera *c, unsigned generation,
 		h->dts_offset = 0;
 		h->seq = c->sequence++;
 	}
+	t = spa_buffer_find_meta_data(b->buffer, SPA_META_VideoTransform,
+		sizeof(*t));
+	if (t)
+		t->transform = c->transform;
 	pw_stream_queue_buffer(c->stream, b);
 	if (pw_stream_is_driving(c->stream))
 		pw_stream_trigger_process(c->stream);

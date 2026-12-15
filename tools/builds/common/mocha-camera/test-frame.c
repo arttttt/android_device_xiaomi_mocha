@@ -120,5 +120,16 @@ int main(void)
 			mono - SEC / 30);
 		expect("no suspend", frame_pts(mono - 5, mono, mono), mono - 5);
 	}
+
+	/* Android's sensor orientation, clockwise, as the clockwise turn
+	 * Firefox and GStreamer make of SPA's transform: the back camera's
+	 * 90, the front one's 270, unmirrored. */
+	expect("upright as it is", frame_transform(0),
+		SPA_META_TRANSFORMATION_None);
+	expect("back", frame_transform(90), SPA_META_TRANSFORMATION_90);
+	expect("upside down", frame_transform(180), SPA_META_TRANSFORMATION_180);
+	expect("front", frame_transform(270), SPA_META_TRANSFORMATION_270);
+	expect("no such angle", frame_transform(45),
+		SPA_META_TRANSFORMATION_None);
 	return failed;
 }

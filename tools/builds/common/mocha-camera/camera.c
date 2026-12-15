@@ -60,8 +60,9 @@ bool camera_probe(struct app *app, const char *id, struct camera *c)
 {
 	const struct ndk *ndk = &app->ndk;
 	ACameraMetadata *chars = NULL;
-	ACameraMetadata_const_entry configs, durations, ranges, facing, af;
+	ACameraMetadata_const_entry configs, durations, ranges, facing, af, orientation;
 	const char *what;
+	int degrees;
 
 	memset(c, 0, sizeof(*c));
 	c->app = app;
@@ -76,6 +77,8 @@ bool camera_probe(struct app *app, const char *id, struct camera *c)
 	ranges = entry(ndk, chars, ACAMERA_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
 	facing = entry(ndk, chars, ACAMERA_LENS_FACING);
 	af = entry(ndk, chars, ACAMERA_CONTROL_AF_AVAILABLE_MODES);
+	orientation = entry(ndk, chars, ACAMERA_SENSOR_ORIENTATION);
+	degrees = orientation.count ? orientation.data.i32[0] : 0;
 
 	c->n_modes = modes_from_characteristics(
 		configs.data.i32, configs.count / 4,
@@ -85,6 +88,7 @@ bool camera_probe(struct app *app, const char *id, struct camera *c)
 		c->af_mode = ACAMERA_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
 	else if (has_u8(&af, ACAMERA_CONTROL_AF_MODE_CONTINUOUS_PICTURE))
 		c->af_mode = ACAMERA_CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+	c->transform = frame_transform(degrees);
 
 	if (facing.count && facing.data.u8[0] == ACAMERA_LENS_FACING_BACK) {
 		c->location = "back";
@@ -111,6 +115,8 @@ bool camera_probe(struct app *app, const char *id, struct camera *c)
 		fprintf(stderr, "mocha-camera: camera %s: no YUV output\n", id);
 		return false;
 	}
+	fprintf(stderr, "mocha-camera: %s: upright turned %d degrees clockwise\n",
+		c->name, degrees);
 	for (size_t i = 0; i < c->n_modes; i++)
 		fprintf(stderr, "mocha-camera: %s: %dx%d at %d fps (AE from %d)\n",
 			c->name, c->modes[i].width, c->modes[i].height,

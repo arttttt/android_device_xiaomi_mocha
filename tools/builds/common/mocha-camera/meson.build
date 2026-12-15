@@ -31,6 +31,8 @@ install_data('mocha-camera.conf',
 
 # The modes offered from a camera's characteristics, mocha's two among
 # them; frames packed from padded and interleaved planes, what does not
-# hold one, and a frame's time onto PipeWire's clock.
+# hold one, a frame's time onto PipeWire's clock and the turn that sets it
+# upright.
 test('modes', executable('test-modes', 'test-modes.c', 'modes.c'))
-test('frame', executable('test-frame', 'test-frame.c', 'frame.c'))
+test('frame', executable('test-frame', 'test-frame.c', 'frame.c',
+  dependencies: dependency('libspa-0.2')))

@@ -31,6 +31,8 @@ struct camera {
 	/* The AF mode asked for, a continuous one where the lens moves; 0
 	 * leaves the template's. */
 	uint8_t af_mode;
+	/* How apps are to turn its frames upright, SPA_META_TRANSFORMATION_*. */
+	uint32_t transform;
 
 	/* The node: the thread loop's, and anyone's under its lock. */
 	struct pw_stream *stream;

@@ -6,7 +6,9 @@
  * for Camera2, so mocha-camera takes them through the Camera2 NDK, as an
  * Android app does, and gives each to PipeWire as a camera's node, which
  * apps take through the camera portal or PipeWire itself. The frames go
- * as the HAL gives them, turned by nothing. A camera is open only while an
+ * as the HAL gives them, each saying how to turn it upright, as Android's
+ * camera service tells its compositor: the app turns it as it shows it,
+ * and nothing moves its pixels before. A camera is open only while an
  * app takes it.
  *
  *   mocha-camera [-v]

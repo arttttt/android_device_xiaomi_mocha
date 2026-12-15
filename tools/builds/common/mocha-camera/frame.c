@@ -76,3 +76,17 @@ int64_t frame_pts(int64_t timestamp, int64_t now_monotonic,
 		return timestamp - (now_boottime - now_monotonic);
 	return timestamp;
 }
+
+uint32_t frame_transform(int orientation)
+{
+	switch (orientation) {
+	case 90:
+		return SPA_META_TRANSFORMATION_90;
+	case 180:
+		return SPA_META_TRANSFORMATION_180;
+	case 270:
+		return SPA_META_TRANSFORMATION_270;
+	default:
+		return SPA_META_TRANSFORMATION_None;
+	}
+}
