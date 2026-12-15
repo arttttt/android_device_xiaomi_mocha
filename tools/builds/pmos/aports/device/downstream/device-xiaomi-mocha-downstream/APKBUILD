@@ -4,7 +4,7 @@
 pkgname=device-xiaomi-mocha-downstream
 pkgdesc="Xiaomi Mi Pad (SmokeR24.1 kernel)"
 pkgver=1
-pkgrel=29
+pkgrel=30
 url="https://github.com/arttttt/android_device_xiaomi_mocha"
 license="MIT"
 arch="armv7"
@@ -113,11 +113,14 @@ debug() {
 # (halium-firefox.js) let it past its blocklist, onto GLES.
 # The FM radio plays the same way, its tuner patched to the speaker or
 # headphones by module-droid-fm: mocha-fm, the app, comes with it.
+# The cameras are the container's camera HAL's, taken through Android's
+# Camera2 NDK into the session's PipeWire: mocha-camera.
 halium() {
 	pkgdesc="$pkgdesc: the Halium Android container"
 	depends="
 		bluebinder
 		lxc>=9999.6.0.5
+		mocha-camera
 		mocha-fm
 		openrc
 		postmarketos-base-ui-audio-backend-pulseaudio
