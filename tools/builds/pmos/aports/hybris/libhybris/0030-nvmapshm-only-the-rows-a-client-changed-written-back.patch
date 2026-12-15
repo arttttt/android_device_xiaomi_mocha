@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 03:09:37 +0200
+Subject: [PATCH] nvmapshm: only the rows a client changed written back
+
+A compositor writes a client's picture back from the processor's caches
+each time the client commits it, before the GPU reads it, and wrote it
+all: 12 MB for a window over the tablet's display, however little of it
+the client drew. nvmap cleans the caches over every byte it is given.
+
+hybris_nvmapshm_write_back() now takes the rows to write back, from a
+row on, so a compositor gives it the rows the damage covers. Those past
+the picture's last are none. Its arguments change, and so does the
+library's major version.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/include/hybris/nvmapshm/nvmapshm.h |  9 ++++++---
+ hybris/nvmapshm/Makefile.am               |  2 +-
+ hybris/nvmapshm/nvmapshm.c                | 17 +++++++++++++++--
+ 3 files changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/hybris/include/hybris/nvmapshm/nvmapshm.h b/hybris/include/hybris/nvmapshm/nvmapshm.h
+index c69e6b9..7fffdff 100644
+--- a/hybris/include/hybris/nvmapshm/nvmapshm.h
++++ b/hybris/include/hybris/nvmapshm/nvmapshm.h
+@@ -68,10 +68,13 @@ int hybris_nvmapshm_stride(const struct hybris_nvmapshm *shm);
+ int hybris_nvmapshm_usage(const struct hybris_nvmapshm *shm);
+ 
+ /*
+- * Write what the processor's caches hold of the picture back to memory.
+- * 0, or a negative errno.
++ * Write back to memory what the processor's caches hold of `rows` of the
++ * picture's rows, from row `row` on; rows past its last are left out. The
++ * rows a client changed are enough, and fewer bytes cost the processor
++ * less. 0, or a negative errno.
+  */
+-int hybris_nvmapshm_write_back(struct hybris_nvmapshm *shm);
++int hybris_nvmapshm_write_back(struct hybris_nvmapshm *shm, uint32_t row,
++                               uint32_t rows);
+ 
+ /*
+  * Give the handle back to the allocator and the pages back to the process.
+diff --git a/hybris/nvmapshm/Makefile.am b/hybris/nvmapshm/Makefile.am
+index 5185b4e..e98611b 100644
+--- a/hybris/nvmapshm/Makefile.am
++++ b/hybris/nvmapshm/Makefile.am
+@@ -10,7 +10,7 @@ libnvmapshm_la_LIBADD = \
+ 	$(top_builddir)/common/libhybris-common.la \
+ 	$(top_builddir)/hardware/libhardware.la
+ libnvmapshm_la_LDFLAGS = \
+-	-version-info "1":"0":"0"
++	-version-info "2":"0":"0"
+ 
+ pkgconfigdir = $(libdir)/pkgconfig
+ pkgconfig_DATA = libnvmapshm.pc
+diff --git a/hybris/nvmapshm/nvmapshm.c b/hybris/nvmapshm/nvmapshm.c
+index 6e0f0df..995ff89 100644
+--- a/hybris/nvmapshm/nvmapshm.c
++++ b/hybris/nvmapshm/nvmapshm.c
+@@ -99,6 +99,7 @@ struct hybris_nvmapshm {
+ 	void *memory;         /* libnvrm's handle of it */
+ 	uint32_t at;          /* where the picture starts in it */
+ 	uint32_t bytes;       /* the bytes of its rows, from there */
++	uint32_t pitch;       /* the bytes of a row */
+ 	buffer_handle_t handle;
+ 	int stride;           /* pixels */
+ 	int usage;
+@@ -223,6 +224,7 @@ int hybris_nvmapshm_import(const void *data, uint32_t width, uint32_t height,
+ 	shm->pinned = -1;
+ 	shm->at = va - first;
+ 	shm->bytes = bytes;
++	shm->pitch = pitch;
+ 
+ 	struct nvmap_create_handle_from_va op;
+ 	memset(&op, 0, sizeof(op));
+@@ -277,9 +279,20 @@ int hybris_nvmapshm_usage(const struct hybris_nvmapshm *shm)
+ 	return shm->usage;
+ }
+ 
+-int hybris_nvmapshm_write_back(struct hybris_nvmapshm *shm)
++int hybris_nvmapshm_write_back(struct hybris_nvmapshm *shm, uint32_t row,
++                               uint32_t rows)
+ {
+-	uint32_t handle = shm->pinned, offset = shm->at, size = shm->bytes;
++	const uint32_t height = shm->bytes / shm->pitch;
++
++	if (row >= height)
++		return 0;
++	if (rows > height - row)
++		rows = height - row;
++	if (rows == 0)
++		return 0;
++
++	uint32_t handle = shm->pinned, offset = shm->at + row * shm->pitch;
++	uint32_t size = rows * shm->pitch;
+ 	struct nvmap_cache_op_list op = {
+ 		(uintptr_t)&handle, (uintptr_t)&offset, (uintptr_t)&size, 1,
+ 		NVMAP_CACHE_OP_WB,
+-- 
+2.56.1
+

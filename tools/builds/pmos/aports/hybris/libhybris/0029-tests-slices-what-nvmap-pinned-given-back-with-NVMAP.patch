@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 03:09:14 +0200
+Subject: [PATCH] tests: slices: what nvmap pinned given back with
+ NVMAP_IOC_FREE
+
+The fd NVMAP_IOC_FROM_VA hands back is the handle, and closing it drops
+only the fd: the client's hold on the handle, and with it the pinned
+pages, stays until /dev/nvmap is closed. The test closed every fd it
+pinned; at its end the process went, and nvmap with it, so nothing
+leaked past the run, but the test did what libnvmapshm must not.
+
+Each pinned fd is now given back with NVMAP_IOC_FREE, which drops the
+hold and closes the fd, as libnvmapshm does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/tests/test_hwc2_slices.c | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/hybris/tests/test_hwc2_slices.c b/hybris/tests/test_hwc2_slices.c
+index 5cbc3a7..36467af 100644
+--- a/hybris/tests/test_hwc2_slices.c
++++ b/hybris/tests/test_hwc2_slices.c
+@@ -137,6 +137,7 @@ struct nvmap_cache_op_list {
+ };
+ #define NVMAP_IOC_CACHE_LIST _IOW(NVMAP_IOC_MAGIC, 17, struct nvmap_cache_op_list)
+ #define NVMAP_IOC_FROM_VA _IOWR(NVMAP_IOC_MAGIC, 22, struct nvmap_create_handle_from_va)
++#define NVMAP_IOC_FREE _IO(NVMAP_IOC_MAGIC, 4)
+ #define NVMAP_CACHE_OP_WB 0
+ /* Cached for the processor, inner and outer, as the client's own mapping
+  * is. The upper half is a tag, which only has to be nonzero: "ST". */
+@@ -376,6 +377,14 @@ static int pin(const void *va, uint32_t size)
+ 	return (int)op.handle;
+ }
+ 
++/* What pin() took, given back: NVMAP_IOC_FREE drops this client's hold
++ * on the handle and closes the fd. A bare close() leaves the handle, and the
++ * pages, with the client until /dev/nvmap is closed. */
++static void unpin(int fd)
++{
++	ioctl(nvmap, NVMAP_IOC_FREE, fd);
++}
++
+ /* The slice's pages made a memory of their own, from the page it starts
+  * in to the one its last row ends in, as a compositor has them to give:
+  * a client's buffer may end where its pool does. Tells what came of it. */
+@@ -456,7 +465,7 @@ static void kernel_refuses(void)
+ 		         fd < 0 ? strerror(errno) : "taken");
+ 		stack_check(fd < 0 && errno == EINVAL, what);
+ 		if (fd >= 0)
+-			close(fd);
++			unpin(fd);
+ 	}
+ 
+ 	uint8_t *gone = mmap(NULL, page, PROT_READ | PROT_WRITE,
+@@ -469,7 +478,7 @@ static void kernel_refuses(void)
+ 		         fd < 0 ? strerror(errno) : "taken");
+ 		stack_check(fd < 0, what);
+ 		if (fd >= 0)
+-			close(fd);
++			unpin(fd);
+ 	}
+ 
+ 	char path[64];
+@@ -484,7 +493,7 @@ static void kernel_refuses(void)
+ 		         fd < 0 ? strerror(errno) : "taken");
+ 		stack_check(fd < 0, what);
+ 		if (fd >= 0)
+-			close(fd);
++			unpin(fd);
+ 		munmap(seen, page);
+ 	}
+ 	if (reader >= 0)
+@@ -518,7 +527,7 @@ static void kernel_refuses(void)
+ 	         "a pinned memfd cut short under nvmap, then let go");
+ 	stack_check(cut, what);
+ 	if (fd >= 0)
+-		close(fd);
++		unpin(fd);
+ 	munmap(pool.map, pool.size);
+ 	close(pool.memfd);
+ }
+@@ -859,7 +868,7 @@ int main(int argc, char **argv)
+ 			kept += !release_slice(layers[i].buffers[b].handle);
+ 			if (slice->pinned >= 0) {
+ 				nv.memory_free(slice->memory);
+-				close(slice->pinned);
++				unpin(slice->pinned);
+ 			}
+ 		}
+ 	snprintf(what, sizeof(what),
+-- 
+2.56.1
+

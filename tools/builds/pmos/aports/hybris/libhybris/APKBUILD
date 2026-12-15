@@ -59,13 +59,17 @@
 # - 0028, ours: libnvmapshm, which makes a picture in the process' own
 #   memory - a compositor's mapping of a client's wl_shm buffer - a buffer
 #   of NVIDIA's allocator where it lies, as test_hwc2_slices -m does, for
-#   phoc's wlroots to sample and show it with no copy.
+#   phoc's wlroots to copy it with the GPU.
+# - 0029, ours: test_hwc2_slices gives nvmap back what it pinned with
+#   NVMAP_IOC_FREE rather than a bare close(), as libnvmapshm does.
+# - 0030, ours: libnvmapshm writes back only the rows asked for, the rows
+#   a client's damage covers; its major version goes to 2.
 # The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
 # the way of Mesa's and the Vulkan loader's.
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=16
+pkgrel=17
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -116,6 +120,8 @@ source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive
 	0026-tests-slices-of-a-client-s-memfd-each-pinned-by-nvma.patch
 	0027-tests-slices-nvmap-lets-go-of-what-it-pinned-for-an-.patch
 	0028-nvmapshm-a-picture-in-the-process-memory-as-a-buffer.patch
+	0029-tests-slices-what-nvmap-pinned-given-back-with-NVMAP.patch
+	0030-nvmapshm-only-the-rows-a-client-changed-written-back.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite; the test_* programs need the device
@@ -241,4 +247,6 @@ aca3d6c83deeb8d22f493cec8f4d54229f53ddbce2dbf3860b3b8c265b0b75e8a29f38200389d695
 28e2051cdd49bf0b6d6f92d6966fcf98739c8519af00c792371c53ce53aef58a96d8d97f5b15bc4e014baddc897460aece92d42fbb92aec03d7fd66ee3c0e889  0026-tests-slices-of-a-client-s-memfd-each-pinned-by-nvma.patch
 7b26f82dc57325f1236f2de3985fed6cb456c34667163b3d88bf752be9aed05a2223353226ab5f0991bd79b43cef46f932d96b6e203c37a3ff82f9a4f0a1581d  0027-tests-slices-nvmap-lets-go-of-what-it-pinned-for-an-.patch
 4f27eae7698d0737a1a6d8f10285f9d60fa8d79249af1575e3eeb0835d8d319f403f79462c542b29a3cee448ebd8d363f276827559ae3abe1aee9dd3520a28bc  0028-nvmapshm-a-picture-in-the-process-memory-as-a-buffer.patch
+d22f4a5b8cb7ed92651809d5a2cd39f2ce6bab97c54bef716ea9da05cc1b085f459ad0563999abc2c420c72d38f53b7c9d2b3722d1c0d7ca8394986fdd623773  0029-tests-slices-what-nvmap-pinned-given-back-with-NVMAP.patch
+a696f47a4d43235fe337eee5840f2f6363644ad8c3c39b42f20ddb091ed55af47e883e6633b2df95e8f58718f7b983a3ed195eb2d94276b3c198cbe6af70761e  0030-nvmapshm-only-the-rows-a-client-changed-written-back.patch
 "
