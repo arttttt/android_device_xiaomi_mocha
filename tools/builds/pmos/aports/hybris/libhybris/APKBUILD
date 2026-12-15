@@ -75,7 +75,7 @@
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=19
+pkgrel=20
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -142,10 +142,14 @@ sonameprefix="$pkgname:"
 
 # Where the linker looks when HYBRIS_LD_LIBRARY_PATH is not set: upstream's
 # default and, for Android 10 and later, the runtime APEX, where bionic
-# lives (system/lib/libc.so is a link into it).
+# lives (system/lib/libc.so is a link into it), and ICU's: libmedia.so,
+# which droidmedia and the camera client link to, needs its libandroidicu.so.
+# The Halium container's pre-start binds the image's APEXes at their /apex
+# paths.
 _ldpath="/vendor/lib:/system/lib:/odm/lib"
 _ldpath="$_ldpath:/apex/com.android.runtime/lib/bionic"
 _ldpath="$_ldpath:/apex/com.android.runtime/lib"
+_ldpath="$_ldpath:/apex/com.android.i18n/lib"
 _ldpath="$_ldpath:/vendor/lib/egl:/vendor/lib/hw"
 
 prepare() {
