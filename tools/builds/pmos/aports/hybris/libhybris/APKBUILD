@@ -65,7 +65,7 @@
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=15
+pkgrel=16
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -240,5 +240,5 @@ cdb76bc91f79f0ea9ea24ca5b1f63e68bf3ac10542a45349a14a855ee2def690e3bde36e10f3fdee
 aca3d6c83deeb8d22f493cec8f4d54229f53ddbce2dbf3860b3b8c265b0b75e8a29f38200389d69556369db8c9e6384866499119f8d7e5fa0b8ce7b0af3d13e3  0025-tests-slices-of-a-pool-of-memory-each-shown-as-a-buf.patch
 28e2051cdd49bf0b6d6f92d6966fcf98739c8519af00c792371c53ce53aef58a96d8d97f5b15bc4e014baddc897460aece92d42fbb92aec03d7fd66ee3c0e889  0026-tests-slices-of-a-client-s-memfd-each-pinned-by-nvma.patch
 7b26f82dc57325f1236f2de3985fed6cb456c34667163b3d88bf752be9aed05a2223353226ab5f0991bd79b43cef46f932d96b6e203c37a3ff82f9a4f0a1581d  0027-tests-slices-nvmap-lets-go-of-what-it-pinned-for-an-.patch
-52dfa436261c5f9fdc47e26622d8dd220e9bf37d50d459dc88c4a542282f6581094713080979bc56b8094e887ab4da02fea5ac7b96ae5c46f26708f7143fa4f1  0028-nvmapshm-a-picture-in-the-process-memory-as-a-buffer.patch
+4f27eae7698d0737a1a6d8f10285f9d60fa8d79249af1575e3eeb0835d8d319f403f79462c542b29a3cee448ebd8d363f276827559ae3abe1aee9dd3520a28bc  0028-nvmapshm-a-picture-in-the-process-memory-as-a-buffer.patch
 "

@@ -28,8 +28,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  hybris/include/hybris/nvmapshm/nvmapshm.h |  87 +++++++
  hybris/nvmapshm/Makefile.am               |  16 ++
  hybris/nvmapshm/libnvmapshm.pc.in         |  10 +
- hybris/nvmapshm/nvmapshm.c                | 292 ++++++++++++++++++++++
- 7 files changed, 412 insertions(+), 1 deletion(-)
+ hybris/nvmapshm/nvmapshm.c                | 295 ++++++++++++++++++++++
+ 7 files changed, 415 insertions(+), 1 deletion(-)
  create mode 100644 hybris/include/hybris/nvmapshm/nvmapshm.h
  create mode 100644 hybris/nvmapshm/Makefile.am
  create mode 100644 hybris/nvmapshm/libnvmapshm.pc.in
@@ -209,10 +209,10 @@ index 0000000..5f9fac7
 +Cflags: -I${includedir}
 diff --git a/hybris/nvmapshm/nvmapshm.c b/hybris/nvmapshm/nvmapshm.c
 new file mode 100644
-index 0000000..7296526
+index 0000000..6e0f0df
 --- /dev/null
 +++ b/hybris/nvmapshm/nvmapshm.c
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,295 @@
 +/*
 + * Copyright (C) 2026 arttttt
 + *
@@ -286,6 +286,9 @@ index 0000000..7296526
 +};
 +#define NVMAP_IOC_CACHE_LIST _IOW(NVMAP_IOC_MAGIC, 17, struct nvmap_cache_op_list)
 +#define NVMAP_IOC_FROM_VA _IOWR(NVMAP_IOC_MAGIC, 22, struct nvmap_create_handle_from_va)
++/* Takes the fd of a memory nvmap made: the client's hold on the memory goes
++ * with it, which closing the fd alone leaves until /dev/nvmap is closed. */
++#define NVMAP_IOC_FREE _IO(NVMAP_IOC_MAGIC, 4)
 +#define NVMAP_CACHE_OP_WB 0
 +/* Cached for the processor, inner and outer, as the mapping it comes from
 + * is: the caches are written back by hand (hybris_nvmapshm_write_back), and
@@ -392,7 +395,7 @@ index 0000000..7296526
 +	if (shm->memory != NULL)
 +		nv.memory_free(shm->memory);
 +	if (shm->pinned >= 0)
-+		close(shm->pinned);
++		ioctl(nv.nvmap, NVMAP_IOC_FREE, shm->pinned);
 +	free(shm);
 +}
 +
