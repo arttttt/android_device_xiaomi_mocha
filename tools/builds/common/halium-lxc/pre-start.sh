@@ -23,21 +23,29 @@ fi
 # Android's libraries where libhybris on the Linux side looks for them, the
 # paths of its linker's default: /system, /vendor (mocha's is in system;
 # Droidian's mount-android.sh mounts a vendor partition there too), and the
-# runtime APEX, where Android 12 keeps bionic. The APEX is bound before the
-# container starts, so the /apex rbind takes it in; Android's init binds
-# the same directory over it again (MountDir,
-# system/core/init/mount_namespace.cpp).
-mkdir -p /system /vendor /apex/com.android.runtime
+# APEXes: the runtime one, where Android 12 keeps bionic, and those of the
+# libraries /system/lib links to, ICU's (com.android.i18n) among them. The
+# image's APEXes are flattened, plain directories; each is bound at its
+# /apex path, as Android's init activates them in the container
+# (ActivateFlattenedApexesIfPossible, system/core/init/mount_namespace.cpp)
+# and as Droidian's droidian-apex mount --all does on the host. They are
+# bound before the container starts, so the /apex rbind takes them in;
+# Android's init binds the same directories over them again (MountDir).
+mkdir -p /system /vendor
 if ! mountpoint -q /system; then
     mount --bind "$LXC_ROOTFS_PATH/system" /system
 fi
 if ! mountpoint -q /vendor; then
     mount --bind "$LXC_ROOTFS_PATH/system/vendor" /vendor
 fi
-if ! mountpoint -q /apex/com.android.runtime; then
-    mount --bind "$LXC_ROOTFS_PATH/system/apex/com.android.runtime" \
-        /apex/com.android.runtime
-fi
+for apex in "$LXC_ROOTFS_PATH"/system/apex/*/; do
+    [ -f "$apex/apex_manifest.pb" ] || continue
+    name=$(basename "$apex")
+    mkdir -p "/apex/$name"
+    if ! mountpoint -q "/apex/$name"; then
+        mount --bind "$apex" "/apex/$name"
+    fi
+done
 
 if [ ! -e /dev/binderfs/binder ]; then
     mkdir -p /dev/binderfs
