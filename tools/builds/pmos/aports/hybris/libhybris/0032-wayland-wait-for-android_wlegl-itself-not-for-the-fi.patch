@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 04:02:30 +0200
+Subject: [PATCH 32/32] wayland: wait for android_wlegl itself, not for the
+ first events
+
+A window, and the display's end, wait for the android_wlegl global the
+registry was asked for when the display was initialised, dispatching
+the display's queue "while (ret == 0 && !wdpy->wlegl)". A dispatch
+returns how many events it dispatched: as soon as one read brings any
+of the registry's globals, the wait ends, android_wlegl or not, and a
+window made without it crashes at its first buffer, in
+wl_proxy_create_wrapper(NULL).
+
+Firefox's renderer did so in eglCreateWindowSurface, its connection
+going through Firefox's own Wayland proxy. The wait now goes on until
+the global comes, or the connection fails; a server without it still
+ends in the sync callback's abort. Vulkan's surface waits the same way.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/egl/platforms/wayland/eglplatform_wayland.cpp       | 7 +++++--
+ hybris/vulkan/platforms/wayland/vulkanplatform_wayland.cpp | 7 +++++--
+ 2 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/hybris/egl/platforms/wayland/eglplatform_wayland.cpp b/hybris/egl/platforms/wayland/eglplatform_wayland.cpp
+index 873451e..07130bf 100644
+--- a/hybris/egl/platforms/wayland/eglplatform_wayland.cpp
++++ b/hybris/egl/platforms/wayland/eglplatform_wayland.cpp
+@@ -159,7 +159,7 @@ extern "C" void waylandws_Terminate(_EGLDisplay *dpy)
+ 		if (wdpy->init_count == 0) {
+ 			int ret = 0;
+ 			// We still have the sync callback on flight, wait for it to arrive
+-			while (ret == 0 && !wdpy->wlegl) {
++			while (ret >= 0 && !wdpy->wlegl) {
+ 				ret = wl_display_dispatch_queue(wdpy->wl_dpy, wdpy->queue);
+ 			}
+ 			assert(ret >= 0);
+@@ -191,7 +191,10 @@ extern "C" EGLNativeWindowType waylandws_CreateWindow(EGLNativeWindowType win, _
+ 	WaylandDisplay *wdpy = (WaylandDisplay *)display;
+ 
+ 	int ret = 0;
+-	while (ret == 0 && !wdpy->wlegl) {
++	// Until android_wlegl comes, however many reads the globals take: a
++	// dispatch returns as many events as it dispatched, and a burst of
++	// globals can stop short of it
++	while (ret >= 0 && !wdpy->wlegl) {
+ 		ret = wl_display_dispatch_queue(wdpy->wl_dpy, wdpy->queue);
+ 	}
+ 	assert(ret >= 0);
+diff --git a/hybris/vulkan/platforms/wayland/vulkanplatform_wayland.cpp b/hybris/vulkan/platforms/wayland/vulkanplatform_wayland.cpp
+index 0808fc6..46d238c 100644
+--- a/hybris/vulkan/platforms/wayland/vulkanplatform_wayland.cpp
++++ b/hybris/vulkan/platforms/wayland/vulkanplatform_wayland.cpp
+@@ -132,7 +132,7 @@ void freeWaylandDisplay(WaylandDisplay *wdpy)
+ {
+     int ret = 0;
+     // We still have the sync callback on flight, wait for it to arrive
+-    while (ret == 0 && !wdpy->wlegl) {
++    while (ret >= 0 && !wdpy->wlegl) {
+         ret = wl_display_dispatch_queue(wdpy->wl_dpy, wdpy->queue);
+     }
+     assert(ret >= 0);
+@@ -231,7 +231,10 @@ static VkResult waylandws_vkCreateWaylandSurfaceKHR(VkInstance instance,
+     wl_callback_add_listener(cb, &callback_listener, wdpy);
+ 
+     ret = 0;
+-    while (ret == 0 && !wdpy->wlegl) {
++    // Until android_wlegl comes, however many reads the globals take: a
++    // dispatch returns as many events as it dispatched, and a burst of
++    // globals can stop short of it
++    while (ret >= 0 && !wdpy->wlegl) {
+         ret = wl_display_dispatch_queue(wdpy->wl_dpy, wdpy->queue);
+     }
+     assert(ret >= 0);
+-- 
+2.56.1
+

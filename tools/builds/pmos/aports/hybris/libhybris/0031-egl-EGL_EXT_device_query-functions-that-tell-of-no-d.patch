@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 04:02:22 +0200
+Subject: [PATCH 31/32] egl: EGL_EXT_device_query functions that tell of no
+ device
+
+Android's EGL has no EGL_EXT_device_query, and eglGetProcAddress gave
+nothing for its functions. Firefox's GPU probe (glxtest) looks them up
+regardless: it needs eglQueryDeviceStringEXT among the functions it
+calls "methods for GL test", and calls eglQueryDisplayAttribEXT without
+checking it, to ask for the display's device.
+
+eglGetProcAddress now gives the extension's three functions as
+libhybris' own: none has a device to tell of, as a display of an EGL
+without the extension has none. The extension stays out of the client
+extensions, so a client that checks them doesn't use it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/egl/egl.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/hybris/egl/egl.c b/hybris/egl/egl.c
+index 914c728..d29a6f5 100644
+--- a/hybris/egl/egl.c
++++ b/hybris/egl/egl.c
+@@ -539,6 +539,41 @@ EGLBoolean _my_eglDestroyImageKHR(EGLDisplay dpy, EGLImageKHR image)
+ 	return ret;
+ }
+ 
++/*
++ * EGL_EXT_device_query, which Android's EGL doesn't have: no display has a
++ * device to tell of. Not in the extensions, but a client that looks its
++ * functions up regardless, as Firefox's GPU probe does and calls
++ * eglQueryDisplayAttribEXT unchecked, gets functions that say so rather
++ * than none.
++ */
++static EGLBoolean _my_eglQueryDisplayAttribEXT(EGLDisplay dpy, EGLint attribute,
++		EGLAttrib *value)
++{
++	(void) dpy;
++	(void) attribute;
++	(void) value;
++	__eglHybrisSetError(EGL_BAD_ATTRIBUTE);
++	return EGL_FALSE;
++}
++
++static EGLBoolean _my_eglQueryDeviceAttribEXT(EGLDeviceEXT device,
++		EGLint attribute, EGLAttrib *value)
++{
++	(void) device;
++	(void) attribute;
++	(void) value;
++	__eglHybrisSetError(EGL_BAD_DEVICE_EXT);
++	return EGL_FALSE;
++}
++
++static const char *_my_eglQueryDeviceStringEXT(EGLDeviceEXT device, EGLint name)
++{
++	(void) device;
++	(void) name;
++	__eglHybrisSetError(EGL_BAD_DEVICE_EXT);
++	return NULL;
++}
++
+ struct FuncNamePair {
+ 	const char * name;
+ 	__eglMustCastToProperFunctionPointerType func;
+@@ -567,6 +602,9 @@ static struct FuncNamePair _eglHybrisOverrideFunctions[] = {
+ 	OVERRIDE_SAMENAME(eglCreateContext),
+ 	OVERRIDE_SAMENAME(eglSwapBuffers),
+ 	OVERRIDE_SAMENAME(eglGetProcAddress),
++	OVERRIDE_MY(eglQueryDisplayAttribEXT),
++	OVERRIDE_MY(eglQueryDeviceAttribEXT),
++	OVERRIDE_MY(eglQueryDeviceStringEXT),
+ 	/*
+ 	 * EGL_EXT_platform_base, in case Android EGL or glvnd advertise its
+ 	 * support.
+-- 
+2.56.1
+

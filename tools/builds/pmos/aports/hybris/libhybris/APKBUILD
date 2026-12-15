@@ -64,12 +64,18 @@
 #   NVMAP_IOC_FREE rather than a bare close(), as libnvmapshm does.
 # - 0030, ours: libnvmapshm writes back only the rows asked for, the rows
 #   a client's damage covers; its major version goes to 2.
+# - 0031, ours: eglGetProcAddress gives EGL_EXT_device_query's functions,
+#   which Android's EGL lacks, telling of no device: Firefox's GPU probe
+#   (glxtest) needs them and calls eglQueryDisplayAttribEXT unchecked.
+# - 0032, ours: a window waits for the android_wlegl global until it comes,
+#   not until the first dispatch of the registry's events: Firefox's
+#   renderer, through Firefox's own Wayland proxy, got none and crashed.
 # The EGL, GLES and Vulkan libraries go to /usr/lib/libhybris-egl, out of
 # the way of Mesa's and the Vulkan loader's.
 pkgname=libhybris
 _commit=7079712a42ea2754adf747e70c6cc75764c8596e
 pkgver=0.0.5_git20260624
-pkgrel=17
+pkgrel=19
 pkgdesc="Android's bionic-based hardware libraries for a musl system"
 url="https://github.com/libhybris/libhybris"
 arch="armv7"
@@ -122,6 +128,8 @@ source="$pkgname-$_commit.tar.gz::https://github.com/libhybris/libhybris/archive
 	0028-nvmapshm-a-picture-in-the-process-memory-as-a-buffer.patch
 	0029-tests-slices-what-nvmap-pinned-given-back-with-NVMAP.patch
 	0030-nvmapshm-only-the-rows-a-client-changed-written-back.patch
+	0031-egl-EGL_EXT_device_query-functions-that-tell-of-no-d.patch
+	0032-wayland-wait-for-android_wlegl-itself-not-for-the-fi.patch
 	"
 builddir="$srcdir/$pkgname-$_commit"
 # no test suite; the test_* programs need the device
@@ -249,4 +257,6 @@ aca3d6c83deeb8d22f493cec8f4d54229f53ddbce2dbf3860b3b8c265b0b75e8a29f38200389d695
 4f27eae7698d0737a1a6d8f10285f9d60fa8d79249af1575e3eeb0835d8d319f403f79462c542b29a3cee448ebd8d363f276827559ae3abe1aee9dd3520a28bc  0028-nvmapshm-a-picture-in-the-process-memory-as-a-buffer.patch
 d22f4a5b8cb7ed92651809d5a2cd39f2ce6bab97c54bef716ea9da05cc1b085f459ad0563999abc2c420c72d38f53b7c9d2b3722d1c0d7ca8394986fdd623773  0029-tests-slices-what-nvmap-pinned-given-back-with-NVMAP.patch
 a696f47a4d43235fe337eee5840f2f6363644ad8c3c39b42f20ddb091ed55af47e883e6633b2df95e8f58718f7b983a3ed195eb2d94276b3c198cbe6af70761e  0030-nvmapshm-only-the-rows-a-client-changed-written-back.patch
+befe2dc6ad6e443b9576b3d753e94b255db5c9b66a2862bdd0fa9739d78df723eb7f3d9151763c1c7370b371014431f4a5e15c23f5b0efb7669516db00bb3bb3  0031-egl-EGL_EXT_device_query-functions-that-tell-of-no-d.patch
+a42dbd8654e987aad7325bd6c32300cf4408f104f4b84fa8573b2dda09351a503d86edd31def5284665e68586a9f2bcb7c66f14c55e885f5f69248d681e115ab  0032-wayland-wait-for-android_wlegl-itself-not-for-the-fi.patch
 "
