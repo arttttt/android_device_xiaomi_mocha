@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: arttttt <artem-bambalov@yandex.ru>
+Date: Tue, 15 Dec 2026 21:13:07 +0200
+Subject: [PATCH] hooks: Android's 32-bit time onto the host's 64-bit time_t
+
+On 32-bit ARM, bionic's time_t is 32 bits wide and its struct timespec
+two 32-bit words. musl's time_t has been 64 bits wide on every system
+since 1.2, and glibc's is with _TIME_BITS=64; their headers then send
+pthread_cond_timedwait and the rest to their time64 versions, which
+read four words. The hooks handed them Android's structures as they
+were: the host took tv_nsec for the upper half of tv_sec, a deadline
+some 2^32 seconds away, and a timed wait never timed out. A wait that
+nothing signals then never ends: an ALooper sleeping until its next
+event's time does not wake for a message posted behind an event that
+has come due, and Android's MediaCodec hung in its first
+queueInputBuffer, its looper in a futex wait of INT32_MAX seconds.
+
+The hooks that take Android's time now hand the host its own:
+pthread_cond_timedwait (and its monotonic names), clockwait and
+timedwait_relative_np, pthread_mutex_timedlock, the rwlock timed locks,
+timer_settime and timer_gettime, localtime, localtime_r and gmtime.
+Where the host's time_t is Android's, they pass it on as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ hybris/common/hooks.c | 167 +++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 158 insertions(+), 9 deletions(-)
+
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index c7c9331..9eb9af8 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -808,6 +808,48 @@ static int _hybris_hook_pthread_mutex_unlock(pthread_mutex_t *__mutex)
+     return pthread_mutex_unlock(realmutex);
+ }
+ 
++/*
++ * Android's time on 32-bit ARM is bionic's 32-bit time_t, and its struct
++ * timespec two 32-bit words. Where the host's time_t is 64 bits wide on a
++ * 32-bit system (musl since 1.2, glibc with _TIME_BITS=64) the host's
++ * functions read four words: given Android's structure as it is, they take
++ * its tv_nsec for the upper half of tv_sec, a deadline some 2^32 seconds
++ * away, and a timed wait never times out. The hooks that take Android's
++ * time hand the host its own.
++ */
++#if !defined(__LP64__)
++struct android_timespec {
++    int32_t tv_sec;
++    int32_t tv_nsec;
++};
++
++struct android_itimerspec {
++    struct android_timespec it_interval;
++    struct android_timespec it_value;
++};
++
++#define ANDROID_TIME_IS_HOST_TIME (sizeof(time_t) == sizeof(int32_t))
++#else
++#define ANDROID_TIME_IS_HOST_TIME 1
++#endif
++
++/* Android's timespec at ts, as the host's: in *host if the two differ. */
++static const struct timespec *host_timespec(const struct timespec *ts,
++                                            struct timespec *host)
++{
++#if !defined(__LP64__)
++    if (!ANDROID_TIME_IS_HOST_TIME && ts) {
++        const struct android_timespec *a = (const struct android_timespec *) ts;
++
++        memset(host, 0, sizeof(*host));
++        host->tv_sec = a->tv_sec;
++        host->tv_nsec = a->tv_nsec;
++        return host;
++    }
++#endif
++    return ts;
++}
++
+ static int _hybris_hook_pthread_mutex_lock_timeout_np(pthread_mutex_t *__mutex, unsigned __msecs)
+ {
+     struct timespec tv;
+@@ -861,7 +903,8 @@ static int _hybris_hook_pthread_mutex_timedlock(pthread_mutex_t *__mutex,
+         *((uintptr_t *)__mutex) = (uintptr_t) realmutex;
+     }
+ 
+-    return pthread_mutex_timedlock(realmutex, __abs_timeout);
++    struct timespec host;
++    return pthread_mutex_timedlock(realmutex, host_timespec(__abs_timeout, &host));
+ }
+ 
+ static int _hybris_hook_pthread_mutexattr_setpshared(pthread_mutexattr_t *__attr,
+@@ -1093,6 +1136,8 @@ static int _hybris_hook_pthread_cond_clockwait(pthread_cond_t *cond, pthread_mut
+         *((uintptr_t *) mutex) = (uintptr_t) realmutex;
+     }
+ 
++    struct timespec host;
++    abstime = host_timespec(abstime, &host);
+ #ifdef __GLIBC__
+     return pthread_cond_clockwait(realcond, realmutex, clock_id, abstime);
+ #else
+@@ -1133,7 +1178,8 @@ static int _hybris_hook_pthread_cond_timedwait(pthread_cond_t *cond,
+         *((uintptr_t *) mutex) = (uintptr_t) realmutex;
+     }
+ 
+-    return pthread_cond_timedwait(realcond, realmutex, abstime);
++    struct timespec host;
++    return pthread_cond_timedwait(realcond, realmutex, host_timespec(abstime, &host));
+ }
+ 
+ static int _hybris_hook_pthread_cond_timedwait_relative_np(pthread_cond_t *cond,
+@@ -1169,6 +1215,9 @@ static int _hybris_hook_pthread_cond_timedwait_relative_np(pthread_cond_t *cond,
+         *((uintptr_t *) mutex) = (uintptr_t) realmutex;
+     }
+ 
++    struct timespec host;
++    reltime = host_timespec(reltime, &host);
++
+     struct timespec tv;
+     clock_gettime(CLOCK_REALTIME, &tv);
+     tv.tv_sec += reltime->tv_sec;
+@@ -1380,7 +1429,8 @@ static int _hybris_hook_pthread_rwlock_timedrdlock(pthread_rwlock_t *__rwlock,
+ 
+     pthread_rwlock_t *realrwlock = hybris_set_realrwlock(__rwlock);
+ 
+-    return pthread_rwlock_timedrdlock(realrwlock, abs_timeout);
++    struct timespec host;
++    return pthread_rwlock_timedrdlock(realrwlock, host_timespec(abs_timeout, &host));
+ }
+ 
+ static int _hybris_hook_pthread_rwlock_wrlock(pthread_rwlock_t *__rwlock)
+@@ -1408,7 +1458,106 @@ static int _hybris_hook_pthread_rwlock_timedwrlock(pthread_rwlock_t *__rwlock,
+ 
+     pthread_rwlock_t *realrwlock = hybris_set_realrwlock(__rwlock);
+ 
+-    return pthread_rwlock_timedwrlock(realrwlock, abs_timeout);
++    struct timespec host;
++    return pthread_rwlock_timedwrlock(realrwlock, host_timespec(abs_timeout, &host));
++}
++
++#if !defined(__LP64__)
++static void android_itimerspec_to_host(const struct android_itimerspec *a,
++                                       struct itimerspec *host)
++{
++    memset(host, 0, sizeof(*host));
++    host->it_interval.tv_sec = a->it_interval.tv_sec;
++    host->it_interval.tv_nsec = a->it_interval.tv_nsec;
++    host->it_value.tv_sec = a->it_value.tv_sec;
++    host->it_value.tv_nsec = a->it_value.tv_nsec;
++}
++
++static void host_itimerspec_to_android(const struct itimerspec *host,
++                                       struct android_itimerspec *a)
++{
++    a->it_interval.tv_sec = host->it_interval.tv_sec;
++    a->it_interval.tv_nsec = host->it_interval.tv_nsec;
++    a->it_value.tv_sec = host->it_value.tv_sec;
++    a->it_value.tv_nsec = host->it_value.tv_nsec;
++}
++#endif
++
++static int _hybris_hook_timer_settime(timer_t timerid, int flags,
++                                      const struct itimerspec *new_value,
++                                      struct itimerspec *old_value)
++{
++    TRACE_HOOK("timer %p flags %d", timerid, flags);
++
++#if !defined(__LP64__)
++    if (!ANDROID_TIME_IS_HOST_TIME && new_value) {
++        struct itimerspec host, host_old;
++        int ret;
++
++        android_itimerspec_to_host((const struct android_itimerspec *) new_value, &host);
++        ret = timer_settime(timerid, flags, &host, old_value ? &host_old : NULL);
++        if (ret == 0 && old_value)
++            host_itimerspec_to_android(&host_old, (struct android_itimerspec *) old_value);
++        return ret;
++    }
++#endif
++    return timer_settime(timerid, flags, new_value, old_value);
++}
++
++static int _hybris_hook_timer_gettime(timer_t timerid, struct itimerspec *curr_value)
++{
++    TRACE_HOOK("timer %p", timerid);
++
++#if !defined(__LP64__)
++    if (!ANDROID_TIME_IS_HOST_TIME && curr_value) {
++        struct itimerspec host;
++        int ret = timer_gettime(timerid, &host);
++
++        if (ret == 0)
++            host_itimerspec_to_android(&host, (struct android_itimerspec *) curr_value);
++        return ret;
++    }
++#endif
++    return timer_gettime(timerid, curr_value);
++}
++
++/* Android's time_t at t, as the host's: in *host if the two differ. */
++static const time_t *host_time(const time_t *t, time_t *host)
++{
++#if !defined(__LP64__)
++    if (!ANDROID_TIME_IS_HOST_TIME && t) {
++        *host = *(const int32_t *) t;
++        return host;
++    }
++#endif
++    return t;
++}
++
++static struct tm *_hybris_hook_localtime(const time_t *timep)
++{
++    time_t host;
++
++    TRACE_HOOK("time %p", timep);
++
++    return localtime(host_time(timep, &host));
++}
++
++static struct tm *_hybris_hook_localtime_r(const time_t *timep, struct tm *result)
++{
++    time_t host;
++
++    TRACE_HOOK("time %p result %p", timep, result);
++
++    return localtime_r(host_time(timep, &host), result);
++}
++
++static struct tm *_hybris_hook_gmtime(const time_t *timep)
++{
++    time_t host;
++
++    TRACE_HOOK("time %p", timep);
++
++    return gmtime(host_time(timep, &host));
+ }
+ 
+ static int _hybris_hook_pthread_rwlock_unlock(pthread_rwlock_t *__rwlock)
+@@ -3450,13 +3599,13 @@ static struct _hook hooks_common[] = {
+     HOOK_DIRECT_NO_DEBUG(closelog),
+     HOOK_DIRECT_NO_DEBUG(vsyslog),
+     HOOK_DIRECT_NO_DEBUG(timer_create),
+-    HOOK_DIRECT_NO_DEBUG(timer_settime),
+-    HOOK_DIRECT_NO_DEBUG(timer_gettime),
++    HOOK_INDIRECT(timer_settime),
++    HOOK_INDIRECT(timer_gettime),
+     HOOK_DIRECT_NO_DEBUG(timer_delete),
+     HOOK_DIRECT_NO_DEBUG(timer_getoverrun),
+-    HOOK_DIRECT_NO_DEBUG(localtime),
+-    HOOK_DIRECT_NO_DEBUG(localtime_r),
+-    HOOK_DIRECT_NO_DEBUG(gmtime),
++    HOOK_INDIRECT(localtime),
++    HOOK_INDIRECT(localtime_r),
++    HOOK_INDIRECT(gmtime),
+     HOOK_DIRECT_NO_DEBUG(abort),
+ #ifdef __GLIBC__
+     HOOK_DIRECT_NO_DEBUG(writev),
+-- 
+2.56.1
+
